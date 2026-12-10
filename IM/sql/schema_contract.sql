@@ -63,9 +63,6 @@ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('{{schema}}.ac
     AND i.indexrelid=to_regclass('{{schema}}.account_notification_outbox_due_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
     AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (next_attempt_at, created_at, user_id, source_event_id)')
 AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('{{schema}}.account_notification_outbox')
-    AND i.indexrelid=to_regclass('{{schema}}.account_notification_outbox_room_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
-    AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (user_id, room_id, room_sequence)')
-AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('{{schema}}.account_notification_outbox')
     AND i.indexrelid=to_regclass('{{schema}}.account_notification_outbox_expiry_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
     AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (created_at, user_id, source_event_id)')
 AND NOT EXISTS (SELECT 1 FROM (VALUES ('user_id','uuid','NO'),

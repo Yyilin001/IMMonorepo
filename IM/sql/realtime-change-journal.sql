@@ -77,28 +77,35 @@ BEGIN
  RETURN h;
 END $$;
 CREATE OR REPLACE FUNCTION im.capture_realtime_change() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE r jsonb; oldr jsonb; kind text; id text; ck text; seq bigint; rv bigint; uv bigint; dev uuid; source uuid; oe bigint;
+DECLARE r jsonb; kind text; id text; ck text; seq bigint; rv bigint; uv bigint; dev uuid; source uuid; oe bigint;
 BEGIN
- -- Sequence-only sends do not invalidate authorization. Compare typed fields
- -- before materializing either whole row as JSONB on this hot path.
+ -- Sequence-only sends and routine session activity/expiry extensions do not
+ -- invalidate authorization. Compare typed fields before materializing JSONB.
  IF TG_TABLE_NAME='rooms' AND TG_OP='UPDATE' THEN
   IF NEW.owner_epoch IS NOT DISTINCT FROM OLD.owner_epoch
    AND NEW.membership_revision IS NOT DISTINCT FROM OLD.membership_revision
    AND NEW.group_permission_revision IS NOT DISTINCT FROM OLD.group_permission_revision
    AND NEW.frozen_at IS NOT DISTINCT FROM OLD.frozen_at THEN RETURN NULL; END IF;
+ ELSIF TG_TABLE_NAME='room_memberships' AND TG_OP='UPDATE' THEN
+  IF NEW.role IS NOT DISTINCT FROM OLD.role
+   AND NEW.joined_revision IS NOT DISTINCT FROM OLD.joined_revision
+   AND NEW.left_revision IS NOT DISTINCT FROM OLD.left_revision THEN RETURN NULL; END IF;
+ ELSIF TG_TABLE_NAME='auth_devices' AND TG_OP='UPDATE' THEN
+  IF NEW.revoked_at IS NOT DISTINCT FROM OLD.revoked_at
+   AND COALESCE(NEW.session_expires_at >= OLD.session_expires_at, NEW.session_expires_at IS NOT DISTINCT FROM OLD.session_expires_at) THEN RETURN NULL; END IF;
+ ELSIF TG_TABLE_NAME='device_refresh_sessions' AND TG_OP='UPDATE' THEN
+  IF NEW.revoked_at IS NOT DISTINCT FROM OLD.revoked_at
+   AND COALESCE(NEW.expires_at >= OLD.expires_at, NEW.expires_at IS NOT DISTINCT FROM OLD.expires_at) THEN RETURN NULL; END IF;
  END IF;
  IF TG_OP='DELETE' THEN r:=to_jsonb(OLD); ELSE r:=to_jsonb(NEW); END IF;
- IF TG_OP='UPDATE' THEN oldr:=to_jsonb(OLD); END IF;
  IF TG_TABLE_NAME='rooms' THEN
   kind:='roomEvents'; id:=r->>'room_id'; ck:='room.authorization.changed';
   INSERT INTO im.realtime_control_versions(topic_kind,topic_id,version) VALUES(kind,id,1)
    ON CONFLICT(topic_kind,topic_id) DO UPDATE SET version=im.realtime_control_versions.version+1 RETURNING version INTO rv;
  ELSIF TG_TABLE_NAME='room_memberships' THEN
-  IF TG_OP='UPDATE' AND r->>'role'=oldr->>'role' AND r->>'joined_revision'=oldr->>'joined_revision' AND (r->>'left_revision') IS NOT DISTINCT FROM (oldr->>'left_revision') THEN RETURN NULL; END IF;
   -- The user topic is the durable invalidation for membership authorization.
   kind:='userSync'; id:=r->>'user_id'; ck:='membership.changed';
  ELSE
-  IF TG_OP='UPDATE' AND (r->>'revoked_at') IS NOT DISTINCT FROM (oldr->>'revoked_at') AND (r->>'session_expires_at') IS NOT DISTINCT FROM (oldr->>'session_expires_at') AND (r->>'expires_at') IS NOT DISTINCT FROM (oldr->>'expires_at') AND (r->>'family_generation') IS NOT DISTINCT FROM (oldr->>'family_generation') THEN RETURN NULL; END IF;
   kind:='userSync'; id:=r->>'user_id'; ck:='session.changed'; dev:=(r->>'device_id')::uuid;
  END IF;
  IF kind='userSync' THEN

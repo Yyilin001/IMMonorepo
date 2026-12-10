@@ -1,6 +1,7 @@
 import Configuration
 import Foundation
 import Logging
+import NIOCore
 import ServiceLifecycle
 import Vapor
 
@@ -47,8 +48,13 @@ public enum HTTPService {
 
     /// 监听地址已通过该角色的运行时校验。
     /// 通用 HOSTNAME/PORT 环境变量或 CLI 选项不能覆盖这一边界。
-    public static func makeApplication(host: String, port: Int) async throws -> Application {
-        try await Application(.production,
+    public static func makeApplication(
+        host: String,
+        port: Int,
+        eventLoopGroup: (any EventLoopGroup)? = nil
+    ) async throws -> Application {
+        _ = eventLoopGroup
+        return try Application(.production,
             configuration: .init(address: .hostname(host, port: port)),
             configReader: ConfigReader(provider: InMemoryProvider(values: [:])))
     }

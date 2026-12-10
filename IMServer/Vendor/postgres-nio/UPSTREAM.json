@@ -128,7 +128,7 @@
     "Sources/PostgresNIO/New/Extensions/AnyErrorContinuation.swift": "947102532f92f9f0e03450630bbb6551b771651139b0e23abf6fecf4496a9a10",
     "Sources/PostgresNIO/New/Extensions/ByteBuffer+PSQL.swift": "37f4ca8142027e4725cea5068e10f0e0413f429747825a955297c24b5112d296",
     "Sources/PostgresNIO/New/Extensions/Logging+PSQL.swift": "60b8cb057886a8739644a2588590688e7f650ddebc8a006b53b82c6012f7cb06",
-    "Sources/PostgresNIO/New/IndependentQueryPipeline.swift": "0cf7a3985a4b2cefb978254dd95fcc7cfb6814d65c782b88b70ff9bca21fb61f",
+    "Sources/PostgresNIO/New/IndependentQueryPipeline.swift": "54233050292e5e76aa44d436c77a85d9c0f805b1e33776e4a1cc322eb61af222",
     "Sources/PostgresNIO/New/Messages/Authentication.swift": "36ee801806f661534e4f9992d379f58a0cd82dc4ebce5ba755ea349b8725b2ee",
     "Sources/PostgresNIO/New/Messages/BackendKeyData.swift": "106828fb108cb0563903b011e791dbc0a8f887631b9dfae604a65f50810f34f8",
     "Sources/PostgresNIO/New/Messages/CopyInMessage.swift": "4697e891960353d30e2f084e7de9fb2a18c40894d106f00c701dc9e809d7e183",

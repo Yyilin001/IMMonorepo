@@ -3,6 +3,7 @@ import IMServerContracts
 import Foundation
 import IMCompression
 import IMCore
+import NIOCore
 import SwiftProtobuf
 
 /// 服务器帧与 protobuf 适配层的格式、资源预算和压缩错误。
@@ -116,6 +117,69 @@ public enum ServerProtobufFrameCodec {
             maximumExpansionRatio: maximumExpansionRatio, bindRequestIDToHeader: true, bytes: Data.self) { header, payload, rawSize in
             (Frame(version: header.version, flags: header.flags, command: header.command, requestID: header.requestID, payload: payload), rawSize)
         }
+    }
+
+    static func encodePreparedBroadcastBuffers(
+        _ envelope: IMEnvelope,
+        frameVersion: UInt8,
+        frameLimits: FrameLimits,
+        compression: NegotiatedFrameCompression?,
+        maximumUncompressedPayloadBytes: Int = defaultMaximumUncompressedPayloadBytes,
+        maximumMessageSendUncompressedPayloadBytes: Int = MessageSendWireLimits.maximumPayloadBytes,
+        compressionThresholdBytes: Int = defaultCompressionThresholdBytes,
+        maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio
+    ) -> (uncompressed: ByteBuffer, compressed: ByteBuffer?)? {
+        guard maximumUncompressedPayloadBytes > 0,
+              maximumMessageSendUncompressedPayloadBytes > 0,
+              maximumMessageSendUncompressedPayloadBytes <= MessageSendWireLimits.maximumPayloadBytes,
+              compressionThresholdBytes >= 0,
+              maximumExpansionRatio > 0,
+              let command = try? command(for: envelope),
+              (try? validate(envelope: envelope, frameVersion: frameVersion)) != nil
+        else { return nil }
+        let uncompressedHeader = Frame(
+            version: frameVersion,
+            flags: [],
+            command: command,
+            requestID: envelope.requestID,
+            payload: Data()
+        )
+        guard (try? FrameCodec.validateForEncoding(uncompressedHeader, limits: frameLimits)) != nil,
+              let uncompressedPayload: ProtobufOutputBytes = try? envelope.serializedBytes()
+        else { return nil }
+        let payloadLimit = command.isMessageSendOperation
+            ? maximumMessageSendUncompressedPayloadBytes
+            : maximumUncompressedPayloadBytes
+        let wireMaximumPayloadBytes = frameLimits.maximumPayloadBytes(for: command, version: frameVersion)
+        let rawSize = uncompressedPayload.count
+        guard rawSize <= payloadLimit, rawSize <= wireMaximumPayloadBytes else { return nil }
+        let uncompressedFrame = GatewayOutboundFrame(header: uncompressedHeader, payload: uncompressedPayload)
+        guard compression == .zlib, rawSize >= compressionThresholdBytes else {
+            return (uncompressedFrame.buffer, nil)
+        }
+        guard let compressed = try? uncompressedFrame.buffer.withUnsafeReadableBytes({ readable -> Data in
+            let raw = UnsafeRawBufferPointer(rebasing: readable.dropFirst(Frame.headerLength))
+            return try ZlibFrameCompression.compress(RawSpan(_unsafeBytes: raw), maximumInputBytes: payloadLimit)
+        }),
+            compressed.count < rawSize,
+            compressed.count <= wireMaximumPayloadBytes,
+            compressed.count <= Int.max / maximumExpansionRatio,
+            rawSize <= compressed.count * maximumExpansionRatio
+        else {
+            return (uncompressedFrame.buffer, nil)
+        }
+        let compressedHeader = Frame(
+            version: frameVersion,
+            flags: [.compressed],
+            command: command,
+            requestID: envelope.requestID,
+            payload: Data()
+        )
+        let compressedFrame = GatewayOutboundFrame(
+            header: compressedHeader,
+            payload: ProtobufOutputBytes(compressed)
+        )
+        return (uncompressedFrame.buffer, compressedFrame.buffer)
     }
 
     private static func encodePayload<Bytes: SwiftProtobufContiguousBytes, Result>(

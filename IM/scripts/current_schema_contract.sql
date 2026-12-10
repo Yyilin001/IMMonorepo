@@ -75,9 +75,6 @@ SELECT CASE
                 AND i.indexrelid=to_regclass('im.account_notification_outbox_due_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
                 AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (next_attempt_at, created_at, user_id, source_event_id)')
             AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im.account_notification_outbox')
-                AND i.indexrelid=to_regclass('im.account_notification_outbox_room_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
-                AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (user_id, room_id, room_sequence)')
-            AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im.account_notification_outbox')
                 AND i.indexrelid=to_regclass('im.account_notification_outbox_expiry_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
                 AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (created_at, user_id, source_event_id)')
             AND NOT EXISTS (SELECT 1 FROM (VALUES ('user_id','uuid','NO'),
@@ -797,11 +794,11 @@ SELECT CASE
                 AND contype = 'c' AND pg_get_constraintdef(oid) = 'CHECK ((applied_through >= 0))') AS ok
         )
         AND
-        -- @check schema_contract[im-current-103]
+        -- @check schema_contract[im-current-104]
         (
             SELECT
                 COALESCE((
-                    SELECT column_default = '''im-current-103''::text'
+                    SELECT column_default = '''im-current-104''::text'
                     FROM information_schema.columns
                     WHERE table_schema = 'im'
                       AND table_name = 'schema_contract'
@@ -819,7 +816,7 @@ SELECT CASE
                       AND relation.relname = 'schema_contract'
                       AND constraint_record.contype = 'c'
                       AND pg_get_constraintdef(constraint_record.oid)
-                          LIKE '%im-current-103%'
+                          LIKE '%im-current-104%'
                 ) AND EXISTS (
                     SELECT 1 FROM information_schema.columns
                     WHERE table_schema = 'im' AND table_name = 'auth_devices'

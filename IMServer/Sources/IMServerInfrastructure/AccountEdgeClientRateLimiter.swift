@@ -3,6 +3,7 @@ import FluentKit
 import Foundation
 import IMCore
 import SQLKit
+import Synchronization
 
 
 /// 基于 PostgreSQL 的账号边缘限流实现。
@@ -177,3 +178,189 @@ private struct RateLimitRow: Decodable {
 }
 
 private struct RateLimitCountRow: Decodable { let value: Int64 }
+
+/// 进程内 64 分片账号边缘与已认证请求固定窗口限流实现。
+///
+/// 采用与 ``PostgresAccountEdgeClientRateLimiter`` 一致的固定窗口语义、截止时刻校验及
+/// 饱和重试秒数计算；每个分片独立限制最大键数并淘汰最久未更新的条目。
+public final class InMemoryAccountEdgeClientRateLimiter: AccountEdgeClientRateLimiting, AuthenticatedAccountRateLimiting, Sendable {
+    private struct Entry: Sendable {
+        var windowStartedAt: PersistenceTimestamp
+        var requestCount: Int
+        var updatedAt: PersistenceTimestamp
+    }
+
+    private struct StripeState: Sendable {
+        var entries: [String: Entry] = [:]
+        var operations: UInt64 = 0
+
+        @discardableResult
+        mutating func pruneExpired(expiredCutoff: PersistenceTimestamp) -> Int {
+            let before = entries.count
+            entries = entries.filter { $0.value.windowStartedAt.microseconds > expiredCutoff.microseconds }
+            return before - entries.count
+        }
+
+        mutating func evictOldest() {
+            guard let oldest = entries.min(by: { lhs, rhs in
+                if lhs.value.updatedAt.microseconds == rhs.value.updatedAt.microseconds {
+                    return lhs.key < rhs.key
+                }
+                return lhs.value.updatedAt.microseconds < rhs.value.updatedAt.microseconds
+            }) else {
+                return
+            }
+            entries.removeValue(forKey: oldest.key)
+        }
+    }
+
+    private final class Stripe: Sendable {
+        let mutex = Mutex(StripeState())
+    }
+
+    private static let stripeCount = 64
+
+    private let policy: AccountEdgeClientRateLimitPolicy
+    private let key: AccountEdgeClientRateLimitKey
+    private let maximumKeysPerStripe: Int
+    private let now: @Sendable () -> Date
+    private let stripes: [Stripe]
+
+    /// 组合限流预算、假名化密钥与每个分片的内存容量上限。
+    ///
+    /// - Parameters:
+    ///   - policy: 固定窗口预算策略。
+    ///   - key: 地址与身份的假名化密钥。
+    ///   - maximumKeysPerStripe: 每个分片最多保留的键数量，至少为 64。
+    ///   - now: 可注入的当前时刻读取函数。
+    public init(
+        policy: AccountEdgeClientRateLimitPolicy,
+        key: AccountEdgeClientRateLimitKey,
+        maximumKeysPerStripe: Int = 4_096,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.policy = policy
+        self.key = key
+        self.maximumKeysPerStripe = max(64, maximumKeysPerStripe)
+        self.now = now
+        self.stripes = (0..<Self.stripeCount).map { _ in Stripe() }
+    }
+
+    /// 按客户端地址消耗一次额度。
+    public func consume(
+        address: AccountEdgeClientAddress
+    ) async throws -> AccountEdgeClientRateLimitResult {
+        try consumeSync(clientKey: key.digest(address), cost: 1)
+    }
+
+    /// 按已认证身份与作用域消耗指定代价的额度。
+    public func consume(
+        identity: AuthenticatedConnection,
+        scope: String,
+        cost: Int
+    ) async throws -> AccountEdgeClientRateLimitResult {
+        guard cost > 0, cost <= policy.maximumRequests else {
+            throw AccountEdgeClientRateLimitError.invalidPolicy
+        }
+        return try consumeSync(
+            clientKey: try key.digest(identity: identity, scope: scope),
+            cost: cost
+        )
+    }
+
+    /// 主动回收所有分片中已过期的窗口键。
+    ///
+    /// - Returns: 实际删除的过期键数量；若当前时钟无法编码为合法窗口截止点则返回 0。
+    @discardableResult
+    public func purgeExpired() -> Int {
+        let current = now()
+        guard let expiredBefore = postgresPastTimestamp(now: current, interval: policy.window),
+              let expiredCutoff = try? PersistenceTimestamp(date: expiredBefore)
+        else {
+            return 0
+        }
+        var removed = 0
+        for stripe in stripes {
+            removed += stripe.mutex.withLock { state in
+                state.pruneExpired(expiredCutoff: expiredCutoff)
+            }
+        }
+        return removed
+    }
+
+    var trackedKeyCount: Int {
+        stripes.reduce(0) { total, stripe in
+            total + stripe.mutex.withLock { $0.entries.count }
+        }
+    }
+
+    private func consumeSync(
+        clientKey: String,
+        cost: Int
+    ) throws -> AccountEdgeClientRateLimitResult {
+        let current = now()
+        guard let expiredBefore = postgresPastTimestamp(now: current, interval: policy.window),
+              let currentTimestamp = try? PersistenceTimestamp(date: current),
+              let expiredCutoff = try? PersistenceTimestamp(date: expiredBefore)
+        else {
+            throw AccountEdgeClientRateLimitError.unavailable
+        }
+        let maximumBeforeCharge = policy.maximumRequests - cost
+        let saturatedCount = policy.maximumRequests + 1
+        let maximumKeys = maximumKeysPerStripe
+        return try stripes[Self.stripeIndex(for: clientKey)].mutex.withLock { state in
+            state.operations &+= 1
+            if state.operations.isMultiple(of: 256) {
+                state.pruneExpired(expiredCutoff: expiredCutoff)
+            }
+            if var entry = state.entries[clientKey] {
+                if entry.windowStartedAt.microseconds <= expiredCutoff.microseconds {
+                    state.entries[clientKey] = Entry(
+                        windowStartedAt: currentTimestamp,
+                        requestCount: cost,
+                        updatedAt: currentTimestamp
+                    )
+                    return .allowed
+                }
+                if entry.requestCount <= maximumBeforeCharge {
+                    entry.requestCount += cost
+                    entry.updatedAt = currentTimestamp
+                    state.entries[clientKey] = entry
+                    return .allowed
+                }
+                entry.requestCount = saturatedCount
+                entry.updatedAt = currentTimestamp
+                state.entries[clientKey] = entry
+                guard let retryAfter = rateLimitRetryAfterSeconds(
+                    windowStartedAt: entry.windowStartedAt,
+                    now: current,
+                    window: policy.window
+                ) else {
+                    throw AccountEdgeClientRateLimitError.unavailable
+                }
+                return .rateLimited(retryAfterSeconds: retryAfter)
+            }
+            if state.entries.count >= maximumKeys {
+                state.pruneExpired(expiredCutoff: expiredCutoff)
+                while state.entries.count >= maximumKeys {
+                    state.evictOldest()
+                }
+            }
+            state.entries[clientKey] = Entry(
+                windowStartedAt: currentTimestamp,
+                requestCount: cost,
+                updatedAt: currentTimestamp
+            )
+            return .allowed
+        }
+    }
+
+    private static func stripeIndex(for clientKey: String) -> Int {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in clientKey.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return Int(hash & 63)
+    }
+}

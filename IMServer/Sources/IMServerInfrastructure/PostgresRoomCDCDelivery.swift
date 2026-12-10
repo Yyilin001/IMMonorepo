@@ -108,7 +108,7 @@ package struct PostgresRoomCDCDelivery: Sendable {
             let prior = changes[room] ?? .init(delivered: audience.delivered, pending: audience.pending)
             guard fact.position > prior.pending else { continue }
             let recipients = audience.recipients.count
-            let deferred = fact.canCoalesce || prior.pending > prior.delivered || recipients > Self.inlineRecipients
+            let deferred = audience.mustDefer || fact.canCoalesce || prior.pending > prior.delivered || recipients > Self.inlineRecipients
                 || projected + recipients > PostgresUserStateEventProjector.maximumRoomFactProjections
             changes[room] = .init(delivered: deferred ? prior.delivered : fact.position, pending: fact.position)
             if !deferred {

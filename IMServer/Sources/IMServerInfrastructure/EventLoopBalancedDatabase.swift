@@ -43,7 +43,7 @@ public final class EventLoopBalancedDatabase: Database, SQLDatabase, Sendable, R
     let roomSQLSessionTimeouts: RoomActivationSQLTimeouts?
     private let poolBorrower: PhysicalDatabasePoolBorrower?
     private let entries: [Entry]
-    private final class Selection: Sendable { let cursor = Mutex<Int>(0) }
+    private final class Selection: Sendable { let cursor = Atomic<UInt64>(0) }
     private let selection: Selection
     private let loanClass: PhysicalDatabaseLoanClass
     private let observationSource: DatabaseLoanSource?
@@ -438,26 +438,22 @@ public final class EventLoopBalancedDatabase: Database, SQLDatabase, Sendable, R
     }
 
     /// Prefer a pool whose existing gate can grant immediately, preserving
-    /// round-robin choice among available pools. Selection and the capacity
-    /// claim share this facade's cursor lock, including all class/source views.
+    /// round-robin choice among available pools without a cursor mutex.
     /// If every pool is busy, register once on the normal round-robin pool.
     private func nextEntry() -> SelectedEntry {
-        selection.cursor.withLock { index in
-            for offset in 0..<entries.count {
-                let candidate = (index + offset) % entries.count
-                let entry = entries[candidate]
-                if let gate = entry.gate {
-                    guard let request = loanRequest(gate, onlyIfAvailable: true) else { continue }
-                    index = (candidate + 1) % entries.count
-                    return .init(database: entry.database, sql: entry.sql, request: request)
-                }
-                index = (candidate + 1) % entries.count
-                return .init(database: entry.database, sql: entry.sql, request: nil)
+        let count = entries.count
+        let start = Int(selection.cursor.wrappingAdd(1, ordering: .relaxed).oldValue % UInt64(count))
+        for offset in 0..<count {
+            let candidate = (start + offset) % count
+            let entry = entries[candidate]
+            if let gate = entry.gate {
+                guard let request = loanRequest(gate, onlyIfAvailable: true) else { continue }
+                return .init(database: entry.database, sql: entry.sql, request: request)
             }
-            let entry = entries[index]
-            index = (index + 1) % entries.count
-            return .init(database: entry.database, sql: entry.sql,
-                request: entry.gate.flatMap { loanRequest($0) })
+            return .init(database: entry.database, sql: entry.sql, request: nil)
         }
+        let entry = entries[start]
+        return .init(database: entry.database, sql: entry.sql,
+            request: entry.gate.flatMap { loanRequest($0) })
     }
 }

@@ -28,11 +28,33 @@ extension PostgresUserStateEventProjector {
         }
         let rowCount = targets.reduce(0) { $0 + $1.facts.count }
         guard rowCount <= maximumRows else { throw RoomDispatchError.invalidInput }
-        var rows: [RoomJournalInput] = []
-        rows.reserveCapacity(rowCount)
+        var rowUserIDs: [UUID] = []
+        var rowSourceEventIDs: [UUID] = []
+        var rowCreatedAtMicroseconds: [Int64] = []
+        var rowMessageIDs: [UUID?] = []
+        var rowRoomIDs: [UUID] = []
+        var rowRoomSequences: [Int64] = []
+        var rowMembershipRevisions: [Int64] = []
+        var rowSenderUserIDs: [UUID?] = []
+        var rowIsMentions: [Bool] = []
+        var rowRequiresNotifications: [Bool] = []
+        var rowPayloads: [Data] = []
+        rowUserIDs.reserveCapacity(rowCount)
+        rowSourceEventIDs.reserveCapacity(rowCount)
+        rowCreatedAtMicroseconds.reserveCapacity(rowCount)
+        rowMessageIDs.reserveCapacity(rowCount)
+        rowRoomIDs.reserveCapacity(rowCount)
+        rowRoomSequences.reserveCapacity(rowCount)
+        rowMembershipRevisions.reserveCapacity(rowCount)
+        rowSenderUserIDs.reserveCapacity(rowCount)
+        rowIsMentions.reserveCapacity(rowCount)
+        rowRequiresNotifications.reserveCapacity(rowCount)
+        rowPayloads.reserveCapacity(rowCount)
+
         var users: [UUID] = []
         users.reserveCapacity(targets.count)
         var seenUsers = Set<UUID>(minimumCapacity: targets.count)
+        var payloadCache: [RoomHeadPayloadCacheKey: Data] = [:]
         for target in targets {
             guard let user = target.userID.uuidValue, seenUsers.insert(user).inserted else {
                 throw RoomDispatchError.invalidInput
@@ -47,7 +69,7 @@ extension PostgresUserStateEventProjector {
                       fact.messageID == nil || sender != nil,
                       seenEvents.insert(fact.eventID).inserted else { throw RoomDispatchError.invalidInput }
                 let isMention = fact.mentionsEveryone || fact.mentionedUserIDs.contains(target.userID)
-                let wire = makePersonalRoomHeadPayload(
+                let cacheKey = RoomHeadPayloadCacheKey(
                     roomID: room,
                     roomSequence: fact.roomSequence,
                     membershipRevision: fact.membershipRevision,
@@ -55,28 +77,56 @@ extension PostgresUserStateEventProjector {
                     senderUserID: sender,
                     isMention: isMention
                 )
-                guard let payload = try? wire.serializedDeterministicData(), !payload.isEmpty else {
-                    throw RoomDispatchError.invalidInput
+                let payload: Data
+                if let cached = payloadCache[cacheKey] {
+                    payload = cached
+                } else {
+                    let wire = makePersonalRoomHeadPayload(
+                        roomID: room,
+                        roomSequence: fact.roomSequence,
+                        membershipRevision: fact.membershipRevision,
+                        messageID: fact.messageID,
+                        senderUserID: sender,
+                        isMention: isMention
+                    )
+                    guard let serialized = try? wire.serializedDeterministicData(), !serialized.isEmpty else {
+                        throw RoomDispatchError.invalidInput
+                    }
+                    payloadCache[cacheKey] = serialized
+                    payload = serialized
                 }
-                rows.append(.init(userID: user, sourceEventID: fact.eventID,
-                    createdAtMicroseconds: fact.createdAtTimestamp.microseconds, messageID: fact.messageID,
-                    roomID: room, roomSequence: sequence, membershipRevision: revision, senderUserID: sender,
-                    isMention: isMention,
-                    requiresNotification: fact.requiresNotification(for: target.userID),
-                    payload: payload))
+                rowUserIDs.append(user)
+                rowSourceEventIDs.append(fact.eventID)
+                rowCreatedAtMicroseconds.append(fact.createdAtTimestamp.microseconds)
+                rowMessageIDs.append(fact.messageID)
+                rowRoomIDs.append(room)
+                rowRoomSequences.append(sequence)
+                rowMembershipRevisions.append(revision)
+                rowSenderUserIDs.append(sender)
+                rowIsMentions.append(isMention)
+                rowRequiresNotifications.append(fact.requiresNotification(for: target.userID))
+                rowPayloads.append(payload)
             }
         }
+        users.sort(by: postgresUUIDPrecedes)
         // Stable order prevents overlapping multi-account batches taking
         // each other's sequence rows in opposite orders.
         let loan = (sql as? any ObservedDatabaseHandle)?.loanObservation
         loan?.setSQLPhase(.roomCDCAccountSequenceEnsure)
         try await sql.raw("""
+            /* im_account_journal_append */
             INSERT INTO \(unsafeRaw: schema).user_sync_sequences(user_id,next_sequence)
-            SELECT id,0 FROM unnest(\(bind: users)::uuid[]) AS ids(id)
-            ORDER BY id ON CONFLICT(user_id) DO NOTHING
+            SELECT u.user_id,0 FROM unnest(\(bind: users)::uuid[]) AS u(user_id)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM \(unsafeRaw: schema).user_sync_sequences s
+                WHERE s.user_id=u.user_id
+                OFFSET 0
+            )
+            ORDER BY u.user_id ON CONFLICT(user_id) DO NOTHING
             """).run()
         loan?.setSQLPhase(.roomCDCAccountSequenceLock)
         let locked = try await sql.raw("""
+            /* im_account_journal_append */
             SELECT count(*) AS n FROM (
                 SELECT user_id FROM \(unsafeRaw: schema).user_sync_sequences
                 WHERE user_id=ANY(\(bind: users)::uuid[])
@@ -86,20 +136,21 @@ extension PostgresUserStateEventProjector {
         guard try locked?.decode(column: "n", as: Int64.self) == Int64(users.count) else { throw RoomDispatchError.corruptPersistence }
         loan?.setSQLPhase(.roomCDCAccountAppend)
         let result = try await sql.raw("""
+            /* im_account_journal_append */
             WITH input AS MATERIALIZED (
                 SELECT entry.*,
                        (TIMESTAMP '2000-01-01 00:00:00'
                            + (created_at_microseconds / 86400000000) * INTERVAL '1 day'
                            + (created_at_microseconds % 86400000000) * INTERVAL '1 microsecond') AT TIME ZONE 'UTC' AS created_at
                 FROM unnest(
-                    \(bind: rows.map(\.userID))::uuid[],\(bind: rows.map(\.sourceEventID))::uuid[],
-                    \(bind: rows.map(\.createdAtMicroseconds))::bigint[],
-                    \(bind: NullableUUIDArray(values: rows.map(\.messageID)))::uuid[],
-                    \(bind: rows.map(\.roomID))::uuid[],\(bind: rows.map(\.roomSequence))::bigint[],
-                    \(bind: rows.map(\.membershipRevision))::bigint[],
-                    \(bind: NullableUUIDArray(values: rows.map(\.senderUserID)))::uuid[],
-                    \(bind: rows.map(\.isMention))::boolean[],\(bind: rows.map(\.requiresNotification))::boolean[],
-                    \(bind: ByteaArray(values: rows.map(\.payload)))::bytea[]
+                    \(bind: rowUserIDs)::uuid[],\(bind: rowSourceEventIDs)::uuid[],
+                    \(bind: rowCreatedAtMicroseconds)::bigint[],
+                    \(bind: NullableUUIDArray(values: rowMessageIDs))::uuid[],
+                    \(bind: rowRoomIDs)::uuid[],\(bind: rowRoomSequences)::bigint[],
+                    \(bind: rowMembershipRevisions)::bigint[],
+                    \(bind: NullableUUIDArray(values: rowSenderUserIDs))::uuid[],
+                    \(bind: rowIsMentions)::boolean[],\(bind: rowRequiresNotifications)::boolean[],
+                    \(bind: ByteaArray(values: rowPayloads))::bytea[]
                 ) WITH ORDINALITY AS entry(user_id,source_event_id,created_at_microseconds,message_id,room_id,
                     room_sequence,membership_revision,sender_user_id,is_mention,requires_notification,payload,ordinal)
             ),
@@ -145,21 +196,24 @@ extension PostgresUserStateEventProjector {
         guard result.expected == result.inserted else { throw RoomDispatchError.corruptPersistence }
     }
 }
-private struct RoomJournalInput {
-    let userID: UUID
-    let sourceEventID: UUID
-    let createdAtMicroseconds: Int64
-    let messageID: UUID?
+private struct RoomHeadPayloadCacheKey: Hashable {
     let roomID: UUID
-    let roomSequence: Int64
-    let membershipRevision: Int64
+    let roomSequence: UInt64
+    let membershipRevision: UInt64
+    let messageID: UUID?
     let senderUserID: UUID?
     let isMention: Bool
-    let requiresNotification: Bool
-    let payload: Data
 }
 
-private struct ByteaArray: Encodable, PostgresNonThrowingEncodable {
+func postgresUUIDPrecedes(_ lhs: UUID, _ rhs: UUID) -> Bool {
+    withUnsafeBytes(of: lhs.uuid) { left in
+        withUnsafeBytes(of: rhs.uuid) { right in
+            left.lexicographicallyPrecedes(right)
+        }
+    }
+}
+
+struct ByteaArray: Encodable, PostgresNonThrowingEncodable {
     let values: [Data]
 
     static var psqlType: PostgresDataType { .byteaArray }

@@ -11,6 +11,7 @@ package struct PostgresRoomCDCWorker: Sendable {
     private let recovery: PostgresRoomCDCRecovery
     private let delivery: PostgresRoomCDCDelivery
     private let projectionObservation = RoomCDCProjectionObservation()
+    private let heartbeatState = RoomCDCHeartbeatState()
 
     package init(databaseURL: String, maintenanceDatabase: any Database, deliveryDatabase: any Database, concurrentWriters: Int = 1) throws {
         self.databaseURL = databaseURL
@@ -26,6 +27,7 @@ package struct PostgresRoomCDCWorker: Sendable {
         let connection = try await PgLogicalConnection.connect(databaseURL: databaseURL, deadline: .now + .seconds(5))
         let position = try await recovery.resumePoint(on: connection)
         try await connection.startStreaming(from: position, deadline: .now + .seconds(5))
+        heartbeatState.beginNewSession()
         try await connection.consumeCommittedRoomFacts(startingAt: position, concurrentWriters: delivery.concurrentWriters) { facts in
             let started = ContinuousClock.now
             projectionObservation.begin(facts: facts.count)
@@ -86,12 +88,54 @@ package struct PostgresRoomCDCWorker: Sendable {
 
     package func emitHeartbeat() async throws {
         try await withBoundedPostgresStatement(database: maintenanceDatabase, deadline: .now + .seconds(5)) { sql in
+            guard let current = try await sql.raw("SELECT pg_catalog.pg_current_wal_lsn()::text AS lsn")
+                .first(decoding: RoomCDCWalLSN.self),
+                let generation = heartbeatState.generationIfEmitNeeded(currentLSN: current.lsn)
+            else {
+                return
+            }
             try await sql.raw("SELECT pg_catalog.pg_logical_emit_message(true, 'im_room_dispatch_heartbeat', '')").run()
+            if let settled = try await sql.raw("SELECT pg_catalog.pg_current_wal_lsn()::text AS lsn")
+                .first(decoding: RoomCDCWalLSN.self) {
+                heartbeatState.recordSettled(lsn: settled.lsn, generation: generation)
+            }
         }
     }
 }
 
 private struct RoomCDCSource: Decodable, Sendable { let source_id: UUID }
+private struct RoomCDCWalLSN: Decodable, Sendable { let lsn: String }
+
+private final class RoomCDCHeartbeatState: Sendable {
+    private struct State: Sendable {
+        var sessionGeneration: UInt64 = 0
+        var lastSettledLSN: String?
+    }
+    private let state = Mutex(State())
+
+    func beginNewSession() {
+        state.withLock { state in
+            state.sessionGeneration &+= 1
+            state.lastSettledLSN = nil
+        }
+    }
+
+    func generationIfEmitNeeded(currentLSN: String) -> UInt64? {
+        state.withLock { state in
+            if state.lastSettledLSN == currentLSN {
+                return nil
+            }
+            return state.sessionGeneration
+        }
+    }
+
+    func recordSettled(lsn: String, generation: UInt64) {
+        state.withLock { state in
+            guard state.sessionGeneration == generation else { return }
+            state.lastSettledLSN = lsn
+        }
+    }
+}
 
 private final class RoomCDCProjectionObservation: Sendable {
     private struct Counters: Sendable {

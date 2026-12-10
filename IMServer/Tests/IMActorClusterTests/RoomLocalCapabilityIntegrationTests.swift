@@ -82,12 +82,10 @@ struct RoomLocalCapabilityIntegrationTests {
             #expect(first.remainingRooms == 1)
             do { _ = try await call.value; Issue.record("timed-out call appeared committed") }
             catch { #expect(error as? RoomCallFailure == .outcomeUnknown) }
-            // The Host detaches the timed-out caller but owns the executing
-            // turn, permit and lease until the executor actually finishes.
-            // Once the inbound unknown reply has returned, the Client's
-            // physical dispatch is correctly allowed to leave its registry.
-            #expect(await fixture.client.quiesce(deadline: .now + .seconds(2)))
-            #expect(await fixture.client.dispatchedCallCount() == 0)
+            // Windowed message sends join the physical turn so Core send-window
+            // credit stays bound to the executing SQL work until it settles.
+            #expect(!(await fixture.client.quiesce(deadline: .now + .milliseconds(40))))
+            #expect(await fixture.client.dispatchedCallCount() == 1)
             #expect(await gate.hasPendingExecution())
             let heldBudget = await fixture.budget.snapshot()
             #expect(heldBudget.commandCount == 1)
@@ -98,6 +96,8 @@ struct RoomLocalCapabilityIntegrationTests {
             #expect(stillDraining.remainingRooms == 1)
 
             await gate.open()
+            #expect(await fixture.client.quiesce(deadline: .now + .seconds(2)))
+            #expect(await fixture.client.dispatchedCallCount() == 0)
             let finished = try await fixture.node.stop(deadline: .now + .seconds(5))
             #expect(finished.completed)
             #expect(finished.remainingRooms == 0)

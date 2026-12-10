@@ -905,6 +905,31 @@ final class NIOGatewayForegroundWriter: @unchecked Sendable {
         }
     }
 
+    private struct EventLoopDrainScratch {
+        var buffer: ByteBuffer?
+        var writtenFrames = 0
+        var writtenBytes = 0
+        var batchBytes = 0
+        var lastAppendedIndex = -1
+
+        mutating func append(_ bytes: ByteBuffer, entryIndex: Int, allocator: ByteBufferAllocator) {
+            guard lastAppendedIndex != entryIndex else { return }
+            lastAppendedIndex = entryIndex
+            if writtenFrames == 0 {
+                buffer = bytes
+            } else {
+                if writtenFrames == 1 {
+                    var combined = allocator.buffer(capacity: batchBytes)
+                    combined.writeImmutableBuffer(buffer!)
+                    buffer = combined
+                }
+                buffer!.writeImmutableBuffer(bytes)
+            }
+            writtenFrames += 1
+            writtenBytes += bytes.readableBytes
+        }
+    }
+
     private let state: Mutex<State>
     /// 生产 NIO channel 及其 EventLoop 是线程安全的入口点。
     ///
@@ -915,6 +940,8 @@ final class NIOGatewayForegroundWriter: @unchecked Sendable {
     private let metrics: (any GatewayTransportMetricsRecorder)?
     private let maximumDrainFrames: Int
     private let maximumDrainBytes: Int
+    /// 仅在 `drainOnEventLoop()`（已通过 `preconditionInEventLoop` 校验）内读写。
+    private var drainScratch = EventLoopDrainScratch()
 
     init(
         channel: any Channel,
@@ -1086,31 +1113,27 @@ final class NIOGatewayForegroundWriter: @unchecked Sendable {
         var writtenFrames = 0
         var writtenBytes = 0
         if let batch = result.0 {
-            if batch.entries.contains(where: { $0.enqueueIfCurrent != nil }) {
-                for entry in batch.entries where entry.isAuthorizedToWrite() {
-                    let accepted: Bool
-                    if let permit = entry.enqueueIfCurrent {
-                        accepted = permit { self.channel.write(entry.bytes, promise: nil) }
-                    } else { channel.write(entry.bytes, promise: nil); accepted = true }
-                    if accepted { writtenFrames += 1; writtenBytes += entry.bytes.readableBytes }
-                }
-            } else {
-                // Preserve the existing shared-buffer fast path for one frame.
-                var buffer: ByteBuffer?
-                for entry in batch.entries where entry.isAuthorizedToWrite() {
-                    if writtenFrames == 0 { buffer = entry.bytes }
-                    else {
-                        if writtenFrames == 1 {
-                            var combined = channel.allocator.buffer(capacity: batch.bytes)
-                            combined.writeImmutableBuffer(buffer!)
-                            buffer = combined
-                        }
-                        buffer!.writeImmutableBuffer(entry.bytes)
+            // Preserve the shared-buffer fast path for a single accepted frame while
+            // coalescing multiple accepted frames (including room-fenced broadcasts)
+            // into one contiguous NIO write / TLS record.
+            drainScratch = .init(batchBytes: batch.bytes)
+            for index in batch.entries.indices {
+                let entry = batch.entries[index]
+                guard entry.isAuthorizedToWrite() else { continue }
+                if let permit = entry.enqueueIfCurrent {
+                    _ = permit {
+                        self.channel.eventLoop.preconditionInEventLoop()
+                        self.drainScratch.append(entry.bytes, entryIndex: index, allocator: self.channel.allocator)
                     }
-                    writtenFrames += 1; writtenBytes += entry.bytes.readableBytes
+                } else {
+                    drainScratch.append(entry.bytes, entryIndex: index, allocator: channel.allocator)
                 }
-                if let buffer { channel.write(buffer, promise: nil) }
             }
+            let finishedScratch = drainScratch
+            drainScratch = .init()
+            writtenFrames = finishedScratch.writtenFrames
+            writtenBytes = finishedScratch.writtenBytes
+            if let buffer = finishedScratch.buffer { channel.write(buffer, promise: nil) }
         }
         let wroteHead = result.1.map { drainRoomHead($0) } ?? false
         if writtenFrames > 0 || wroteHead { channel.flush() }

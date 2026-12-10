@@ -19,7 +19,7 @@ struct AcceptedDirectSend: Sendable {
 /// Short synchronous memory operations avoid an executor hop while a SQL loan
 /// is held. Cold I/O is single-flight and always awaited outside the mutex.
 final class DirectRoomSendAcceptanceMemory: Sendable {
-    private struct Load: Sendable { let id: UUID; let task: Task<State?, any Error> }
+    private struct Load: Sendable { let id: UUID; let task: Task<RoomSendInitialization, any Error> }
     private let memory = Mutex(Storage())
 
     #if VolatileSendBenchmark
@@ -59,6 +59,9 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
         policy: DirectSendControlPolicy, ordinal: Int, now: Date) throws -> PlainDirectRoomLogBatchPreflightRow? {
         try memory.withLock { try $0.preflight(command: command, token: token, policy: policy, ordinal: ordinal, now: now) }
     }
+    func groupCursor(token: RoomActivationToken) -> GroupState? {
+        memory.withLock { $0.groupCursor(token: token) }
+    }
     func committed(commands: [MessageSendOperationCommand], results: [RoomMessagingResult], token: RoomActivationToken) {
         memory.withLock { $0.committed(commands: commands, results: results, token: token) }
     }
@@ -70,16 +73,16 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
         let load = memory.withLock { value -> Load? in
             guard value.needsInitialization(token: token) else { return nil }
             if let existing = value.loads[token] { return existing }
-            let task = Task<State?, any Error> {
+            let task = Task<RoomSendInitialization, any Error> {
                 #if VolatileSendBenchmark
-                if let held = try Self.fixtureInitialization(token) { return held.directState }
+                if let held = try Self.fixtureInitialization(token) { return held }
                 #endif
                 return try await database.withConnection { connection in
                     connection.eventLoop.makeFutureWithTask {
                         guard let sql = connection as? any SQLDatabase else {
                             throw RoomWriteStoreError.corruptPersistenceState
                         }
-                        return try await Self.readInitialization(sql: sql, token: token).directState
+                        return try await Self.readInitialization(sql: sql, token: token)
                     }
                 }.get()
             }
@@ -89,18 +92,27 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
         }
         guard let load else { return }
         do {
-            let state = try await load.task.value
+            let initialization = try await load.task.value
             memory.withLock { value in
                 // Invalidation or restoration supersedes an in-flight cold load.
                 guard value.loads[token]?.id == load.id else { return }
                 value.loads[token] = nil
-                if let state {
+                if let state = initialization.directState {
                     value.states[token] = state
                     value.order.append(token, key: token)
                     if value.order.count > 8192, let evicted = value.order.removeFirst() {
-                        value.states[evicted] = nil; value.policies[evicted] = nil
+                        value.states[evicted] = nil; value.groupStates[evicted] = nil; value.policies[evicted] = nil
                     }
-                } else { value.initializedGroups.insert(token) }
+                } else {
+                    value.initializedGroups.insert(token)
+                    if let groupState = initialization.groupState {
+                        value.groupStates[token] = groupState
+                        value.order.append(token, key: token)
+                        if value.order.count > 8192, let evicted = value.order.removeFirst() {
+                            value.states[evicted] = nil; value.groupStates[evicted] = nil; value.policies[evicted] = nil
+                        }
+                    }
+                }
             }
         } catch {
             memory.withLock { value in
@@ -146,15 +158,17 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
         let kind = try row.decode(column: "room_kind", as: String.self)
         guard kind == "direct" || kind == "group" else { throw PolicyAuthorizationLifecycleError.invalidTarget }
         let state = kind == "direct" ? try row.decode(model: State.self) : nil
+        let groupState = kind == "group" ? try row.decode(model: GroupState.self) : nil
         #if VolatileSendBenchmark
         if let state { rememberFixture(token, state) }
         #endif
-        return .init(token: token, kind: kind, directState: state)
+        return .init(token: token, kind: kind, directState: state, groupState: groupState)
     }
 
     private struct Storage: Sendable {
         var initializedGroups: Set<RoomActivationToken> = []
         var states: [RoomActivationToken: State] = [:]
+        var groupStates: [RoomActivationToken: GroupState] = [:]
         var loads: [RoomActivationToken: Load] = [:]
         var order = IndexedFIFO<RoomActivationToken, RoomActivationToken>()
         var policies: [RoomActivationToken: [UUID: DirectSendControlPolicy]] = [:]
@@ -182,7 +196,20 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
             if let state = initialization.directState {
                 states[initialization.token] = state
                 order.append(initialization.token, key: initialization.token)
-            } else if initialization.kind == "group" { initializedGroups.insert(initialization.token) }
+            } else if initialization.kind == "group" {
+                initializedGroups.insert(initialization.token)
+                if let groupState = initialization.groupState {
+                    groupStates[initialization.token] = groupState
+                    order.append(initialization.token, key: initialization.token)
+                }
+            }
+        }
+
+        mutating func groupCursor(token: RoomActivationToken) -> GroupState? {
+            guard let state = groupStates[token], state.cursorIsValid, state.frozenAt == nil else {
+                return nil
+            }
+            return state
         }
 
         private func decision(command: SendMessageCommand, token: RoomActivationToken,
@@ -238,6 +265,22 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
                 // without advancing the public message sequence.
                 invalidate(token); return
             }
+            if var groupState = groupStates[token], commands.count == results.count {
+                for result in results {
+                    guard case .sendOperation(.receipt(let receipt)) = result,
+                          case .accepted(let accepted) = receipt.outcome,
+                          let sequence = Int64(exactly: accepted.roomSequence),
+                          sequence > groupState.roomSequence else { continue }
+                    let delta = sequence - groupState.roomSequence
+                    guard groupState.timelineSequence <= Int64.max - delta else {
+                        invalidate(token); return
+                    }
+                    groupState.roomSequence = sequence
+                    groupState.timelineSequence += delta
+                }
+                groupStates[token] = groupState
+                return
+            }
             guard commands.count == results.count, var state = states[token] else { return }
             for (command, result) in zip(commands, results) {
                 guard case .sendOperation(.receipt(let receipt)) = result, case .accepted(let accepted) = receipt.outcome else { continue }
@@ -266,16 +309,36 @@ final class DirectRoomSendAcceptanceMemory: Sendable {
         /// membership/reply eligibility for preparation, but reload cursors before
         /// a later optimized write. These facts never authorize persistence alone.
         mutating func invalidateCursor(_ token: RoomActivationToken) {
+            if var groupState = groupStates[token] {
+                groupState.cursorIsValid = false
+                groupStates[token] = groupState
+            }
             guard var state = states[token] else { return }
             state.cursorIsValid = false; states[token] = state
         }
 
         mutating func invalidate(_ token: RoomActivationToken) {
             initializedGroups.remove(token)
-            states.removeValue(forKey: token); loads.removeValue(forKey: token); policies.removeValue(forKey: token)
+            states.removeValue(forKey: token); groupStates.removeValue(forKey: token); loads.removeValue(forKey: token); policies.removeValue(forKey: token)
             order.remove(token)
         }
 
+    }
+
+    package struct GroupState: Decodable, Sendable {
+        var cursorIsValid = true
+        let membershipRevision: Int64
+        let frozenAt: Date?
+        var roomSequence: Int64
+        var timelineSequence: Int64
+        let roomShardID: String
+        let capacityProfileID: String
+        let capacityClass: GroupCapacityClass
+        enum CodingKeys: String, CodingKey {
+            case membershipRevision = "membership_revision", frozenAt = "frozen_at"
+            case roomSequence = "room_sequence", timelineSequence = "timeline_sequence"
+            case roomShardID = "room_shard_id", capacityProfileID = "capacity_profile_id", capacityClass = "capacity_class"
+        }
     }
 
     struct State: Decodable, Sendable {

@@ -21,7 +21,8 @@ struct IndependentRoomSQLDatabase: SQLDatabase {
         let query: PostgresQuery
         do {
             let (sql, values) = serialize(expression)
-            guard sql.hasPrefix("/* im_plain_direct_append */") else {
+            guard sql.hasPrefix("/* im_plain_direct_append */")
+                    || sql.hasPrefix("/* im_plain_group_append */") else {
                 throw PostgresIndependentQueryError.notSubmitted
             }
             var bindings = PostgresBindings(capacity: values.count)
@@ -30,6 +31,9 @@ struct IndependentRoomSQLDatabase: SQLDatabase {
                 case let v as [UUID]: try bindings.append(v)
                 case let v as [String]: try bindings.append(v)
                 case let v as [Int64]: try bindings.append(v)
+                case let v as [Int16]: try bindings.append(v)
+                case let v as [Bool]: try bindings.append(v)
+                case let v as [Data]: try bindings.append(v.map { ByteBuffer(bytes: $0) })
                 case let v as UUID: bindings.append(v)
                 case let v as Data: try bindings.append(v)
                 case let v as String: bindings.append(v)

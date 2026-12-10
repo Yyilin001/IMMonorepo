@@ -3,6 +3,7 @@ import FluentKit
 import Foundation
 import IMCore
 import SQLKit
+import Synchronization
 
 /// 通过 PostgreSQL 同一次联表查询认证令牌、设备和撤销状态。
 ///
@@ -73,6 +74,7 @@ public struct PostgresGatewayAuthenticator: GatewayAuthenticator {
             throw GatewayAuthenticationError.corruptPersistenceState
         }
         guard let row = try await database.raw("""
+            /* im_gateway_authenticate_session */
             SELECT token.user_id, LEAST(token.expires_at, device.session_expires_at) AS expires_at,
                    coalesce(control.latest_change_version,0) AS credential_control_version,
                    device.last_active_at
@@ -109,8 +111,9 @@ public struct PostgresGatewayAuthenticator: GatewayAuthenticator {
         // 无效果 UPDATE 往返；PostgreSQL 条件仍是跨副本正确性边界。
         if let activityCutoff = postgresPastTimestamp(now: observedAt, interval: 60),
            row.lastActiveAt.map({ $0 < activityCutoff }) ?? true,
-           await activityWriteGate.shouldWrite(deviceID: deviceID, at: observedAt) {
+           activityWriteGate.shouldWrite(deviceID: deviceID, at: observedAt) {
             try? await database.raw("""
+                /* im_gateway_touch_activity */
                 UPDATE \(unsafeRaw: schema).auth_devices
                 SET last_active_at = \(bind: observedAt)
                 WHERE user_id = \(bind: row.userID)
@@ -126,14 +129,23 @@ public struct PostgresGatewayAuthenticator: GatewayAuthenticator {
 /// 限制进程内同一设备活跃时间的尽力写入频率。
 ///
 /// 只减少展示元数据的重复更新，不参与认证。跨进程限制仍由数据库 UPDATE 条件保证。
-/// 每接受 1024 次写入清理已过期的设备键；没有后台定时清理。
-public actor DeviceActivityWriteGate {
+/// 采用 64 个互斥分片避免全局 actor 排队；每个分片每接受 256 次写入清理已过期的设备键。
+public final class DeviceActivityWriteGate: Sendable {
+    private struct StripeState: Sendable {
+        var nextEligibleAt: [DeviceID: Date] = [:]
+        var acceptedWrites: UInt64 = 0
+    }
+
+    private final class Stripe: Sendable {
+        let mutex = Mutex(StripeState())
+    }
+
+    private static let stripeCount = 64
+
     /// 本地写入间隔，初始化时限制为至少一秒；实际截止时间必须通过时间编码检查。
     private let interval: TimeInterval
-    /// 各设备下一次可尝试写入的墙上时钟时间。
-    private var nextEligibleAt: [DeviceID: Date] = [:]
-    /// 已放行的写入尝试数，用于触发周期性键清理。
-    private var acceptedWrites = 0
+    /// 按设备标识哈希分片的本地截止时间状态。
+    private let stripes: [Stripe]
 
     /// 创建活跃时间写入门。
     ///
@@ -142,6 +154,7 @@ public actor DeviceActivityWriteGate {
     /// 实际可表示性由每次放行检查负责；此类型不持有数据库写入任务。
     public init(interval: TimeInterval = 60) {
         self.interval = max(1, interval)
+        self.stripes = (0..<Self.stripeCount).map { _ in Stripe() }
     }
 
     /// 判断并记录设备本次活跃时间是否可尝试写入。
@@ -159,15 +172,26 @@ public actor DeviceActivityWriteGate {
         guard let nextWriteAt = postgresFutureTimestamp(now: now, interval: interval) else {
             return false
         }
-        if let nextEligible = nextEligibleAt[deviceID], nextEligible > now {
-            return false
+        return stripes[Self.stripeIndex(for: deviceID)].mutex.withLock { state in
+            if let nextEligible = state.nextEligibleAt[deviceID], nextEligible > now {
+                return false
+            }
+            state.nextEligibleAt[deviceID] = nextWriteAt
+            state.acceptedWrites &+= 1
+            if state.acceptedWrites.isMultiple(of: 256) {
+                state.nextEligibleAt = state.nextEligibleAt.filter { $0.value > now }
+            }
+            return true
         }
-        nextEligibleAt[deviceID] = nextWriteAt
-        acceptedWrites += 1
-        if acceptedWrites.isMultiple(of: 1_024) {
-            nextEligibleAt = nextEligibleAt.filter { $0.value > now }
+    }
+
+    private static func stripeIndex(for deviceID: DeviceID) -> Int {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in deviceID.rawValue.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
         }
-        return true
+        return Int(hash & 63)
     }
 }
 

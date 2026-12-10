@@ -17,7 +17,7 @@ final class PhysicalDatabasePoolBorrower: Sendable {
         let cancel: @Sendable () -> Void
     }
     private struct Pending: Sendable {
-        let id: UUID
+        let id: UInt64
         let index: Int
         let loanClass: PhysicalDatabaseLoanClass
         let deadline: ContinuousClock.Instant
@@ -30,14 +30,16 @@ final class PhysicalDatabasePoolBorrower: Sendable {
     }
     private struct State: Sendable {
         var cursor = 0
-        var pending = IndexedFIFO<UUID, Pending>()
+        var pending = IndexedFIFO<UInt64, Pending>()
         var closed = false
         var drains: [CheckedContinuation<Void, Never>] = []
     }
     private let gates: [PhysicalDatabaseLoanGate]
     private let eventLoop: any EventLoop
+    private let nextID = Atomic<UInt64>(0)
+    private let queuedWaiters = Atomic<Int>(0)
     private let state = Mutex(State())
-    private let pumpScheduled = Mutex(false)
+    private let pumpScheduled = Atomic<Bool>(false)
 
     init(gates: [PhysicalDatabaseLoanGate], eventLoop: any EventLoop) {
         precondition(!gates.isEmpty)
@@ -48,12 +50,13 @@ final class PhysicalDatabasePoolBorrower: Sendable {
     func request(loanClass: PhysicalDatabaseLoanClass,
         deadline: ContinuousClock.Instant?,
         onAssignment: (@Sendable (Result<Assignment, any Error>) -> Void)? = nil) -> Request {
-        let id = UUID(), source = DatabaseLoanObservationContext.source
+        let id = nextID.wrappingAdd(1, ordering: .relaxed).oldValue
+        let source = DatabaseLoanObservationContext.source
         let wait = gates.map(\.maximumWait).min()!
         let boundedDeadline = min(deadline ?? .now + wait, .now + wait)
         let promise = eventLoop.makePromise(of: Assignment.self)
         let timeline = OwnerConnectionTimeline.current
-        let admission = state.withLock { value -> Result<Pending, PhysicalDatabaseLoanFailure> in
+        let admission = state.withLock { value -> Result<(Pending, shouldPump: Bool), PhysicalDatabaseLoanFailure> in
             guard !value.closed else { return .failure(.closed) }
             var selected: (Int, PhysicalDatabaseLoanRequest)?
             for offset in 0..<gates.count {
@@ -72,11 +75,21 @@ final class PhysicalDatabasePoolBorrower: Sendable {
                 source: source, timeline: timeline,
                 original: original, promise: promise, onAssignment: onAssignment, transferring: selected != nil)
             value.pending.append(pending, key: id)
-            return .success(pending)
+            let shouldPump: Bool
+            if selected == nil {
+                _ = queuedWaiters.wrappingAdd(1, ordering: .sequentiallyConsistent)
+                shouldPump = true
+            } else {
+                shouldPump = queuedWaiters.load(ordering: .sequentiallyConsistent) > 0
+            }
+            return .success((pending, shouldPump))
         }
         let pending: Pending
+        let shouldPump: Bool
         switch admission {
-        case .success(let value): pending = value
+        case .success(let (value, needsPump)):
+            pending = value
+            shouldPump = needsPump
         case .failure(let failure):
             onAssignment?(.failure(failure))
             promise.fail(failure)
@@ -86,33 +99,28 @@ final class PhysicalDatabasePoolBorrower: Sendable {
         pending.original.whenComplete { [self] result in
             complete(id, index: pending.index, result: result, transferred: false, registeredAt: registeredAt)
         }
-        // A capacity return may have raced original registration.
-        schedulePump()
+        // A capacity return may have raced original registration when queued.
+        if shouldPump { schedulePump() }
         return .init(future: promise.futureResult, cancel: { pending.original.cancel() })
     }
 
     private func schedulePump() {
-        guard gates.count > 1 else { return }
+        guard gates.count > 1, queuedWaiters.load(ordering: .sequentiallyConsistent) > 0 else { return }
         // Capacity callbacks may arrive on an SQL completion stack, including
         // while selection holds state. Coalesce them onto the facade loop:
         // peer grants must not synchronously re-enter loan completion.
-        let schedule = pumpScheduled.withLock { scheduled in
-            guard !scheduled else { return false }
-            scheduled = true
-            return true
-        }
-        guard schedule else { return }
+        guard !pumpScheduled.exchange(true, ordering: .acquiringAndReleasing) else { return }
         eventLoop.execute { [self] in
-            pumpScheduled.withLock { $0 = false }
+            pumpScheduled.store(false, ordering: .releasing)
             pump()
         }
     }
 
     private func pump() {
         let transfers = state.withLock { value -> [(Pending, Int, PhysicalDatabaseLoanRequest)] in
-            guard !value.closed, gates.count > 1 else { return [] }
+            guard !value.closed, gates.count > 1, queuedWaiters.load(ordering: .relaxed) > 0 else { return [] }
             var result: [(Pending, Int, PhysicalDatabaseLoanRequest)] = []
-            var queue = IndexedFIFO<UUID, Pending>()
+            var queue = IndexedFIFO<UInt64, Pending>()
             swap(&queue, &value.pending)
             queue.updateEach { pending in
                 guard !pending.transferring else { return }
@@ -126,6 +134,7 @@ final class PhysicalDatabasePoolBorrower: Sendable {
                     guard let request else { continue }
                     // Replacing the record in place must preserve FIFO order.
                     pending.transferring = true
+                    _ = queuedWaiters.wrappingSubtract(1, ordering: .sequentiallyConsistent)
                     value.cursor = (index + 1) % gates.count
                     result.append((pending, index, request))
                     break
@@ -142,12 +151,15 @@ final class PhysicalDatabasePoolBorrower: Sendable {
         }
     }
 
-    private func complete(_ id: UUID, index: Int,
+    private func complete(_ id: UInt64, index: Int,
         result: Result<PhysicalDatabaseLoanLease, any Error>, transferred: Bool,
         registeredAt: ContinuousClock.Instant) {
         let callbackAt = ContinuousClock.now
         let (pending, drains) = state.withLock { value -> (Pending?, [CheckedContinuation<Void, Never>]) in
             let pending = value.pending.remove(id)
+            if let pending, !pending.transferring {
+                _ = queuedWaiters.wrappingSubtract(1, ordering: .sequentiallyConsistent)
+            }
             let drains = value.closed && value.pending.isEmpty ? value.drains : []
             if !drains.isEmpty { value.drains.removeAll() }
             return (pending, drains)

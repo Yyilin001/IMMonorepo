@@ -132,7 +132,11 @@ public actor RoomSubscriptionOwner {
             case .body(let message):
                 BenchmarkDeliveryTrace.record("owner", roomID.rawValue, message.roomSequence)
                 guard let metadata = CommittedRoomMessageHeader(message),
-                      let encoded = DirectRoomLogPayloadCodec.encode(message) else { break consumeFacts }
+                      let encoded = try? MessageProjectionState(
+                          accepted: message,
+                          forwardedFromMessageID: nil,
+                          forwardedFromUserID: nil
+                      ).encodedPayloadData() else { break consumeFacts }
                 header = metadata
                 body = encoded.count <= 262_144 ? encoded : nil
             case .header(let metadata):

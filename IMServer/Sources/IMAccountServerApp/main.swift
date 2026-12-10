@@ -15,6 +15,7 @@ import IMActorContracts
 import IMServer
 import IMServerInfrastructure
 import IMServerHTTP
+import NIOCore
 import NIOPosix
 import Vapor
 
@@ -50,16 +51,33 @@ enum IMAccountServerApp {
         } catch {
             throw StagedOperationalError(stage: "account_configuration", error: error)
         }
-        let applicationEventLoops = MultiThreadedEventLoopGroup(
-            numberOfThreads: configuration.databasePolicy.eventLoopThreads
-        )
+        let singletonEventLoops = Array(MultiThreadedEventLoopGroup.singleton.makeIterator())
+        let ownedEventLoops: MultiThreadedEventLoopGroup?
+        let applicationEventLoops: any EventLoopGroup
+        let databaseEventLoops: [any EventLoop]
+        if singletonEventLoops.count >= configuration.databasePolicy.eventLoopThreads {
+            ownedEventLoops = nil
+            applicationEventLoops = MultiThreadedEventLoopGroup.singleton
+            databaseEventLoops = Array(singletonEventLoops.prefix(configuration.databasePolicy.eventLoopThreads))
+        } else {
+            let group = MultiThreadedEventLoopGroup(
+                numberOfThreads: configuration.databasePolicy.eventLoopThreads
+            )
+            ownedEventLoops = group
+            applicationEventLoops = group
+            databaseEventLoops = Array(group.makeIterator())
+        }
         let resources = DatabaseResources(eventLoopGroup: applicationEventLoops, logger: logger)
         let app: Application
         do {
-            app = try await HTTPService.makeApplication(host: configuration.listener.host, port: configuration.listener.port)
+            app = try await HTTPService.makeApplication(
+                host: configuration.listener.host,
+                port: configuration.listener.port,
+                eventLoopGroup: applicationEventLoops
+            )
         } catch {
             try? await resources.shutdown()
-            try? await applicationEventLoops.shutdownGracefully()
+            try? await ownedEventLoops?.shutdownGracefully()
             throw StagedOperationalError(stage: "account_http_application", error: error)
         }
         RedactedHTTPMiddlewareConfiguration.install(on: app)
@@ -70,14 +88,15 @@ enum IMAccountServerApp {
         var resourceStorage: ResourceStorageAssembly?
         var stage = "account_composition"
         do {
+            let primaryConnectionsPerEventLoop = max(1, configuration.databasePolicy.maximumConnectionsPerEventLoop - 1)
             resources.databases.use(
                 try postgresDatabaseConfiguration(
                     url: configuration.databaseURL,
-                    policy: configuration.databasePolicy
+                    policy: configuration.databasePolicy,
+                    connectionsPerEventLoop: primaryConnectionsPerEventLoop
                 ),
                 as: .psql
             )
-            let databaseEventLoops = Array(applicationEventLoops.makeIterator())
             guard databaseEventLoops.count == configuration.databasePolicy.eventLoopThreads else {
                 throw RoomWriteStoreError.corruptPersistenceState
             }
@@ -97,8 +116,7 @@ enum IMAccountServerApp {
             app.serverConfiguration.hostname = configuration.listener.host
             app.serverConfiguration.port = configuration.listener.port
             app.middleware.use(AccountEdgeAuthenticationMiddleware(secret: configuration.edgeAuthorizationSecret))
-            let edgeClientRateLimiter = PostgresAccountEdgeClientRateLimiter(
-                database: database,
+            let edgeClientRateLimiter = InMemoryAccountEdgeClientRateLimiter(
                 policy: configuration.edgeClientRateLimit,
                 key: configuration.edgeClientRateLimitKey
             )
@@ -132,22 +150,6 @@ enum IMAccountServerApp {
             let authenticatedAccountRoutes = app
                 .grouped(AuthenticatedAccountMiddleware(authenticator: authenticator))
                 .grouped(AuthenticatedAccountRateLimitMiddleware(limiter: edgeClientRateLimiter))
-            await runtimeTasks.start("account_edge_rate_limit_retention") {
-                while !Task.isCancelled {
-                    do {
-                        _ = try await edgeClientRateLimiter.purgeExpired(limit: 1_000)
-                    } catch is CancellationError {
-                        break
-                    } catch {
-                        ServiceLogging.logWorkerFailure(logger, worker: "account_edge_rate_limit_retention", error: error)
-                    }
-                    do {
-                        try await sleep(for: .seconds(60))
-                    } catch {
-                        break
-                    }
-                }
-            }
             let passwordAttemptLimiter = PostgresPasswordLoginAttemptLimiter(
                 database: database, policy: configuration.passwordLoginRateLimit
             )
@@ -170,18 +172,16 @@ enum IMAccountServerApp {
                 .init(bucket: storage.user.bucket, database: database, schema: storage.user.schema)
             ])
             // Partition the existing coordination budget N: the outer direct
-            // pair-route transaction gets 1; all nested work retains N-1.
+            // pair-route transaction gets 1 dedicated connection per EventLoop;
+            // all general and nested coordination work shares `.psql`'s N-1 budget.
             // Route waiters cannot consume identity/authorization/projection capacity.
-            let socialCoordinationID=DatabaseID(string:"account-social-coordination")
-            resources.databases.use(try postgresDatabaseConfiguration(url:configuration.databaseURL,policy:configuration.databasePolicy,
-                connectionsPerEventLoop:max(1, configuration.databasePolicy.maximumConnectionsPerEventLoop-1)),as:socialCoordinationID)
-            let socialCoordinationPool=try EventLoopDatabasePool(databases:resources.databases,logger:logger,identifier:socialCoordinationID,eventLoops:databaseEventLoops)
-            let directPairRouteID=DatabaseID(string:"account-direct-pair-route")
-            resources.databases.use(try postgresDatabaseConfiguration(url:configuration.databaseURL,policy:configuration.databasePolicy,
-                connectionsPerEventLoop:1),as:directPairRouteID)
-            let directPairRoutePool=try EventLoopDatabasePool(databases:resources.databases,logger:logger,identifier:directPairRouteID,eventLoops:databaseEventLoops)
-            for member in socialCoordinationPool.eventLoopDatabases + directPairRoutePool.eventLoopDatabases {
-                try await PostgresSessionReadiness.verify(database:member,policy:configuration.databasePolicy)
+            let socialCoordinationPool = databasePool
+            let directPairRouteID = DatabaseID(string: "account-direct-pair-route")
+            resources.databases.use(try postgresDatabaseConfiguration(url: configuration.databaseURL, policy: configuration.databasePolicy,
+                connectionsPerEventLoop: 1), as: directPairRouteID)
+            let directPairRoutePool = try EventLoopDatabasePool(databases: resources.databases, logger: logger, identifier: directPairRouteID, eventLoops: databaseEventLoops)
+            for member in directPairRoutePool.eventLoopDatabases {
+                try await PostgresSessionReadiness.verify(database: member, policy: configuration.databasePolicy)
             }
             let socialRouteFence=PostgresUserShardRouter(database: socialCoordinationPool.database, route: localUserRoute)
             let socialProjectionDelivery=PostgresUserShardProjectionDelivery(registry:socialUserRegistry,routeFence:socialRouteFence,batchRouteFence:socialRouteFence,
@@ -437,9 +437,15 @@ enum IMAccountServerApp {
                 coordinator: invitationCoordinator,
                 deadline: { .now + .seconds(10) })
             await runtimeTasks.start("invite_creation_recovery") {
+                var cadence = AdaptiveWorkerCadence(
+                    minimumIntervalMilliseconds: 1_000,
+                    maximumIdleIntervalMilliseconds: 10_000
+                )
                 while !Task.isCancelled {
+                    var didWork = false
                     do {
-                        let report = try await inviteRecovery.runOnce(limit: 8)
+                        let report = try await inviteRecovery.runOnce(limit: cadence.claimLimit(configuredLimit: 8))
+                        didWork = report.attempted > 0
                         if report.paused > 0 {
                             logger.error("IM invite creation recovery paused; inspect control recovery reasons", metadata: ["paused": "\(report.paused)"])
                         } else if report.deferred > 0 {
@@ -447,22 +453,28 @@ enum IMAccountServerApp {
                         }
                     } catch is CancellationError { break }
                     catch { ServiceLogging.logWorkerFailure(logger, worker: "invite_creation_recovery", error: error) }
-                    do { try await sleep(for: .seconds(5)) } catch { break }
+                    do { try await sleep(for: cadence.delayAfterPass(didWork: didWork)) } catch { break }
                 }
             }
             let joinQuotaRecovery = GroupJoinQuotaRecoveryWorker(
                 controlDatabase: database, coordinator: invitationCoordinator,
                 deadline: { .now + .seconds(10) })
             await runtimeTasks.start("join_quota_recovery") {
+                var cadence = AdaptiveWorkerCadence(
+                    minimumIntervalMilliseconds: 1_000,
+                    maximumIdleIntervalMilliseconds: 10_000
+                )
                 while !Task.isCancelled {
+                    var didWork = false
                     do {
-                        let report = try await joinQuotaRecovery.runOnce(limit: 8)
+                        let report = try await joinQuotaRecovery.runOnce(limit: cadence.claimLimit(configuredLimit: 8))
+                        didWork = report.attempted > 0
                         if report.deferred > 0 {
                             logger.warning("IM join quota recovery deferred", metadata: ["deferred": "\(report.deferred)"])
                         }
                     } catch is CancellationError { break }
                     catch { ServiceLogging.logWorkerFailure(logger, worker: "join_quota_recovery", error: error) }
-                    do { try await sleep(for: .seconds(5)) } catch { break }
+                    do { try await sleep(for: cadence.delayAfterPass(didWork: didWork)) } catch { break }
                 }
             }
             VaporGroupInvitationOperationRoutes(authenticator:authenticator,coordinator:invitationCoordinator).register(on:authenticatedAccountRoutes)
@@ -503,7 +515,9 @@ enum IMAccountServerApp {
             }
             roomActor = nil
             try await resources.shutdown()
-            try await applicationEventLoops.shutdownGracefully()
+            if let ownedEventLoops {
+                try await ownedEventLoops.shutdownGracefully()
+            }
         } catch {
             if case RoomActorApplicationError.incompleteShutdown = error {
                 logger.critical("IM account room actor startup drain incomplete; retaining shared resources",
@@ -532,7 +546,7 @@ enum IMAccountServerApp {
                 }
             }
             try? await resources.shutdown()
-            try? await applicationEventLoops.shutdownGracefully()
+            try? await ownedEventLoops?.shutdownGracefully()
             throw StagedOperationalError(stage: stage, error: error)
         }
     }
@@ -548,6 +562,15 @@ private func postgresDatabaseConfiguration(
         throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP")
     }
     var configuration = try SQLPostgresConfiguration(url: url)
+    configuration.coreConfiguration.options.preparedQuerySQLPrefixes += [
+        "/* im_gateway_authenticate_session */",
+        "/* im_gateway_touch_activity */",
+        "/* im_push_resolve */",
+        "SELECT ",
+        "INSERT INTO im.account_operation_receipts",
+        "UPDATE im.auth_devices",
+    ]
+    configuration.coreConfiguration.options.preparedQueryCacheCapacity = 32
     configuration.coreConfiguration.options.connectTimeout = .milliseconds(
         Int64(policy.connectTimeoutMilliseconds)
     )

@@ -27,10 +27,10 @@ public struct PostgresUserSyncWakeStore: UserSyncWakeStore {
         let unique = Array(Set(userIDs))
         guard unique.count <= 128, unique.allSatisfy({ $0.uuidValue != nil }) else { throw RealtimeDirectoryError.invalidInput }
         if unique.isEmpty { return [:] }
-        let json = String(decoding: try ServerJSON.encode(unique.map { (try $0.requireUUID()).uuidString }), as: UTF8.self)
+        let uuids = try unique.map { try $0.requireUUID() }
         let rows = try await sql(database).raw("""
             WITH requested AS MATERIALIZED (
-                SELECT value::uuid AS user_id FROM jsonb_array_elements_text(\(bind: json)::jsonb)
+                SELECT UNNEST(\(bind: uuids)::uuid[]) AS user_id
             )
             SELECT requested.user_id, COALESCE(sequence.next_sequence, 0) AS value
             FROM requested LEFT JOIN \(unsafeRaw: schema).user_sync_sequences sequence USING (user_id)
@@ -54,16 +54,41 @@ public struct PostgresUserSyncWakeStore: UserSyncWakeStore {
             // Writers lock the sequence before inserting their log and touching
             // wake rows. Claimers use exactly that lock order and skip busy users.
             try await sql.raw("""
-                WITH candidates AS (
-                    SELECT wake.user_id FROM \(unsafeRaw: schema).user_sync_wake_outbox wake
+                WITH candidate_pool AS MATERIALIZED (
+                    (
+                        SELECT wake.user_id, wake.next_attempt_at AS sort_ts, wake.updated_at
+                        FROM \(unsafeRaw: schema).user_sync_wake_outbox AS wake
+                        WHERE wake.state = 'pending' AND wake.next_attempt_at <= \(bind: now)
+                        ORDER BY wake.next_attempt_at, wake.updated_at
+                        LIMIT \(bind: limit)
+                    )
+                    UNION ALL
+                    (
+                        SELECT wake.user_id, wake.lease_expires_at AS sort_ts, wake.updated_at
+                        FROM \(unsafeRaw: schema).user_sync_wake_outbox AS wake
+                        WHERE wake.state = 'leased' AND wake.lease_expires_at <= \(bind: now)
+                        ORDER BY wake.lease_expires_at
+                        LIMIT \(bind: limit)
+                    )
+                ),
+                deduped AS MATERIALIZED (
+                    SELECT DISTINCT ON (user_id) user_id, sort_ts, updated_at
+                    FROM candidate_pool
+                    ORDER BY user_id, sort_ts, updated_at
+                ),
+                candidates AS (
+                    SELECT wake.user_id
+                    FROM \(unsafeRaw: schema).user_sync_wake_outbox AS wake
+                    JOIN deduped AS c USING (user_id)
                     WHERE ((wake.state = 'pending' AND wake.next_attempt_at <= \(bind: now))
                        OR (wake.state = 'leased' AND wake.lease_expires_at <= \(bind: now)))
-                    AND (SELECT true FROM \(unsafeRaw: schema).user_sync_sequences sequence
-                         WHERE sequence.user_id = wake.user_id FOR SHARE OF sequence SKIP LOCKED)
-                    ORDER BY wake.next_attempt_at, wake.updated_at
-                    LIMIT \(bind: limit) FOR UPDATE OF wake SKIP LOCKED
+                      AND (SELECT true FROM \(unsafeRaw: schema).user_sync_sequences AS sequence
+                           WHERE sequence.user_id = wake.user_id FOR SHARE OF sequence SKIP LOCKED)
+                    ORDER BY c.sort_ts, c.updated_at, wake.user_id
+                    LIMIT \(bind: limit)
+                    FOR UPDATE OF wake SKIP LOCKED
                 )
-                UPDATE \(unsafeRaw: schema).user_sync_wake_outbox wake
+                UPDATE \(unsafeRaw: schema).user_sync_wake_outbox AS wake
                 SET state = 'leased', lease_token = \(bind: token), lease_expires_at = \(bind: expiry),
                     attempt_count = LEAST(wake.attempt_count::bigint + 1, 2147483647)::integer,
                     updated_at = \(bind: now)
@@ -91,25 +116,37 @@ public struct PostgresUserSyncWakeStore: UserSyncWakeStore {
         try await markPublished([lease])
     }
     public func markPublished(_ leases: [UserSyncWakeLease]) async throws {
-        guard leases.count <= 32 else { throw RealtimeDirectoryError.invalidInput }
+        guard leases.count <= 256 else { throw RealtimeDirectoryError.invalidInput }
         guard !leases.isEmpty else { return }
         // Published hints are already accepted. Busy rows retain their lease for
         // idempotent retry instead of blocking writers or reversing their lock order.
-        let input = try SQLList(leases.map { lease -> SQLQueryString in
+        var users: [UUID] = []
+        var tokens: [UUID] = []
+        var revisions: [Int64] = []
+        users.reserveCapacity(leases.count)
+        tokens.reserveCapacity(leases.count)
+        revisions.reserveCapacity(leases.count)
+        for lease in leases {
             guard let user = UUID(uuidString: lease.wake.userID), lease.revision > 0 else {
                 throw RealtimeDirectoryError.invalidInput
             }
-            return "(\(bind: user)::uuid,\(bind: lease.claimToken)::uuid,\(bind: lease.revision)::bigint)"
-        })
+            users.append(user)
+            tokens.append(lease.claimToken)
+            revisions.append(lease.revision)
+        }
         try await sql(database).raw("""
-            WITH published(user_id,token,revision) AS (VALUES \(input)), owned AS MATERIALIZED (
+            WITH published AS (
+                SELECT user_id, token, revision
+                FROM UNNEST(\(bind: users)::uuid[], \(bind: tokens)::uuid[], \(bind: revisions)::bigint[])
+                    AS batch(user_id, token, revision)
+            ), owned AS MATERIALIZED (
                 SELECT wake.user_id FROM \(unsafeRaw: schema).user_sync_wake_outbox wake
-                JOIN published ON wake.user_id=published.user_id
-                WHERE wake.state='leased' AND wake.lease_token=published.token AND wake.revision=published.revision
+                JOIN published ON wake.user_id = published.user_id
+                WHERE wake.state = 'leased' AND wake.lease_token = published.token AND wake.revision = published.revision
                 ORDER BY wake.user_id FOR UPDATE OF wake SKIP LOCKED
             )
             DELETE FROM \(unsafeRaw: schema).user_sync_wake_outbox wake USING owned
-            WHERE wake.user_id=owned.user_id
+            WHERE wake.user_id = owned.user_id
             """).run()
     }
     public func scheduleRetry(_ lease: UserSyncWakeLease, nextAttemptAt: Date) async throws {

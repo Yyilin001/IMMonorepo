@@ -46,6 +46,8 @@ public actor RealtimeJournalPublisher {
     private var states: [Key: State] = [:]
     private var claimDiscovery: Set<Key> = []
     private var lastClaimProgress = false
+    private var lastCycleHadPending = false
+    private var consecutiveIdleCycles = 0
     private var owner: Task<Void, Never>?
     private var isClosed = false
     private var rotation = 0
@@ -81,7 +83,19 @@ public actor RealtimeJournalPublisher {
     }
 
     private func nextPollDelay(didWork: Bool) -> Duration {
-        didWork || lastClaimProgress ? .milliseconds(10) : idlePollInterval
+        if didWork || lastClaimProgress {
+            consecutiveIdleCycles = 0
+            return .milliseconds(10)
+        }
+        if lastCycleHadPending {
+            consecutiveIdleCycles = 0
+            return idlePollInterval
+        }
+        consecutiveIdleCycles = min(consecutiveIdleCycles + 1, 8)
+        guard idlePollInterval == .seconds(1) else {
+            return idlePollInterval
+        }
+        return consecutiveIdleCycles >= 2 ? .milliseconds(2_000) : idlePollInterval
     }
 
     /// Routing ownership only supplies candidates. Actual publication always
@@ -105,6 +119,7 @@ public actor RealtimeJournalPublisher {
                   Self.sameGeneration(old, new) else { states.removeValue(forKey: key); continue }
         }
         if claimTokens[sourceID] == nil { claimTokens[sourceID] = UUID() }
+        consecutiveIdleCycles = 0
     }
 
     /// Cancellation stops admission; joining retains responsibility for every
@@ -131,6 +146,7 @@ public actor RealtimeJournalPublisher {
         guard !isClosed, !cycleInFlight else { return false }
         cycleInFlight = true
         lastClaimProgress = false
+        lastCycleHadPending = false
         defer {
             cycleInFlight = false
             let waiting = joiners; joiners.removeAll()
@@ -145,6 +161,7 @@ public actor RealtimeJournalPublisher {
             let pending: Set<Int>
             do {
                 pending = Set(try await source.store.pendingPartitions(partitionIDs: Array(routed.keys), limit: 256))
+                if !pending.isEmpty { lastCycleHadPending = true }
             }
             catch {
                 Self.logFailure(error, stage: "journal_discover", logger: logger)
@@ -237,6 +254,7 @@ public actor RealtimeJournalPublisher {
             }
         }
         guard !activeWork.isEmpty else { return false }
+        lastCycleHadPending = true
         var iterator = completionIterator ?? completions.stream.makeAsyncIterator()
         let worked = await iterator.next(isolation: self) ?? false
         completionIterator = iterator

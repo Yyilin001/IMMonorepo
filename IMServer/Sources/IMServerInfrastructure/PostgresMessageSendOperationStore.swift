@@ -330,7 +330,8 @@ public struct PostgresMessageSendOperationStore:Sendable {
         capacityProfile: CapacityProfile, identifiers: AcceptanceIDFactory,
         now: @escaping @Sendable () -> Date) async throws -> [RoomMessagingResult] {
         if !writes.contentReviewMode.enqueuesJobs,
-           !prepared.commands.isEmpty, prepared.acceptedDirect.count == prepared.commands.count,
+           !prepared.commands.isEmpty,
+           (prepared.acceptedDirect.count == prepared.commands.count || prepared.acceptedDirect.isEmpty),
            prepared.commands.allSatisfy({ $0.command.media.isEmpty && $0.command.mentions.isEmpty
                && $0.command.replyTo == nil && $0.command.forwardedFrom == nil }) {
             return try await executePreparedRoomSend(prepared, capacityProfile: capacityProfile,
@@ -431,14 +432,20 @@ public struct PostgresMessageSendOperationStore:Sendable {
             }
             let keys = try prepared.commandPlan?.operationKeys ?? prepared.commands.map(PreparedSendKey.init)
             var reason: SendOperationOwnerScalarFallbackReason = complex ? .complexPayload : .optimizationNotApplicable
+            let isGroupTurn = !keys.isEmpty && keys.allSatisfy { key in
+                guard let execution = prepared.preparations[key]?.policyExecution else { return false }
+                return execution.snapshot.account != nil && execution.snapshot.policy == nil
+            }
             if !complex, (keys.count == 1 || Set(keys).count == keys.count) {
                 if let values = try await executeSingleStatementRoomTurn(prepared,
                     capacityProfile: capacityProfile, identifiers: identifiers, now: now) {
                     return values
                 }
-                switch try await executePlainRoomTurn(prepared, capacityProfile: capacityProfile, identifiers: identifiers, now: now) {
-                case .committed(let results): return results
-                case .scalarFallback(let fallback): reason = fallback
+                if !isGroupTurn {
+                    switch try await executePlainRoomTurn(prepared, capacityProfile: capacityProfile, identifiers: identifiers, now: now) {
+                    case .committed(let results): return results
+                    case .scalarFallback(let fallback): reason = fallback
+                    }
                 }
             }
             sendOperationMetrics?.recordOwnerScalarFallback(handleCount: 1, commandCount: prepared.commands.count, reason: reason)
@@ -633,6 +640,17 @@ public struct PostgresMessageSendOperationStore:Sendable {
         capacityProfile: CapacityProfile, identifiers: AcceptanceIDFactory,
         now: @escaping @Sendable () -> Date
     ) async throws -> [RoomMessagingResult]? {
+        let planForKind = try? (prepared.commandPlan ?? commandPlan(prepared))
+        let isGroupTurn = planForKind.map { p in
+            !p.operationKeys.isEmpty && p.operationKeys.allSatisfy { key in
+                guard let execution = prepared.preparations[key]?.policyExecution else { return false }
+                return execution.snapshot.account != nil && execution.snapshot.policy == nil
+            }
+        } ?? false
+        if isGroupTurn {
+            return try await executeSingleStatementGroupRoomTurn(prepared,
+                capacityProfile: capacityProfile, identifiers: identifiers, now: now)
+        }
         guard let connection = pinnedOwnerConnection,
               (connection.borrowed as? any RoomSQLSessionDefaults)?.roomSQLSessionTimeouts == .default,
               !prepared.commands.isEmpty else { return nil }
@@ -661,6 +679,189 @@ public struct PostgresMessageSendOperationStore:Sendable {
             // cursor is eligible only when all durable mutation counts were zero.
             if durableOwnerConstraintFailure(error) || error is RoomWriteStoreError {
                 guard connection.isUsable() else { throw error }
+                sendOperationMetrics?.recordOwnerCohortIsolation()
+                return nil
+            }
+            throw error
+        }
+    }
+
+    private func executeSingleStatementGroupRoomTurn(_ prepared: PreparedMessageSendBatch,
+        capacityProfile: CapacityProfile, identifiers: AcceptanceIDFactory,
+        now: @escaping @Sendable () -> Date
+    ) async throws -> [RoomMessagingResult]? {
+        guard !prepared.commands.isEmpty, prepared.commands.count <= 256,
+              let roomUUID = prepared.token.roomID.uuidValue,
+              let groupState = roomAcceptance.groupCursor(token: prepared.token),
+              groupState.roomShardID == prepared.token.owner.shardID,
+              groupState.capacityProfileID == capacityProfile.id,
+              groupState.roomSequence >= 0,
+              groupState.timelineSequence >= 0,
+              groupState.membershipRevision >= 0,
+              groupState.roomSequence <= Int64.max - Int64(prepared.commands.count),
+              groupState.timelineSequence <= Int64.max - Int64(prepared.commands.count) else { return nil }
+        let connection = pinnedOwnerConnection
+        if let connection,
+           (connection.borrowed as? any RoomSQLSessionDefaults)?.roomSQLSessionTimeouts != .default {
+            return nil
+        }
+        guard let targetSQL = connection?.sql ?? (database as? any SQLDatabase) else { return nil }
+
+        let plan = try prepared.commandPlan ?? commandPlan(prepared)
+        let resolvedAt = now(), milliseconds = try timestamp(resolvedAt)
+        let createdAtPostgresMicroseconds = try roomWritePostgresMicroseconds(resolvedAt)
+        let projectionCreatedAtUnixMilliseconds = try roomWriteProjectionMilliseconds(resolvedAt)
+        let acceptedMembershipRevision = UInt64(groupState.membershipRevision)
+        let groupCapacityClass = groupState.capacityClass
+        var policyInputs: [(execution: RoomPolicyExecution, command: SendMessageCommand)] = []
+        var inputs: [PlainGroupRoomLogBatchWritePath.Input] = []
+        var values: [RoomMessagingResult] = []
+        var outcomes: [SendMessageOutcome] = []
+        policyInputs.reserveCapacity(prepared.commands.count)
+        inputs.reserveCapacity(prepared.commands.count)
+        values.reserveCapacity(prepared.commands.count)
+        outcomes.reserveCapacity(prepared.commands.count)
+
+        for ordinal in prepared.commands.indices {
+            let command = prepared.commands[ordinal]
+            let key = plan.operationKeys[ordinal]
+            guard MessageSendSubmissionWindow.isWithinFirstSubmissionHorizon(
+                      firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds,
+                      nowMilliseconds: milliseconds
+                  ),
+                  !MessageSendSubmissionWindow.isPastRecoveryRetention(
+                      firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds,
+                      nowMilliseconds: milliseconds
+                  ),
+                  command.command.roomID == prepared.token.roomID,
+                  let store = prepared.preparations[key],
+                  let execution = store.policyExecution, execution.activation == prepared.token,
+                  execution.snapshot.policy == nil,
+                  let account = execution.snapshot.account,
+                  account.userID == key.sender,
+                  account.isActive,
+                  account.specialKind == nil,
+                  let fingerprintVersion = Int16(exactly: command.command.fingerprint.version) else {
+                return nil
+            }
+            try store.validateAuthorizationCommand(command.command)
+            if let routes = store.ownerRoutes {
+                guard let route = routes[key.room],
+                      route.shardID == prepared.token.owner.shardID,
+                      route.epoch == prepared.token.owner.epoch else { return nil }
+            }
+            guard store.controlScopeRoomKinds?[key.room] == nil
+                    || store.controlScopeRoomKinds?[key.room] == "group" else { return nil }
+            policyInputs.append((execution, command.command))
+
+            let generated = try identifiers.make(at: resolvedAt)
+            let messageUUID = try generated.messageID.requireUUID()
+            let eventUUID = try generated.eventID.requireUUID()
+            let entry = try SendSuccessMetadata.Entry(plan.successMetadata[ordinal], now: resolvedAt)
+            let richEntitiesText = command.command.entities.isEmpty
+                ? "[]"
+                : try roomWriteJSON(command.command.entities)
+            let delta = Int64(ordinal + 1)
+            let assignedRoomSeq = groupState.roomSequence + delta
+            let assignedTimelineSeq = groupState.timelineSequence + delta
+            let roomSeq = UInt64(assignedRoomSeq)
+            let timelineSeq = UInt64(assignedTimelineSeq)
+            let acceptedMessage = AcceptedMessage(
+                messageID: generated.messageID,
+                roomID: command.command.roomID,
+                roomSequence: roomSeq,
+                timelineSequence: timelineSeq,
+                senderUserID: command.command.senderUserID,
+                clientMessageID: command.command.clientMessageID,
+                text: command.command.text,
+                media: [],
+                mediaPresentations: [],
+                mentions: [],
+                entities: command.command.entities,
+                replyTo: nil,
+                groupCapacityClass: groupCapacityClass,
+                sourceEventID: generated.eventID,
+                acceptedMembershipRevision: acceptedMembershipRevision,
+                directRecipientUserID: nil,
+                projectionCreatedAtUnixMilliseconds: projectionCreatedAtUnixMilliseconds,
+                createdAt: resolvedAt
+            )
+            let projectionState = try MessageProjectionState(
+                accepted: acceptedMessage,
+                forwardedFromMessageID: nil,
+                forwardedFromUserID: nil
+            )
+            let storedState = try StoredMessageProjectionState(
+                state: projectionState,
+                originEventID: eventUUID,
+                stateEventID: eventUUID,
+                createdAt: resolvedAt
+            )
+            let receipt = try MessageSendOperationReceipt(
+                identity: command.identity,
+                fingerprint: command.fingerprint,
+                outcome: .accepted(.init(messageID: generated.messageID, roomSequence: roomSeq)),
+                resolvedAtMilliseconds: milliseconds
+            )
+            values.append(.sendOperation(.receipt(receipt)))
+            outcomes.append(.accepted(acceptedMessage))
+            inputs.append(.init(
+                ordinal: delta,
+                messageID: messageUUID,
+                eventID: eventUUID,
+                stateID: storedState.stateID,
+                senderID: key.sender,
+                clientMessageID: key.message,
+                roomSequence: assignedRoomSeq,
+                timelineSequence: assignedTimelineSeq,
+                fingerprintVersion: fingerprintVersion,
+                requestFingerprint: command.command.fingerprint.digest,
+                text: command.command.text,
+                richEntitiesText: richEntitiesText,
+                eventPayload: storedState.payloadData,
+                createdAtPostgresMicroseconds: createdAtPostgresMicroseconds,
+                operationFingerprint: entry.fingerprint,
+                operationResolvedAtMs: Int64(entry.resolvedAt),
+                submissionDeadlineMs: entry.submissionDeadlineMilliseconds
+            ))
+        }
+        try await RoomPolicyExecution.validateActive(policyInputs)
+
+        sendOperationMetrics?.recordOwnerCohortStarted(handleCount: 1, commandCount: prepared.commands.count)
+        do {
+            try await observeOwnerTransaction(sql: targetSQL, scalar: false, handles: 1)
+            let committed = try await PlainGroupRoomLogBatchWritePath.persist(
+                roomID: roomUUID,
+                shardID: prepared.token.owner.shardID,
+                ownerEpoch: prepared.token.owner.epoch,
+                capacityProfileID: capacityProfile.id,
+                previousRoomSequence: groupState.roomSequence,
+                previousTimelineSequence: groupState.timelineSequence,
+                expectedMembershipRevision: groupState.membershipRevision,
+                expectedCapacityClass: groupCapacityClass.rawValue,
+                inputs: inputs,
+                sql: targetSQL,
+                implicitConnection: connection,
+                metrics: sendOperationMetrics
+            )
+            guard committed else {
+                roomAcceptance.invalidate(prepared.token)
+                return nil
+            }
+            let committedValues = values
+            let committedOutcomes = outcomes
+            await afterCommit { [preparationMemory, roomAcceptance, sendOperationMetrics, committedMessageObserver] in
+                preparationMemory.remember(commands: prepared.commands, results: committedValues)
+                roomAcceptance.committed(commands: prepared.commands, results: committedValues, token: prepared.token)
+                sendOperationMetrics?.recordOwnerCohortCommitted(acceptedCommandCount: committedValues.count, replayedCommandCount: 0)
+                committedMessageObserver?.observeCommittedMessages(committedOutcomes, activation: prepared.token)
+            }
+            return committedValues
+        } catch {
+            roomAcceptance.invalidate(prepared.token)
+            if case PostgresIndependentQueryError.notSubmitted = error { return nil }
+            if durableOwnerConstraintFailure(error) || error is RoomWriteStoreError {
+                if let connection { guard connection.isUsable() else { throw error } }
                 sendOperationMetrics?.recordOwnerCohortIsolation()
                 return nil
             }

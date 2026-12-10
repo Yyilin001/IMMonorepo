@@ -282,14 +282,25 @@ private func postgresDatabaseConfiguration(
     }
     if prepareRoomQueries {
         configuration.coreConfiguration.options.preparedQuerySQLPrefixes += [
-            "/* im_plain_direct_append */", "/* im_room_pull_snapshot */"
+            "/* im_plain_direct_append */",
+            "/* im_plain_group_append */",
+            "/* im_room_send_initialization */",
+            "/* im_room_pull_snapshot */",
+            "/* im_room_cdc_audiences */",
+            "/* im_account_journal_append */",
+            "/* im_user_projection_room_head_states */",
+            "/* im_user_projection_close_room_heads */",
+            "/* im_user_projection_insert_room_heads */",
+            "/* im_gateway_authenticate_session */",
+            "/* im_gateway_touch_activity */",
+            "/* im_push_resolve */"
         ]
     }
     if prepareSyncQueries {
         configuration.coreConfiguration.options.preparedQuerySQLPrefixes += PostgresSyncStore.preparedSQLPrefixes
     }
     if prepareRoomQueries || prepareSyncQueries {
-        configuration.coreConfiguration.options.preparedQueryCacheCapacity = 16
+        configuration.coreConfiguration.options.preparedQueryCacheCapacity = 48
     }
     configuration.coreConfiguration.options.connectTimeout = .milliseconds(
         Int64(policy.connectTimeoutMilliseconds)

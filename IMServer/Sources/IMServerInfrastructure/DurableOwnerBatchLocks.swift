@@ -21,11 +21,10 @@ func roomSnapshotReadActivationFences(
         expected[room] = token
     }
     let ordered = expected.keys.sorted { $0.uuidString < $1.uuidString }
-    let input = String(decoding: try ServerJSON.encode(ordered.map(\.uuidString)), as: UTF8.self)
     try await setRoomActivationSQLTimeouts(timeouts, sql: sql)
     let rooms = try await roomSQLObservedAll(sql.raw("""
         SELECT room_id,room_shard_id,owner_epoch FROM \(unsafeRaw: schema).rooms
-        WHERE room_id IN (SELECT value::uuid FROM jsonb_array_elements_text(\(bind: input)::jsonb))
+        WHERE room_id IN (SELECT UNNEST(\(bind: ordered)::uuid[]))
         ORDER BY room_id FOR SHARE
         """), decoding: DurableOwnerBatchRoomRow.self, source: .durableFenceRooms)
     guard Set(rooms.map(\.roomID)).count == rooms.count,

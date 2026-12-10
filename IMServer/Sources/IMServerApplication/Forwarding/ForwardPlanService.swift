@@ -153,31 +153,92 @@ public struct ForwardPlanService:Sendable {
         if request.action == .cancelRemaining, case .processing = result { wakeSignal?.notify() }
         return result
     }
+    private enum StepOutcome {
+        case terminal
+        case progressedMoreRemaining
+        case blocked
+    }
+
     @discardableResult
     public func runOnce(limit:Int=16) async throws -> Int {
         let due = try await store.dueCommands(limit:limit)
+        var hasImmediateContinuation = false
         for command in due {
             try Task.checkCancellation()
-            do { try await advance(command) }
+            let shouldDefer: Bool
+            do {
+                switch try await advanceStep(command) {
+                case .terminal:
+                    shouldDefer = false
+                case .progressedMoreRemaining:
+                    shouldDefer = false
+                    hasImmediateContinuation = true
+                case .blocked:
+                    shouldDefer = true
+                }
+            }
             catch is CancellationError { throw CancellationError() }
-            catch { /* Unknown remains processing; the next bounded round checks original proofs. */ }
-            try await store.deferNextAction(command)
+            catch {
+                /* Unknown remains processing; the next bounded round checks original proofs. */
+                shouldDefer = true
+            }
+            if shouldDefer {
+                try await store.deferNextAction(command)
+            }
+        }
+        if hasImmediateContinuation {
+            wakeSignal?.notify()
         }
         return due.count
     }
+
     public func advance(_ command:ForwardPlanOperationCommand) async throws {
-        guard case .processing(var progress)=try await store.recover(.init(command:command,action:.query)) else { return }
-        if !progress.children.contains(where:{if case .processing=$0.state { return true };return false}) {
-            _=try await store.claimNext(command)
-            guard case .processing(let claimed)=try await store.recover(.init(command:command,action:.query)) else { return }
-            progress=claimed
+        _ = try await advanceStep(command)
+    }
+
+    private func advanceStep(_ command:ForwardPlanOperationCommand) async throws -> StepOutcome {
+        guard case .processing(let progress)=try await store.recover(.init(command:command,action:.query)) else {
+            return .terminal
         }
-        guard let child=progress.children.first(where:{if case .processing=$0.state { return true };return false}) else { return }
-        let frozen=try command.childCommand(index:child.index)
-        guard let results=try await reconcile(command.actorUserID,frozen,progress.executionState == .cancelling) else { return }
+        let childIndex: UInt64
+        let frozen: ForwardMessagesCommand
+        let isCancelling: Bool
+        if let active=progress.children.first(where:{if case .processing=$0.state { return true };return false}) {
+            childIndex=active.index
+            frozen=try command.childCommand(index:active.index)
+            isCancelling=(progress.executionState == .cancelling)
+        } else {
+            guard progress.executionState != .cancelling,
+                  progress.children.contains(where:{if case .pending=$0.state { return true };return false}) else {
+                return .terminal
+            }
+            if let claimed=try await store.claimNext(command) {
+                guard let matched=progress.children.first(where:{$0.operationID == claimed.operationID}) else {
+                    throw ForwardPlanValidationError.invalidProgress
+                }
+                childIndex=matched.index
+                frozen=claimed
+                isCancelling=false
+            } else {
+                guard case .processing(let refreshed)=try await store.recover(.init(command:command,action:.query)),
+                      let active=refreshed.children.first(where:{if case .processing=$0.state { return true };return false}) else {
+                    return .terminal
+                }
+                childIndex=active.index
+                frozen=try command.childCommand(index:active.index)
+                isCancelling=(refreshed.executionState == .cancelling)
+            }
+        }
+        guard let results=try await reconcile(command.actorUserID,frozen,isCancelling) else {
+            return .blocked
+        }
         let milliseconds=clock().timeIntervalSince1970*1000
         guard milliseconds.isFinite,milliseconds>0,milliseconds<Double(Int64.max) else { throw ForwardPlanValidationError.invalidReceipt }
-        let receipt=try ForwardPlanChildReceipt(parentIdentity:command.identity,parentFingerprint:command.fingerprint,index:child.index,operationID:frozen.operationID,outcome:.completed(results),resolvedAtMilliseconds:UInt64(milliseconds))
-        _=try await store.record(receipt,command:command)
+        let receipt=try ForwardPlanChildReceipt(parentIdentity:command.identity,parentFingerprint:command.fingerprint,index:childIndex,operationID:frozen.operationID,outcome:.completed(results),resolvedAtMilliseconds:UInt64(milliseconds))
+        let recorded=try await store.record(receipt,command:command)
+        if case .processing=recorded {
+            return .progressedMoreRemaining
+        }
+        return .terminal
     }
 }

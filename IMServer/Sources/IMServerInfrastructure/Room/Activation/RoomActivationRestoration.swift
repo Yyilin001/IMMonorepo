@@ -6,6 +6,7 @@ package struct RoomSendInitialization: Sendable {
     let token: RoomActivationToken
     let kind: String
     let directState: DirectRoomSendAcceptanceMemory.State?
+    var groupState: DirectRoomSendAcceptanceMemory.GroupState? = nil
 }
 
 /// Host owns activation validation. One SELECT reads the complete committed

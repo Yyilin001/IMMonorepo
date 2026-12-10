@@ -17,18 +17,22 @@ public struct PostgresAccountNotificationStore: AccountNotificationStoring {
         guard let cutoff = postgresPastTimestamp(now: now, interval: AccountNotificationLimits.lifetime) else {
             throw RoomDispatchError.invalidInput
         }
-        return try await sql.raw("""
+        let count = try await sql.raw("""
             WITH candidates AS (
                 SELECT user_id, source_event_id FROM im.account_notification_outbox
                 WHERE created_at <= \(bind: cutoff)
                   AND (lease_expires_at IS NULL OR lease_expires_at <= \(bind: now))
                 ORDER BY created_at, user_id, source_event_id
                 LIMIT \(bind: limit) FOR UPDATE SKIP LOCKED
+            ),
+            deleted AS (
+                DELETE FROM im.account_notification_outbox work USING candidates
+                WHERE work.user_id=candidates.user_id AND work.source_event_id=candidates.source_event_id
+                RETURNING 1
             )
-            DELETE FROM im.account_notification_outbox work USING candidates
-            WHERE work.user_id=candidates.user_id AND work.source_event_id=candidates.source_event_id
-            RETURNING work.source_event_id
-            """).all().count
+            SELECT COUNT(*)::bigint AS count FROM deleted
+            """).first(decoding: AccountNotificationCountRow.self)?.count ?? 0
+        return Int(max(0, count))
     }
     public func claim(now: Date, limit: Int) async throws -> [AccountNotificationLease] {
         let sql = try sql(now: now, limit: limit)
@@ -69,6 +73,45 @@ public struct PostgresAccountNotificationStore: AccountNotificationStoring {
             RETURNING source_event_id
             """).first() != nil
     }
+    public func complete(_ leases: [AccountNotificationLease], now: Date) async throws -> Int {
+        let sql = try sql(now: now, limit: 1)
+        guard !leases.isEmpty else { return 0 }
+        if leases.count == 1 {
+            return try await complete(leases[0], now: now) ? 1 : 0
+        }
+        var users: [UUID] = []
+        var events: [UUID] = []
+        var tokens: [UUID] = []
+        users.reserveCapacity(leases.count)
+        events.reserveCapacity(leases.count)
+        tokens.reserveCapacity(leases.count)
+        for lease in leases {
+            guard let user = lease.notification.userID.uuidValue else {
+                throw RoomDispatchError.invalidInput
+            }
+            users.append(user)
+            events.append(lease.notification.eventID)
+            tokens.append(lease.token)
+        }
+        let count = try await sql.raw("""
+            WITH input AS (
+                SELECT user_id, source_event_id, claim_token
+                FROM unnest(\(bind: users)::uuid[], \(bind: events)::uuid[], \(bind: tokens)::uuid[])
+                    AS batch(user_id, source_event_id, claim_token)
+            ),
+            deleted AS (
+                DELETE FROM im.account_notification_outbox AS work
+                USING input
+                WHERE work.user_id = input.user_id
+                  AND work.source_event_id = input.source_event_id
+                  AND work.claim_token = input.claim_token
+                  AND work.lease_expires_at > \(bind: now)
+                RETURNING 1
+            )
+            SELECT COUNT(*)::bigint AS count FROM deleted
+            """).first(decoding: AccountNotificationCountRow.self)?.count ?? 0
+        return Int(max(0, count))
+    }
     public func retry(_ lease: AccountNotificationLease, now: Date, after: TimeInterval) async throws {
         let sql = try sql(now: now, limit: 1)
         guard let user = lease.notification.userID.uuidValue else { throw RoomDispatchError.invalidInput }
@@ -80,6 +123,9 @@ public struct PostgresAccountNotificationStore: AccountNotificationStoring {
               AND claim_token=\(bind: lease.token) AND lease_expires_at>\(bind: now)
             """).run()
     }
+}
+private struct AccountNotificationCountRow: Decodable {
+    let count: Int64
 }
 private struct AccountNotificationRow: Decodable {
     let user_id: UUID, source_event_id: UUID, message_id: UUID, room_id: UUID, sender_user_id: UUID

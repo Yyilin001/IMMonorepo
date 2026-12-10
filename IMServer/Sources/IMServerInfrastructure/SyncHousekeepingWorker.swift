@@ -102,7 +102,6 @@ public struct PostgresSyncHousekeepingStore: SyncHousekeepingStore {
 
             var recovered = 0
             if !resetCandidates.isEmpty {
-                let ids = resetCandidates.map { $0.uuidString.lowercased() }
                 recovered = try await sql.raw("""
                     UPDATE \(unsafeRaw: table("device_sync_cursors")) AS cursor
                     SET state = 'ready', reset_generation = cursor.reset_generation - 1,
@@ -111,7 +110,7 @@ public struct PostgresSyncHousekeepingStore: SyncHousekeepingStore {
                     FROM \(unsafeRaw: table("device_snapshot_resets")) AS reset
                     JOIN \(unsafeRaw: table("sync_snapshot_artifacts")) AS artifact
                       ON artifact.snapshot_id = reset.snapshot_id AND artifact.user_id = reset.user_id
-                    WHERE reset.snapshot_id::text IN (SELECT jsonb_array_elements_text(\(bind: try json(ids))::jsonb))
+                    WHERE reset.snapshot_id = ANY(\(bind: resetCandidates)::uuid[])
                       AND reset.state IN ('preparing', 'ready')
                       AND (reset.expires_at <= \(bind: now) OR artifact.expires_at <= \(bind: now))
                       AND cursor.user_id = reset.user_id AND cursor.device_id = reset.device_id
@@ -125,7 +124,7 @@ public struct PostgresSyncHousekeepingStore: SyncHousekeepingStore {
                     USING \(unsafeRaw: table("device_snapshot_resets")) AS reset
                     JOIN \(unsafeRaw: table("sync_snapshot_artifacts")) AS artifact
                       ON artifact.snapshot_id = reset.snapshot_id AND artifact.user_id = reset.user_id
-                    WHERE reset.snapshot_id::text IN (SELECT jsonb_array_elements_text(\(bind: try json(ids))::jsonb))
+                    WHERE reset.snapshot_id = ANY(\(bind: resetCandidates)::uuid[])
                       AND reset.state IN ('preparing', 'ready')
                       AND (reset.expires_at <= \(bind: now) OR artifact.expires_at <= \(bind: now))
                       AND token.token = reset.next_sync_token
@@ -136,14 +135,14 @@ public struct PostgresSyncHousekeepingStore: SyncHousekeepingStore {
                     DELETE FROM \(unsafeRaw: table("device_snapshot_resets")) AS reset
                     USING \(unsafeRaw: table("sync_snapshot_artifacts")) AS artifact
                     WHERE artifact.snapshot_id = reset.snapshot_id AND artifact.user_id = reset.user_id
-                      AND reset.snapshot_id::text IN (SELECT jsonb_array_elements_text(\(bind: try json(ids))::jsonb))
+                      AND reset.snapshot_id = ANY(\(bind: resetCandidates)::uuid[])
                       AND reset.state IN ('preparing', 'ready')
                       AND (reset.expires_at <= \(bind: now) OR artifact.expires_at <= \(bind: now))
                     """).run()
                 try await sql.raw("""
                     UPDATE \(unsafeRaw: table("sync_snapshot_artifacts"))
                     SET state = 'expired', lease_token = NULL, lease_expires_at = NULL
-                    WHERE snapshot_id::text IN (SELECT jsonb_array_elements_text(\(bind: try json(ids))::jsonb))
+                    WHERE snapshot_id = ANY(\(bind: resetCandidates)::uuid[])
                       AND state IN ('building', 'published') AND expires_at <= \(bind: now)
                     """).run()
             }
@@ -162,16 +161,14 @@ public struct PostgresSyncHousekeepingStore: SyncHousekeepingStore {
                 FOR UPDATE SKIP LOCKED
                 """).all(decoding: SyncHousekeepingSnapshotRow.self).map(\.snapshotID)
             if !purgeCandidates.isEmpty {
-                let ids = purgeCandidates.map { $0.uuidString.lowercased() }
-                let encoded = try json(ids)
                 try await sql.raw("""
                     DELETE FROM \(unsafeRaw: table("device_snapshot_resets"))
-                    WHERE snapshot_id::text IN (SELECT jsonb_array_elements_text(\(bind: encoded)::jsonb))
+                    WHERE snapshot_id = ANY(\(bind: purgeCandidates)::uuid[])
                       AND state IN ('acknowledged', 'expired')
                     """).run()
                 try await sql.raw("""
                     DELETE FROM \(unsafeRaw: table("sync_snapshot_artifacts"))
-                    WHERE snapshot_id::text IN (SELECT jsonb_array_elements_text(\(bind: encoded)::jsonb))
+                    WHERE snapshot_id = ANY(\(bind: purgeCandidates)::uuid[])
                       AND state IN ('expired', 'failed') AND expires_at <= \(bind: now)
                     """).run()
             }
@@ -248,11 +245,3 @@ private struct SyncHousekeepingDeviceRow: Decodable {
     enum CodingKeys: String, CodingKey { case deviceID = "device_id" }
 }
 private struct SyncHousekeepingDeletedRow: Decodable { let value: Int }
-
-private func json<T: Encodable>(_ values: T) throws -> String {
-    let data = try ServerJSON.encode(values)
-    guard let value = String(data: data, encoding: .utf8) else {
-        throw SyncHousekeepingError.corruptPersistenceState
-    }
-    return value
-}

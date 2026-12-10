@@ -66,11 +66,16 @@ public actor AuthorPresentationRuntime {
 
     private func runProfileChanges(_ reader: any AuthorProfileChangeReading, cursor initial: UInt64) async {
         var cursor = initial
+        var cadence = AdaptiveWorkerCadence(
+            minimumIntervalMilliseconds: 100,
+            maximumIdleIntervalMilliseconds: 5_000
+        )
         while !Task.isCancelled {
-            var delay = Duration.milliseconds(100)
+            let delay: Duration
             do {
                 let batch = try await reader.readChanges(after: cursor)
                 try Task.checkCancellation()
+                let didWork = batch.resetRequired || !batch.changes.isEmpty
                 if batch.resetRequired || batch.head != cursor { await dispatcher.profileSourceUnavailable() }
                 if batch.resetRequired {
                     await dispatcher.resetVisibleProfiles()
@@ -85,10 +90,15 @@ public actor AuthorPresentationRuntime {
                         await dispatcher.profileDidChange(change)
                         cursor = change.sequence
                     }
-                    if cursor < batch.head { delay = .milliseconds(1) }
                 }
-                if cursor == batch.head { await dispatcher.profileSourceCaughtUp() }
-                else { await dispatcher.profileSourceUnavailable() }
+                if cursor == batch.head {
+                    await dispatcher.profileSourceCaughtUp()
+                    delay = cadence.delayAfterPass(didWork: didWork)
+                } else {
+                    await dispatcher.profileSourceUnavailable()
+                    _ = cadence.delayAfterPass(didWork: true)
+                    delay = .milliseconds(1)
+                }
             } catch {
                 await dispatcher.profileSourceUnavailable()
                 if Task.isCancelled { return }

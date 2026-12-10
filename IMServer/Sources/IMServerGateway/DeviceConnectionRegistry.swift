@@ -340,50 +340,66 @@ public actor DeviceConnectionRegistry {
     }
     private nonisolated func submitRoomSubscriptionEvent(_ event: RealtimeRoomEvent,
         permits: [GatewayRoomSubscriptionAuthority.Permit]) {
-        guard let authority = roomSubscriptionAuthority.withLock({ $0 }),
-              let prepared = PreparedGatewayGroupEventAvailable(roomID: event.roomID,
-                highWatermark: event.highWatermark, directEvent: event.localEvent,
+        guard !permits.isEmpty,
+              let authority = roomSubscriptionAuthority.withLock({ $0 }) else { return }
+        let localEvent = event.localEvent
+        let captureAuthorHints = authorPresentationIngress != nil
+        guard let prepared = PreparedGatewayGroupEventAvailable(roomID: event.roomID,
+                highWatermark: event.highWatermark, directEvent: localEvent,
                 frameLimits: foregroundFrameLimits, compression: foregroundFrameCompression,
                 maximumUncompressedPayloadBytes: foregroundMaximumUncompressedPayloadBytes,
                 compressionThresholdBytes: foregroundCompressionThresholdBytes,
-                maximumExpansionRatio: foregroundMaximumCompressionExpansionRatio) else { return }
+                maximumExpansionRatio: foregroundMaximumCompressionExpansionRatio,
+                captureAuthorHints: captureAuthorHints) else { return }
         if BenchmarkDeliveryTrace.samples(event.roomID.rawValue) {
             for p in permits { BenchmarkDeliveryTrace.record("offer", event.roomID.rawValue, event.roomSequence, p.userID.rawValue) }
         }
         submitRoomSubscriptionFrame(prepared, permits: permits, authority: authority,
-            hints: authorPresentationIngress.flatMap { _ in
-                event.groupMembershipRevision == nil
-                    ? AuthorPresentationHints(directEvent: event.localEvent)
-                    : AuthorPresentationHints(events: [event.localEvent])
-            })
+            hints: prepared.authorPresentationHints)
     }
     private nonisolated func submitRoomSubscriptionBroadcasts(_ events: [RealtimeRoomEvent],
         permits: [GatewayRoomSubscriptionAuthority.Permit]) {
-        guard let authority = roomSubscriptionAuthority.withLock({ $0 }) else { return }
+        guard !permits.isEmpty,
+              let authority = roomSubscriptionAuthority.withLock({ $0 }) else { return }
         if BenchmarkDeliveryTrace.enabled {
             for e in events where BenchmarkDeliveryTrace.samples(e.roomID.rawValue) {
                 for p in permits { BenchmarkDeliveryTrace.record("offer", e.roomID.rawValue, e.roomSequence, p.userID.rawValue) }
             }
         }
         let localEvents = events.map(\.localEvent)
+        let captureAuthorHints = authorPresentationIngress != nil
         guard let prepared = PreparedGatewayGroupEventAvailable(groupEvents: localEvents,
             frameLimits: foregroundFrameLimits, compression: foregroundFrameCompression,
             maximumUncompressedPayloadBytes: foregroundMaximumUncompressedPayloadBytes,
             compressionThresholdBytes: foregroundCompressionThresholdBytes,
-            maximumExpansionRatio: foregroundMaximumCompressionExpansionRatio) else {
+            maximumExpansionRatio: foregroundMaximumCompressionExpansionRatio,
+            captureAuthorHints: captureAuthorHints) else {
             for event in events { submitRoomSubscriptionEvent(event, permits: permits) }
             return
         }
         submitRoomSubscriptionFrame(prepared, permits: permits, authority: authority,
-            hints: authorPresentationIngress.flatMap { _ in AuthorPresentationHints(events: localEvents) })
+            hints: prepared.authorPresentationHints)
     }
     private nonisolated func submitRoomSubscriptionFrame(_ prepared: PreparedGatewayGroupEventAvailable,
         permits: [GatewayRoomSubscriptionAuthority.Permit], authority: GatewayRoomSubscriptionAuthority,
         hints: AuthorPresentationHints? = nil) {
+        guard !permits.isEmpty else { return }
+        let resolvedTargets: [(GatewayRoomSubscriptionAuthority.Permit, GatewayByteStream)] = onlineRoomStreams.withLock { streams in
+            var targets: [(GatewayRoomSubscriptionAuthority.Permit, GatewayByteStream)] = []
+            targets.reserveCapacity(permits.count)
+            for authorization in permits {
+                if let stream = streams[authorization.connectionID] {
+                    targets.append((authorization, stream))
+                }
+            }
+            return targets
+        }
+        guard !resolvedTargets.isEmpty else { return }
         var submissions: [NIOGatewayForegroundWriteSubmission] = []
+        submissions.reserveCapacity(resolvedTargets.count)
         var supplementTargets: [GatewayByteStream] = []
-        for authorization in permits {
-            guard let stream = onlineRoomStreams.withLock({ $0[authorization.connectionID] }) else { continue }
+        if hints != nil { supplementTargets.reserveCapacity(resolvedTargets.count) }
+        for (authorization, stream) in resolvedTargets {
             let permit: @Sendable (@Sendable () -> Void) -> Bool = { enqueue in
                 authority.enqueueIfCurrent(authorization) {
                     enqueue()
@@ -1079,8 +1095,14 @@ public actor DeviceConnectionRegistry {
     }
 
     public func notifySyncAvailable(userID: UserID, eventID: UInt64, highWatermark: UInt64) async {
-        let streams = directory.streamsByUser[userID].map { Array($0.values) } ?? []
-        for stream in streams { await stream.sendSyncAvailable(eventID: eventID, highWatermark: highWatermark) }
+        guard let userStreams = directory.streamsByUser[userID], !userStreams.isEmpty else { return }
+        let streams = Array(userStreams.values)
+        let prepared = streams.count > 1
+            ? PreparedGatewayControlNotification.syncAvailable(eventID: eventID, highWatermark: highWatermark)
+            : nil
+        for stream in streams {
+            await stream.sendSyncAvailable(eventID: eventID, highWatermark: highWatermark, prepared: prepared)
+        }
     }
 
     @discardableResult
@@ -1412,15 +1434,24 @@ public actor DeviceConnectionRegistry {
     }
 
     private func notifyTypingWatchers(_ state: TypingState) async {
-        let streams = subscriptions.typingWatchersByRoom[state.roomID].map { Array($0) } ?? []
-        let candidates = streams.compactMap { connectionID, stream -> (LiveObservationKey, GatewayByteStream)? in
+        guard let roomWatchers = subscriptions.typingWatchersByRoom[state.roomID], !roomWatchers.isEmpty else { return }
+        let streams = Array(roomWatchers)
+        let candidates = streams.compactMap { connectionID, stream -> (UUID, LiveObservationKey, GatewayByteStream)? in
             guard let observer = directory.identityByConnection[connectionID]?.userID, observer != state.userID else { return nil }
-            return (.init(roomID: state.roomID, observerUserID: observer, subjectUserID: state.userID), stream)
+            return (connectionID, .init(roomID: state.roomID, observerUserID: observer, subjectUserID: state.userID), stream)
         }
-        let authorized = await authorizedObservationKeys(Set(candidates.map(\.0)))
-        for (key, stream) in candidates where authorized.contains(key) {
-            guard subscriptions.typingWatchersByRoom[state.roomID]?.values.contains(where: { $0 === stream }) == true else { continue }
-            await stream.sendTypingState(state)
+        guard !candidates.isEmpty else { return }
+        let authorized = await authorizedObservationKeys(Set(candidates.map(\.1)))
+        guard !authorized.isEmpty else { return }
+        var prepared: PreparedGatewayControlNotification?
+        var attemptedPrepare = false
+        for (connectionID, key, stream) in candidates where authorized.contains(key) {
+            guard subscriptions.typingWatchersByRoom[state.roomID]?[connectionID] === stream else { continue }
+            if !attemptedPrepare {
+                attemptedPrepare = true
+                prepared = .typingState(state)
+            }
+            await stream.sendTypingState(state, prepared: prepared)
         }
     }
 
@@ -1479,18 +1510,30 @@ public actor DeviceConnectionRegistry {
     }
 
     private func notifyPresenceWatchers(targetUserID: UserID, isOnline: Bool, expiresAt: Date) async {
-        let streams = subscriptions.presenceWatchersByTarget[targetUserID].map { Array($0) } ?? []
-        let candidates = streams.compactMap { connectionID, stream -> (LiveObservationKey, GatewayByteStream)? in
+        guard let targetWatchers = subscriptions.presenceWatchersByTarget[targetUserID], !targetWatchers.isEmpty else { return }
+        let streams = Array(targetWatchers)
+        let candidates = streams.compactMap { connectionID, stream -> (UUID, LiveObservationKey, GatewayByteStream)? in
             guard let watch = subscriptions.presenceByConnection[connectionID],
                   let observer = directory.identityByConnection[connectionID]?.userID,
                   watch.targetUserID == targetUserID
             else { return nil }
-            return (.init(roomID: watch.roomID, observerUserID: observer, subjectUserID: targetUserID), stream)
+            return (connectionID, .init(roomID: watch.roomID, observerUserID: observer, subjectUserID: targetUserID), stream)
         }
-        let authorized = await authorizedObservationKeys(Set(candidates.map(\.0)))
-        for (key, stream) in candidates where authorized.contains(key) {
-            guard subscriptions.presenceWatchersByTarget[targetUserID]?.values.contains(where: { $0 === stream }) == true else { continue }
-            await stream.sendPresenceState(.init(roomID: key.roomID, targetUserID: targetUserID, isOnline: isOnline, expiresAt: expiresAt))
+        guard !candidates.isEmpty else { return }
+        let authorized = await authorizedObservationKeys(Set(candidates.map(\.1)))
+        guard !authorized.isEmpty else { return }
+        var preparedByRoom: [RoomID: PreparedGatewayControlNotification?] = [:]
+        for (connectionID, key, stream) in candidates where authorized.contains(key) {
+            guard subscriptions.presenceWatchersByTarget[targetUserID]?[connectionID] === stream else { continue }
+            let state = PresenceState(roomID: key.roomID, targetUserID: targetUserID, isOnline: isOnline, expiresAt: expiresAt)
+            let prepared: PreparedGatewayControlNotification?
+            if let cached = preparedByRoom[key.roomID] {
+                prepared = cached
+            } else {
+                prepared = .presenceState(state)
+                preparedByRoom[key.roomID] = prepared
+            }
+            await stream.sendPresenceState(state, prepared: prepared)
         }
     }
 

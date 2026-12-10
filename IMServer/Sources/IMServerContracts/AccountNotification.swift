@@ -33,7 +33,20 @@ public protocol AccountNotificationStoring: Sendable {
     func expire(now: Date, limit: Int) async throws -> Int
     func claim(now: Date, limit: Int) async throws -> [AccountNotificationLease]
     func complete(_ lease: AccountNotificationLease, now: Date) async throws -> Bool
+    func complete(_ leases: [AccountNotificationLease], now: Date) async throws -> Int
     func retry(_ lease: AccountNotificationLease, now: Date, after: TimeInterval) async throws
+}
+
+extension AccountNotificationStoring {
+    public func complete(_ leases: [AccountNotificationLease], now: Date) async throws -> Int {
+        var completed = 0
+        for lease in leases {
+            if try await complete(lease, now: now) {
+                completed += 1
+            }
+        }
+        return completed
+    }
 }
 
 /// Reserved alert delivery boundary. A future implementation must durably plan

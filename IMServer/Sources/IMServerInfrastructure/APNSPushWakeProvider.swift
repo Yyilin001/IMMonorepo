@@ -3,6 +3,7 @@ import IMServerContracts
 import Crypto
 import Foundation
 import IMCore
+import Synchronization
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -110,11 +111,25 @@ public protocol APNSAuthorizer: Sendable {
 /// 面向 APNs 的 ES256 令牌授权器。
 ///
 /// 私钥由密钥管理系统以 32 字节 P-256 原始私钥的 Base64 形式提供；
-/// 本进程既不持久化也不记录它。
+/// 本进程既不持久化也不记录它。已签发的提供方 JWT 在 45 分钟窗口内线程安全复用，
+/// 既避免高频逐通知做 P-256 ECDSA 签名，也避免触发 APNs 20 分钟最小刷新间隔限制（HTTP 429 `TooManyProviderTokenUpdates`），
+/// 同时在 60 分钟硬过期上限前提前轮换。
 public struct APNSJWTAuthorizer: APNSAuthorizer {
+    private static let tokenRefreshIntervalSeconds: Int64 = 45 * 60
+
+    private struct CachedToken: Sendable {
+        let issuedAtSeconds: Int64
+        let authorizationHeader: String
+    }
+
+    private final class CacheBox: Sendable {
+        let mutex = Mutex<CachedToken?>(nil)
+    }
+
     private let teamID: String
-    private let keyID: String
-    private let privateKeyRaw: Data
+    private let encodedHeader: String
+    private let privateKey: P256.Signing.PrivateKey
+    private let cache = CacheBox()
 
     /// 校验并以密钥材料构造授权器。
     ///
@@ -122,7 +137,7 @@ public struct APNSJWTAuthorizer: APNSAuthorizer {
     ///   - teamID: 团队标识，去除首尾空白后需非空。
     ///   - keyID: 密钥标识，去除首尾空白后需非空。
     ///   - privateKeyRawBase64: Base64 编码的 32 字节 P-256 私钥。
-    /// - Throws: 任一字段为空、密钥无法解码或长度不为 32 字节时抛出
+    /// - Throws: 任一字段为空、密钥无法解码、长度不为 32 字节或不是合法 P-256 私钥标量时抛出
     ///   ``APNSPushProviderError/invalidConfiguration``。
     public init(teamID: String, keyID: String, privateKeyRawBase64: String) throws {
         let normalizedTeamID = teamID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -131,12 +146,18 @@ public struct APNSJWTAuthorizer: APNSAuthorizer {
               let privateKeyRaw = Data(base64Encoded: privateKeyRawBase64),
               privateKeyRaw.count == 32
         else { throw APNSPushProviderError.invalidConfiguration }
+        let parsedKey: P256.Signing.PrivateKey
+        do {
+            parsedKey = try P256.Signing.PrivateKey(rawRepresentation: privateKeyRaw)
+        } catch {
+            throw APNSPushProviderError.invalidConfiguration
+        }
         self.teamID = normalizedTeamID
-        self.keyID = normalizedKeyID
-        self.privateKeyRaw = privateKeyRaw
+        self.encodedHeader = try jsonBase64URL(["alg": "ES256", "kid": normalizedKeyID])
+        self.privateKey = parsedKey
     }
 
-    /// 生成 APNs 授权头取值。
+    /// 生成或复用当前 45 分钟有效期窗口内的 APNs 授权头取值。
     ///
     /// 载荷为固定算法与密钥标识的头部加上团队与签发时刻的声明，
     /// 签发时刻必须非负且可写入 `Int64`。
@@ -146,16 +167,23 @@ public struct APNSJWTAuthorizer: APNSAuthorizer {
     /// - Throws: 时刻不可表示时抛出 ``APNSPushProviderError/invalidConfiguration``；
     ///   JSON 序列化或签名失败时抛出对应错误。
     public func authorizationValue(now: Date) throws -> String {
-        let header = try jsonBase64URL(["alg": "ES256", "kid": keyID])
         let issuedAt = now.timeIntervalSince1970
         guard issuedAt >= 0, let signedIssuedAt = Int64(exactly: issuedAt.rounded(.towardZero)) else {
             throw APNSPushProviderError.invalidConfiguration
         }
-        let claims = try jsonBase64URL(["iss": teamID, "iat": signedIssuedAt])
-        let signingInput = "\(header).\(claims)"
-        let privateKey = try P256.Signing.PrivateKey(rawRepresentation: privateKeyRaw)
-        let signature = try privateKey.signature(for: Data(signingInput.utf8))
-        return "bearer \(signingInput).\(base64URL(signature.rawRepresentation))"
+        return try cache.mutex.withLock { cached in
+            if let cached,
+               signedIssuedAt >= cached.issuedAtSeconds,
+               (signedIssuedAt - cached.issuedAtSeconds) < Self.tokenRefreshIntervalSeconds {
+                return cached.authorizationHeader
+            }
+            let claims = try jsonBase64URL(["iss": teamID, "iat": signedIssuedAt])
+            let signingInput = "\(encodedHeader).\(claims)"
+            let signature = try privateKey.signature(for: Data(signingInput.utf8))
+            let headerValue = "bearer \(signingInput).\(base64URL(signature.rawRepresentation))"
+            cached = CachedToken(issuedAtSeconds: signedIssuedAt, authorizationHeader: headerValue)
+            return headerValue
+        }
     }
 }
 

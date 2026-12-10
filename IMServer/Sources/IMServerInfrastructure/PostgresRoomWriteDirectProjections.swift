@@ -41,7 +41,7 @@ enum RoomWriteDirectProjectionPath {
             producedProfiles.insert(key)
             producedCapabilities.insert(key)
             return DirectPostAcceptanceProjectionInput(
-                ordinal: ordinal,
+                ordinal: Int64(ordinal),
                 roomID: append.roomID,
                 senderID: append.senderID,
                 recipientID: append.directContext.recipientID,
@@ -90,7 +90,7 @@ enum RoomWriteDirectProjectionPath {
                     userID: input.senderID,
                     sourceEventID: input.sourceEventID,
                     projectionKind: "direct_sending_capability",
-                    payloadBase64: payloadBytes.base64EncodedString(),
+                    payload: payloadBytes,
                     createdAtPostgresMicroseconds: input.createdAtPostgresMicroseconds
                 ))
                 capabilityInserted = true
@@ -114,7 +114,7 @@ enum RoomWriteDirectProjectionPath {
                     userID: input.recipientID,
                     sourceEventID: input.sourceEventID,
                     projectionKind: "direct_room_profile",
-                    payloadBase64: payloadBytes.base64EncodedString(),
+                    payload: payloadBytes,
                     createdAtPostgresMicroseconds: input.createdAtPostgresMicroseconds
                 ))
                 profileInserted = true
@@ -125,19 +125,41 @@ enum RoomWriteDirectProjectionPath {
             ))
         }
 
-        let inputJSON = try roomWriteJSON(inputs)
-        let eventsJSON = try roomWriteJSON(encodedEvents)
+        let inputOrdinals = inputs.map(\.ordinal)
+        let inputRoomIDs = inputs.map(\.roomID)
+        let inputSenderIDs = inputs.map(\.senderID)
+        let inputVisibles = inputs.map(\.senderProfileVisibleToRecipient)
+        let inputHasSenderCanSend = inputs.map { $0.senderCanSend != nil }
+        let inputRawSenderCanSend = inputs.map { $0.senderCanSend ?? false }
+
+        let eventOrdinals = encodedEvents.map(\.ordinal)
+        let eventOrders = encodedEvents.map(\.eventOrder)
+        let eventRoomIDs = encodedEvents.map(\.roomID)
+        let eventUserIDs = encodedEvents.map(\.userID)
+        let eventSourceEventIDs = encodedEvents.map(\.sourceEventID)
+        let eventProjectionKinds = encodedEvents.map(\.projectionKind)
+        let eventPayloads = encodedEvents.map(\.payload)
+        let eventCreatedAtMicroseconds = encodedEvents.map(\.createdAtPostgresMicroseconds)
+
         guard let summary = try await sql.raw("""
             WITH input AS MATERIALIZED (
                 SELECT input.ordinal, input.room_id, input.sender_id,
                        input.sender_profile_visible_to_recipient,
-                       input.sender_can_send
-                FROM jsonb_to_recordset(\(bind: inputJSON)::jsonb) AS input(
-                    ordinal integer,
-                    room_id uuid,
-                    sender_id uuid,
-                    sender_profile_visible_to_recipient boolean,
-                    sender_can_send boolean
+                       CASE WHEN input.has_sender_can_send THEN input.raw_sender_can_send ELSE NULL END AS sender_can_send
+                FROM unnest(
+                    \(bind: inputOrdinals)::bigint[],
+                    \(bind: inputRoomIDs)::uuid[],
+                    \(bind: inputSenderIDs)::uuid[],
+                    \(bind: inputVisibles)::boolean[],
+                    \(bind: inputHasSenderCanSend)::boolean[],
+                    \(bind: inputRawSenderCanSend)::boolean[]
+                ) AS input(
+                    ordinal,
+                    room_id,
+                    sender_id,
+                    sender_profile_visible_to_recipient,
+                    has_sender_can_send,
+                    raw_sender_can_send
                 )
             ), needed AS MATERIALIZED (
                 SELECT *
@@ -147,20 +169,29 @@ enum RoomWriteDirectProjectionPath {
             ), projection_events AS MATERIALIZED (
                 SELECT event.ordinal, event.event_order, event.room_id, event.user_id,
                        event.source_event_id, event.projection_kind,
-                       decode(event.payload_base64, 'base64') AS payload,
+                       event.payload,
                        ((TIMESTAMP '2000-01-01 00:00:00'
                          + (event.created_at_postgres_microseconds / 86400000000) * INTERVAL '1 day'
                          + (event.created_at_postgres_microseconds % 86400000000) * INTERVAL '1 microsecond')
                          AT TIME ZONE 'UTC') AS created_at
-                FROM jsonb_to_recordset(\(bind: eventsJSON)::jsonb) AS event(
-                    ordinal integer,
-                    event_order integer,
-                    room_id uuid,
-                    user_id uuid,
-                    source_event_id uuid,
-                    projection_kind text,
-                    payload_base64 text,
-                    created_at_postgres_microseconds bigint
+                FROM unnest(
+                    \(bind: eventOrdinals)::bigint[],
+                    \(bind: eventOrders)::bigint[],
+                    \(bind: eventRoomIDs)::uuid[],
+                    \(bind: eventUserIDs)::uuid[],
+                    \(bind: eventSourceEventIDs)::uuid[],
+                    \(bind: eventProjectionKinds)::text[],
+                    \(bind: eventPayloads)::bytea[],
+                    \(bind: eventCreatedAtMicroseconds)::bigint[]
+                ) AS event(
+                    ordinal,
+                    event_order,
+                    room_id,
+                    user_id,
+                    source_event_id,
+                    projection_kind,
+                    payload,
+                    created_at_postgres_microseconds
                 )
             ), log_insert AS (
                 INSERT INTO im.user_state_event_outbox
@@ -249,7 +280,7 @@ extension RoomWriteDirectProjectionPath {
                 userID: senderID,
                 sourceEventID: sourceEventID,
                 projectionKind: "direct_sending_capability",
-                payloadBase64: payloadBytes.base64EncodedString(),
+                payload: payloadBytes,
                 createdAtPostgresMicroseconds: createdAtMicroseconds
             ))
             capabilityInserted = true
@@ -285,7 +316,7 @@ extension RoomWriteDirectProjectionPath {
                 userID: recipientID,
                 sourceEventID: sourceEventID,
                 projectionKind: "direct_room_profile",
-                payloadBase64: payloadBytes.base64EncodedString(),
+                payload: payloadBytes,
                 createdAtPostgresMicroseconds: createdAtMicroseconds
             ))
             profileInserted = true
@@ -293,15 +324,23 @@ extension RoomWriteDirectProjectionPath {
             profileInserted = false
         }
 
-        let eventsJSON = try roomWriteJSON(encodedEvents)
+        let eventOrders = encodedEvents.map(\.eventOrder)
+        let eventUserIDs = encodedEvents.map(\.userID)
+        let eventProjectionKinds = encodedEvents.map(\.projectionKind)
+        let eventPayloads = encodedEvents.map(\.payload)
         guard let mutation = try await sql.raw("""
             WITH needed AS MATERIALIZED (
-                SELECT event.user_id, event.projection_kind,
-                       decode(event.payload_base64, 'base64') AS payload
-                FROM jsonb_to_recordset(\(bind: eventsJSON)::jsonb) AS event(
-                    user_id uuid,
-                    projection_kind text,
-                    payload_base64 text
+                SELECT event.ord, event.user_id, event.projection_kind, event.payload
+                FROM unnest(
+                    \(bind: eventOrders)::bigint[],
+                    \(bind: eventUserIDs)::uuid[],
+                    \(bind: eventProjectionKinds)::text[],
+                    \(bind: eventPayloads)::bytea[]
+                ) AS event(
+                    ord,
+                    user_id,
+                    projection_kind,
+                    payload
                 )
             ), log_insert AS (
                 INSERT INTO im.user_state_event_outbox
@@ -311,7 +350,7 @@ extension RoomWriteDirectProjectionPath {
                        needed.projection_kind, needed.payload,
                        \(bind: createdAt), \(bind: createdAt), \(bind: roomID)
                 FROM needed
-                ORDER BY needed.user_id
+                ORDER BY needed.user_id, needed.ord
                 RETURNING user_id, projection_kind
             ), pair_update AS (
                 UPDATE im.direct_room_pairs AS pair
@@ -484,8 +523,8 @@ private struct DirectRoomCreatedAtRow: Decodable {
     }
 }
 
-private struct DirectPostAcceptanceProjectionInput: Encodable {
-    let ordinal: Int
+private struct DirectPostAcceptanceProjectionInput {
+    let ordinal: Int64
     let roomID: UUID
     let senderID: UUID
     let recipientID: UUID
@@ -495,41 +534,17 @@ private struct DirectPostAcceptanceProjectionInput: Encodable {
     let createdAtPostgresMicroseconds: Int64
     let createdAtMilliseconds: Int64
     let stateVersion: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case ordinal
-        case roomID = "room_id"
-        case senderID = "sender_id"
-        case recipientID = "recipient_id"
-        case senderProfileVisibleToRecipient = "sender_profile_visible_to_recipient"
-        case senderCanSend = "sender_can_send"
-        case sourceEventID = "source_event_id"
-        case createdAtPostgresMicroseconds = "created_at_postgres_microseconds"
-        case createdAtMilliseconds = "created_at_ms"
-        case stateVersion = "state_version"
-    }
 }
 
-private struct EncodedDirectProjectionEventInput: Encodable {
-    let ordinal: Int
-    let eventOrder: Int
+private struct EncodedDirectProjectionEventInput {
+    let ordinal: Int64
+    let eventOrder: Int64
     let roomID: UUID
     let userID: UUID
     let sourceEventID: UUID
     let projectionKind: String
-    let payloadBase64: String
+    let payload: Data
     let createdAtPostgresMicroseconds: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case ordinal
-        case eventOrder = "event_order"
-        case roomID = "room_id"
-        case userID = "user_id"
-        case sourceEventID = "source_event_id"
-        case projectionKind = "projection_kind"
-        case payloadBase64 = "payload_base64"
-        case createdAtPostgresMicroseconds = "created_at_postgres_microseconds"
-    }
 }
 
 private struct DirectProjectionBatchSummaryRow: Decodable {

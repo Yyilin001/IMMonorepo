@@ -98,7 +98,7 @@ assert_scalar 'im relation count' \
 assert_scalar 'unused Room Core writer authority' \
   "SELECT count(*) FROM im.room_core_writer WHERE singleton AND epoch = 0 AND incarnation IS NULL" '1'
 assert_scalar 'im index count' \
-  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '379'
+  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '377'
 assert_scalar 'im application trigger count' \
   "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im' AND NOT trigger.tgisinternal" '54'
 assert_scalar 'im function count' \

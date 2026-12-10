@@ -92,7 +92,7 @@ public enum RealtimeJournalSchemaReadiness {
         guard let functions = try await sql.raw("""
             SELECT NOT EXISTS(SELECT 1 FROM (VALUES
                     ('realtime_topic_partition','77a3422e4f7dcd0100366a6c4b850dc7'),
-                    ('capture_realtime_change','8134bc526edf5b06b3bb44aa83a7dd58')
+                    ('capture_realtime_change','f9dbd1a8b83563fc9e3508dd871ce23f')
                 ) expected(function_name,source_hash)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                     WHERE n.nspname=\(bind: schema) AND p.proname=expected.function_name

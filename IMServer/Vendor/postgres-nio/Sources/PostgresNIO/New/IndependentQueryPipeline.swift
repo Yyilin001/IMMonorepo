@@ -45,7 +45,7 @@ final class IndependentQueryPipeline {
     private let cacheCapacity: Int
     private let sqlPrefixes: [String]
     init(cacheCapacity: Int = 16, sqlPrefixes: [String] = []) {
-        self.cacheCapacity = max(0, min(16, cacheCapacity))
+        self.cacheCapacity = max(0, min(64, cacheCapacity))
         self.sqlPrefixes = sqlPrefixes
     }
     var hasPending: Bool { !cycles.isEmpty }

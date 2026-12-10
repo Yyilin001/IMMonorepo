@@ -114,4 +114,84 @@ struct RealtimeJournalSchemaReadinessTests {
             }
         }
     }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
+    func sessionActivityAndExpiryExtensionsSkipControlChangesWhileRevocationsAndShorteningsRemainDurable() async throws {
+        try await withUserEventDatabase { database, sql, schema in
+            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent()
+            let source = try String(contentsOf: root.appending(path: "IM/sql/realtime-change-journal.sql"), encoding: .utf8)
+                .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
+            for statement in postgresStatements(in: source) where !statement.isEmpty && statement != "BEGIN" && statement != "COMMIT" {
+                try await sql.raw("\(unsafeRaw: statement)").run()
+            }
+            let user = UUID()
+            let device = UUID()
+            try await sql.raw("""
+                INSERT INTO \(unsafeRaw: schema).auth_devices(user_id,device_id,created_at,last_active_at,session_expires_at)
+                VALUES(\(bind: user),\(bind: device),clock_timestamp() - interval '10 minutes',clock_timestamp() - interval '10 minutes',clock_timestamp() + interval '1 day')
+                """).run()
+            try await sql.raw("""
+                INSERT INTO \(unsafeRaw: schema).device_refresh_sessions(user_id,device_id,family_generation,refresh_hmac,issued_at,expires_at)
+                VALUES(\(bind: user),\(bind: device),1,repeat('a',64),clock_timestamp() - interval '10 minutes',clock_timestamp() + interval '1 day')
+                """).run()
+
+            struct Version: Decodable { let version: Int64 }
+            struct Count: Decodable { let count: Int64 }
+            func version() async throws -> Int64 {
+                try #require(try await sql.raw("""
+                    SELECT version FROM \(unsafeRaw: schema).realtime_control_versions
+                    WHERE topic_kind='userSync' AND topic_id=\(bind: user.uuidString.lowercased())
+                    """).first(decoding: Version.self)).version
+            }
+            func outboxCount() async throws -> Int64 {
+                try #require(try await sql.raw("""
+                    SELECT COUNT(*)::bigint AS count FROM \(unsafeRaw: schema).realtime_change_outbox
+                    WHERE topic_kind='userSync' AND topic_id=\(bind: user.uuidString.lowercased())
+                    """).first(decoding: Count.self)).count
+            }
+
+            let initialVersion = try await version()
+            let initialOutbox = try await outboxCount()
+
+            try await sql.raw("""
+                UPDATE \(unsafeRaw: schema).auth_devices
+                SET last_active_at = clock_timestamp()
+                WHERE user_id = \(bind: user) AND device_id = \(bind: device)
+                """).run()
+            try await sql.raw("""
+                UPDATE \(unsafeRaw: schema).auth_devices
+                SET session_expires_at = session_expires_at + interval '1 hour'
+                WHERE user_id = \(bind: user) AND device_id = \(bind: device)
+                """).run()
+            #expect(try await version() == initialVersion)
+            #expect(try await outboxCount() == initialOutbox)
+
+            try await sql.raw("""
+                UPDATE \(unsafeRaw: schema).device_refresh_sessions
+                SET family_generation = family_generation + 1, expires_at = expires_at + interval '1 hour'
+                WHERE device_id = \(bind: device)
+                """).run()
+            #expect(try await version() == initialVersion)
+            #expect(try await outboxCount() == initialOutbox)
+
+            try await sql.raw("""
+                UPDATE \(unsafeRaw: schema).auth_devices
+                SET session_expires_at = session_expires_at - interval '1 minute'
+                WHERE user_id = \(bind: user) AND device_id = \(bind: device)
+                """).run()
+            #expect(try await version() == initialVersion + 1)
+            #expect(try await outboxCount() == initialOutbox + 1)
+
+            try await sql.raw("""
+                UPDATE \(unsafeRaw: schema).auth_devices
+                SET revoked_at = clock_timestamp()
+                WHERE user_id = \(bind: user) AND device_id = \(bind: device)
+                """).run()
+            #expect(try await version() == initialVersion + 2)
+            #expect(try await outboxCount() == initialOutbox + 2)
+
+            try await RealtimeJournalSchemaReadiness.verify(database: database, schema: schema)
+        }
+    }
 }

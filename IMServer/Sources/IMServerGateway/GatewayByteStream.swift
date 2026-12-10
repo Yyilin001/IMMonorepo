@@ -16,6 +16,7 @@ enum GatewayControlQueueError: Error { case overloaded }
 struct PreparedGatewayGroupEventAvailable: Sendable {
     let highWatermark: UInt64
     let protocolVersion: UInt8
+    let authorPresentationHints: AuthorPresentationHints?
     /// `ByteBuffer` 是写时复制的、`Sendable` 的值。
     ///
     /// 因此一份已准备的群组帧可以把自己的不可变存储共享给每个已授权通道；
@@ -23,7 +24,7 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
     private let uncompressedBytes: ByteBuffer
     private let compressedBytes: ByteBuffer?
 
-    fileprivate static func makeWireGroupEvent(_ event: DirectRoomLiveEvent) -> IMGroupEvent? {
+    fileprivate static func decodeWireGroupEvent(_ event: DirectRoomLiveEvent) -> (wire: IMGroupEvent, payload: IMRoomEventPayload)? {
         guard let sourceBytes = event.sourceEventID.wireBytes,
               let wirePayload = try? IMRoomEventPayload(serializedBytes: event.payload),
               wirePayload.kind != nil else { return nil }
@@ -31,7 +32,11 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
         wire.sourceEventID = sourceBytes
         wire.roomSequence = event.roomSequence
         wire.payload = wirePayload
-        return wire
+        return (wire, wirePayload)
+    }
+
+    fileprivate static func makeWireGroupEvent(_ event: DirectRoomLiveEvent) -> IMGroupEvent? {
+        decodeWireGroupEvent(event)?.wire
     }
 
     init?(
@@ -45,7 +50,8 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
             .defaultMaximumUncompressedPayloadBytes,
         compressionThresholdBytes: Int = ServerProtobufFrameCodec
             .defaultCompressionThresholdBytes,
-        maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio
+        maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio,
+        captureAuthorHints: Bool = false
     ) {
         guard let roomBytes = roomID.wireBytes else { return nil }
         var envelope = IMEnvelope()
@@ -54,35 +60,32 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
         envelope.groupEventAvailable = .init()
         envelope.groupEventAvailable.roomID = roomBytes
         envelope.groupEventAvailable.highWatermark = highWatermark
+        var resolvedAuthorHints: AuthorPresentationHints?
         if let directEvent,
            directEvent.roomID == roomID,
            directEvent.highWatermark == highWatermark {
-            guard let wireEvent = Self.makeWireGroupEvent(directEvent) else { return nil }
-            envelope.groupEventAvailable.singleEvent = wireEvent
+            guard let decoded = Self.decodeWireGroupEvent(directEvent) else { return nil }
+            envelope.groupEventAvailable.singleEvent = decoded.wire
+            if captureAuthorHints {
+                resolvedAuthorHints = directEvent.groupMembershipRevision == nil
+                    ? AuthorPresentationHints(directEvent: directEvent, decodedPayload: decoded.payload)
+                    : AuthorPresentationHints(events: [directEvent], decodedPayloads: [decoded.payload])
+            }
         }
-        guard let uncompressedBytes = Self.encodedBytes(
+        guard let encoded = ServerProtobufFrameCodec.encodePreparedBroadcastBuffers(
             envelope,
+            frameVersion: protocolVersion,
             frameLimits: frameLimits,
-            protocolVersion: protocolVersion,
-            compression: nil,
+            compression: compression,
             maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
             compressionThresholdBytes: compressionThresholdBytes,
             maximumExpansionRatio: maximumExpansionRatio
         ) else { return nil }
         self.highWatermark = envelope.groupEventAvailable.highWatermark
         self.protocolVersion = protocolVersion
-        self.uncompressedBytes = uncompressedBytes
-        compressedBytes = compression.flatMap { compression in
-            Self.encodedBytes(
-                envelope,
-                frameLimits: frameLimits,
-                protocolVersion: protocolVersion,
-                compression: compression,
-                maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
-                compressionThresholdBytes: compressionThresholdBytes,
-                maximumExpansionRatio: maximumExpansionRatio
-            )
-        }
+        self.authorPresentationHints = resolvedAuthorHints
+        self.uncompressedBytes = encoded.uncompressed
+        self.compressedBytes = encoded.compressed
     }
 
     /// 对单个房间本地的有序群组批次做一次编码。
@@ -106,7 +109,8 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
             .defaultMaximumUncompressedPayloadBytes,
         compressionThresholdBytes: Int = ServerProtobufFrameCodec
             .defaultCompressionThresholdBytes,
-        maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio
+        maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio,
+        captureAuthorHints: Bool = false
     ) {
         guard let first = groupEvents.first,
               let roomBytes = first.roomID.wireBytes,
@@ -120,70 +124,126 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
                       && event.excludedConnectionID == nil
               })
         else { return nil }
-        let ordered = groupEventsOrderedByRoomSequence(groupEvents)
-        var liveEvents: [IMGroupEvent] = []
-        liveEvents.reserveCapacity(ordered.count)
-        for event in ordered {
-            guard let wireEvent = Self.makeWireGroupEvent(event) else { return nil }
-            liveEvents.append(wireEvent)
+        var decodedPayloads: [IMRoomEventPayload] = []
+        if captureAuthorHints { decodedPayloads.reserveCapacity(groupEvents.count) }
+        var sequencedWires: [(sequence: UInt64, wire: IMGroupEvent)] = []
+        sequencedWires.reserveCapacity(groupEvents.count)
+        var maxWatermark = first.highWatermark
+        var needsSort = false
+        for event in groupEvents {
+            guard let decoded = Self.decodeWireGroupEvent(event) else { return nil }
+            if let lastSequence = sequencedWires.last?.sequence, lastSequence > event.roomSequence {
+                needsSort = true
+            }
+            sequencedWires.append((event.roomSequence, decoded.wire))
+            if captureAuthorHints { decodedPayloads.append(decoded.payload) }
+            if event.highWatermark > maxWatermark { maxWatermark = event.highWatermark }
         }
+        if needsSort {
+            sequencedWires.sort { $0.sequence < $1.sequence }
+        }
+        let resolvedAuthorHints = captureAuthorHints
+            ? AuthorPresentationHints(events: groupEvents, decodedPayloads: decodedPayloads)
+            : nil
         var envelope = IMEnvelope()
         envelope.requestID = 0
         envelope.protocolVersion = UInt32(protocolVersion)
         envelope.groupEventAvailable = .init()
         envelope.groupEventAvailable.roomID = roomBytes
-        envelope.groupEventAvailable.highWatermark = ordered.reduce(first.highWatermark) { max($0, $1.highWatermark) }
-        envelope.groupEventAvailable.liveEvents = liveEvents
-        guard let uncompressedBytes = Self.encodedBytes(
-            envelope,
-            frameLimits: frameLimits,
-            protocolVersion: protocolVersion,
-            compression: nil,
-            maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
-            compressionThresholdBytes: compressionThresholdBytes,
-            maximumExpansionRatio: maximumExpansionRatio
-        ) else { return nil }
-        self.highWatermark = envelope.groupEventAvailable.highWatermark
-        self.protocolVersion = protocolVersion
-        self.uncompressedBytes = uncompressedBytes
-        compressedBytes = compression.flatMap { compression in
-            Self.encodedBytes(
-                envelope,
-                frameLimits: frameLimits,
-                protocolVersion: protocolVersion,
-                compression: compression,
-                maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
-                compressionThresholdBytes: compressionThresholdBytes,
-                maximumExpansionRatio: maximumExpansionRatio
-            )
-        }
-    }
-
-    func bytes(for compression: NegotiatedFrameCompression?) -> ByteBuffer {
-        compression == .zlib ? (compressedBytes ?? uncompressedBytes) : uncompressedBytes
-    }
-
-    private static func encodedBytes(
-        _ envelope: IMEnvelope,
-        frameLimits: FrameLimits,
-        protocolVersion: UInt8,
-        compression: NegotiatedFrameCompression?,
-        maximumUncompressedPayloadBytes: Int,
-        compressionThresholdBytes: Int,
-        maximumExpansionRatio: Int
-    ) -> ByteBuffer? {
-        guard let frame = try? ServerProtobufFrameCodec.encode(
+        envelope.groupEventAvailable.highWatermark = maxWatermark
+        envelope.groupEventAvailable.liveEvents = sequencedWires.map(\.wire)
+        guard let encoded = ServerProtobufFrameCodec.encodePreparedBroadcastBuffers(
             envelope,
             frameVersion: protocolVersion,
+            frameLimits: frameLimits,
             compression: compression,
             maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
             compressionThresholdBytes: compressionThresholdBytes,
             maximumExpansionRatio: maximumExpansionRatio
         ) else { return nil }
-        guard let bytes = try? FrameCodec.encode(frame, limits: frameLimits) else {
-            return nil
-        }
-        return ByteBuffer(bytes: bytes)
+        self.highWatermark = maxWatermark
+        self.protocolVersion = protocolVersion
+        self.authorPresentationHints = resolvedAuthorHints
+        self.uncompressedBytes = encoded.uncompressed
+        self.compressedBytes = encoded.compressed
+    }
+
+    func bytes(for compression: NegotiatedFrameCompression?) -> ByteBuffer {
+        compression == .zlib ? (compressedBytes ?? uncompressedBytes) : uncompressedBytes
+    }
+}
+
+struct PreparedGatewayControlNotification: Sendable {
+    let protocolVersion: UInt8
+    let command: FrameCommand
+    let payloadCount: Int
+    let bytes: Data
+
+    init?(envelope: IMEnvelope, protocolVersion: UInt8 = UInt8(IMProtocolVersion.current)) {
+        guard let outbound = try? ServerProtobufFrameCodec.encodeBuffered(
+            envelope,
+            frameVersion: protocolVersion
+        ) else { return nil }
+        self.protocolVersion = protocolVersion
+        self.command = outbound.header.command
+        self.payloadCount = outbound.payloadCount
+        self.bytes = Data(outbound.buffer.readableBytesView)
+    }
+
+    func isValid(for limits: FrameLimits) -> Bool {
+        limits.acceptedVersions.contains(protocolVersion)
+            && !(command.isMessageSendOperation && protocolVersion < 45)
+            && payloadCount <= limits.maximumPayloadBytes(for: command, version: protocolVersion)
+    }
+
+    static func syncAvailable(
+        eventID: UInt64,
+        highWatermark: UInt64,
+        protocolVersion: UInt8 = UInt8(IMProtocolVersion.current)
+    ) -> Self? {
+        var envelope = IMEnvelope()
+        envelope.requestID = 0
+        envelope.protocolVersion = UInt32(protocolVersion)
+        envelope.syncAvailable.eventID = eventID
+        envelope.syncAvailable.highWatermark = highWatermark
+        return .init(envelope: envelope, protocolVersion: protocolVersion)
+    }
+
+    static func typingState(
+        _ state: TypingState,
+        protocolVersion: UInt8 = UInt8(IMProtocolVersion.current)
+    ) -> Self? {
+        guard let roomBytes = state.roomID.wireBytes,
+              let userBytes = state.userID.wireBytes,
+              let milliseconds = try? gatewayMilliseconds(state.expiresAt)
+        else { return nil }
+        var envelope = IMEnvelope()
+        envelope.requestID = 0
+        envelope.protocolVersion = UInt32(protocolVersion)
+        envelope.typingStateChanged = .init()
+        envelope.typingStateChanged.roomID = roomBytes
+        envelope.typingStateChanged.userID = userBytes
+        envelope.typingStateChanged.isTyping = state.isTyping
+        envelope.typingStateChanged.expiresAtMs = milliseconds
+        return .init(envelope: envelope, protocolVersion: protocolVersion)
+    }
+
+    static func presenceState(
+        _ state: PresenceState,
+        protocolVersion: UInt8 = UInt8(IMProtocolVersion.current)
+    ) -> Self? {
+        guard let roomBytes = state.roomID.wireBytes,
+              let targetBytes = state.targetUserID.wireBytes,
+              let milliseconds = try? gatewayMilliseconds(state.expiresAt)
+        else { return nil }
+        var envelope = IMEnvelope()
+        envelope.requestID = 0
+        envelope.protocolVersion = UInt32(protocolVersion)
+        envelope.presenceChanged.roomID = roomBytes
+        envelope.presenceChanged.targetUserID = targetBytes
+        envelope.presenceChanged.isOnline = state.isOnline
+        envelope.presenceChanged.expiresAtMs = milliseconds
+        return .init(envelope: envelope, protocolVersion: protocolVersion)
     }
 }
 
@@ -254,7 +314,7 @@ private final class GatewayForegroundTransport: Sendable {
     }
 
     func submit(_ prepared: PreparedGatewayGroupEventAvailable,
-                enqueueIfCurrent: (@Sendable (@Sendable () -> Void) -> Bool)? = nil) -> Bool {
+                makeEnqueueIfCurrent: () -> (@Sendable (@Sendable () -> Void) -> Bool)?) -> Bool {
         let submission = state.withLock { state -> (
             writer: NIOGatewayForegroundWriter,
             bytes: ByteBuffer,
@@ -268,7 +328,7 @@ private final class GatewayForegroundTransport: Sendable {
         let authorization = submission.authorization
         submission.writer.submit(submission.bytes,
             isAuthorizedToWrite: { authorization.isAuthorizedToWrite() },
-            enqueueIfCurrent: enqueueIfCurrent)
+            enqueueIfCurrent: makeEnqueueIfCurrent())
         return true
     }
 
@@ -290,20 +350,27 @@ private final class GatewayForegroundTransport: Sendable {
     /// - Returns: 可供批量提交的 NIO 提交对象；不满足快速路径条件时为 `nil`。
     func prepareNIOSubmission(
         _ prepared: PreparedGatewayGroupEventAvailable,
-        enqueueIfCurrent: (@Sendable (@Sendable () -> Void) -> Bool)? = nil
+        makeEnqueueIfCurrent: () -> (@Sendable (@Sendable () -> Void) -> Bool)?
     ) -> NIOGatewayForegroundWriteSubmission? {
-        state.withLock { state in
+        let admitted = state.withLock { state -> (
+            writer: NIOGatewayForegroundWriter,
+            bytes: ByteBuffer,
+            authorization: GatewayForegroundAuthorization
+        )? in
             guard state.protocolVersion == prepared.protocolVersion,
                   let writer = state.writer,
-                  let authorization = state.authorization,
-                  authorization.isAuthorizedToWrite()
+                  let authorization = state.authorization
             else { return nil }
-            return .init(
-                writer: writer,
-                bytes: prepared.bytes(for: state.compression),
-                isAuthorizedToWrite: { authorization.isAuthorizedToWrite() }, enqueueIfCurrent: enqueueIfCurrent
-            )
+            return (writer, prepared.bytes(for: state.compression), authorization)
         }
+        guard let admitted, admitted.authorization.isAuthorizedToWrite() else { return nil }
+        let authorization = admitted.authorization
+        return .init(
+            writer: admitted.writer,
+            bytes: admitted.bytes,
+            isAuthorizedToWrite: { authorization.isAuthorizedToWrite() },
+            enqueueIfCurrent: makeEnqueueIfCurrent()
+        )
     }
 }
 
@@ -1021,6 +1088,14 @@ public actor GatewayByteStream {
     }
 
     public func sendSyncAvailable(eventID: UInt64, highWatermark: UInt64) async {
+        await sendSyncAvailable(eventID: eventID, highWatermark: highWatermark, prepared: nil)
+    }
+
+    func sendSyncAvailable(
+        eventID: UInt64,
+        highWatermark: UInt64,
+        prepared: PreparedGatewayControlNotification?
+    ) async {
         // This ordinary API promises no Ready barrier and remains best effort.
         guard !transportClosed else { return }
         if !notificationsReady || !authenticatedResponseWritten {
@@ -1029,11 +1104,14 @@ public actor GatewayByteStream {
             return
         }
         guard let version = await session.authenticatedProtocolVersion(), let outboundWriter else { return }
-        var envelope = IMEnvelope(); envelope.requestID = 0; envelope.protocolVersion = UInt32(version)
-        envelope.syncAvailable.eventID = eventID; envelope.syncAvailable.highWatermark = highWatermark
-        guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version),
-              let bytes = try? FrameCodec.encode(frame, limits: frameLimits) else { return }
-        await outboundWriter(bytes)
+        let frame: PreparedGatewayControlNotification?
+        if let prepared, prepared.protocolVersion == version {
+            frame = prepared
+        } else {
+            frame = .syncAvailable(eventID: eventID, highWatermark: highWatermark, protocolVersion: version)
+        }
+        guard let frame, frame.isValid(for: frameLimits) else { return }
+        await outboundWriter(frame.bytes)
     }
 
     @discardableResult
@@ -1693,7 +1771,7 @@ public actor GatewayByteStream {
         _ prepared: PreparedGatewayGroupEventAvailable,
         enqueueIfCurrent: (@Sendable (@Sendable () -> Void) -> Bool)? = nil
     ) -> Bool {
-        foregroundTransport.submit(prepared, enqueueIfCurrent: fencedForegroundPermit(enqueueIfCurrent))
+        foregroundTransport.submit(prepared) { fencedForegroundPermit(enqueueIfCurrent) }
     }
 
     /// 生产群组发布会先收集这些受生命周期围栏保护的 NIO 提交，再逐个进入每个 EventLoop 通道一次。
@@ -1706,14 +1784,18 @@ public actor GatewayByteStream {
         _ prepared: PreparedGatewayGroupEventAvailable,
         enqueueIfCurrent: (@Sendable (@Sendable () -> Void) -> Bool)? = nil
     ) -> NIOGatewayForegroundWriteSubmission? {
-        foregroundTransport.prepareNIOSubmission(prepared, enqueueIfCurrent: fencedForegroundPermit(enqueueIfCurrent))
+        foregroundTransport.prepareNIOSubmission(prepared) { fencedForegroundPermit(enqueueIfCurrent) }
     }
 
     private nonisolated func fencedForegroundPermit(_ permit: (@Sendable (@Sendable () -> Void) -> Bool)?)
         -> (@Sendable (@Sendable () -> Void) -> Bool)? {
         guard let permit else { return nil }
-        let write = connectionFencedNotification(bytes: Data(), permit: permit)
-        return { enqueue in write.enqueueIfCurrent(enqueue) }
+        return { [recoveryOutbound] enqueue in
+            recoveryOutbound.enqueueIfActive {
+                guard self.connectionAllowsDispatch() else { return false }
+                return permit(enqueue)
+            }
+        }
     }
 
     nonisolated func configureLiveStatePrimaryAuthentication(
@@ -1741,8 +1823,12 @@ public actor GatewayByteStream {
     }
 
     public func sendPresenceState(_ state: PresenceState) async {
+        await sendPresenceState(state, prepared: nil)
+    }
+
+    func sendPresenceState(_ state: PresenceState, prepared: PreparedGatewayControlNotification?) async {
         // Ordinary notifications remain best effort. This path never certifies Ready.
-        guard let bytes = await presenceNotificationBytes(state), let outboundWriter else { return }
+        guard let bytes = await presenceNotificationBytes(state, prepared: prepared), let outboundWriter else { return }
         if liveStatePrimaryAuthentication.withLock({ $0 != nil }) {
             guard let scopedNotificationWriter else { return }
             _ = await scopedNotificationWriter(connectionFencedNotification(bytes: bytes, permit: liveStatePermit { enqueue in enqueue(); return true }))
@@ -1755,38 +1841,44 @@ public actor GatewayByteStream {
         primaryAuthPermit: (@Sendable (@Sendable () -> Void) -> Bool)? = nil) async -> Bool {
         guard await admitPendingRecovering(kind: IMRealtimeCoverage.Scope.presence.rawValue) else { return false }
         guard !transportClosed, let writer = scopedNotificationWriter,
-              let bytes = await presenceNotificationBytes(state), !transportClosed else { return false }
+              let bytes = await presenceNotificationBytes(state, prepared: nil), !transportClosed else { return false }
         return await writer(connectionFencedNotification(bytes: bytes, permit: liveStatePermit(enqueueIfCurrent, primary: primaryAuthPermit)))
     }
 
-    private func presenceNotificationBytes(_ state: PresenceState) async -> Data? {
-        guard !transportClosed, let roomBytes = state.roomID.wireBytes, let targetBytes = state.targetUserID.wireBytes,
+    private func presenceNotificationBytes(
+        _ state: PresenceState,
+        prepared: PreparedGatewayControlNotification?
+    ) async -> Data? {
+        guard !transportClosed,
               let version = await session.authenticatedProtocolVersion(),
-              let milliseconds = try? gatewayMilliseconds(state.expiresAt), !transportClosed else { return nil }
-        var envelope = IMEnvelope(); envelope.requestID = 0; envelope.protocolVersion = UInt32(version)
-        envelope.presenceChanged.roomID = roomBytes
-        envelope.presenceChanged.targetUserID = targetBytes
-        envelope.presenceChanged.isOnline = state.isOnline
-        envelope.presenceChanged.expiresAtMs = milliseconds
-        guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version),
-              let bytes = try? FrameCodec.encode(frame, limits: frameLimits) else { return nil }
-        return bytes
+              !transportClosed else { return nil }
+        let frame: PreparedGatewayControlNotification?
+        if let prepared, prepared.protocolVersion == version {
+            frame = prepared
+        } else {
+            frame = .presenceState(state, protocolVersion: version)
+        }
+        guard let frame, frame.isValid(for: frameLimits) else { return nil }
+        return frame.bytes
     }
 
     public func sendTypingState(_ state: TypingState) async {
-        guard let roomBytes = state.roomID.wireBytes, let userBytes = state.userID.wireBytes,
-              let version = await session.authenticatedProtocolVersion(), let outboundWriter,
-              let milliseconds = try? gatewayMilliseconds(state.expiresAt) else { return }
-        var envelope = IMEnvelope(); envelope.requestID = 0; envelope.protocolVersion = UInt32(version); envelope.typingStateChanged = .init()
-        envelope.typingStateChanged.roomID = roomBytes
-        envelope.typingStateChanged.userID = userBytes
-        envelope.typingStateChanged.isTyping = state.isTyping
-        envelope.typingStateChanged.expiresAtMs = milliseconds
-        guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version), let bytes = try? FrameCodec.encode(frame, limits: frameLimits) else { return }
+        await sendTypingState(state, prepared: nil)
+    }
+
+    func sendTypingState(_ state: TypingState, prepared: PreparedGatewayControlNotification?) async {
+        guard let version = await session.authenticatedProtocolVersion(), let outboundWriter else { return }
+        let frame: PreparedGatewayControlNotification?
+        if let prepared, prepared.protocolVersion == version {
+            frame = prepared
+        } else {
+            frame = .typingState(state, protocolVersion: version)
+        }
+        guard let frame, frame.isValid(for: frameLimits) else { return }
         if liveStatePrimaryAuthentication.withLock({ $0 != nil }) {
             guard let scopedNotificationWriter else { return }
-            _ = await scopedNotificationWriter(connectionFencedNotification(bytes: bytes, permit: liveStatePermit { enqueue in enqueue(); return true }))
-        } else { await outboundWriter(bytes) }
+            _ = await scopedNotificationWriter(connectionFencedNotification(bytes: frame.bytes, permit: liveStatePermit { enqueue in enqueue(); return true }))
+        } else { await outboundWriter(frame.bytes) }
     }
 
     /// 成功只确认传输写入，不代表客户端已持久化。
@@ -1918,7 +2010,7 @@ public actor GatewayByteStream {
             throw GatewaySessionError.authenticatedConnectionLimit
         }
         guard let contract = await session.authenticatedFrameContract(),
-              let sessionIsLive = await session.authenticatedForegroundSessionCheck(),
+              await session.authenticatedForegroundSessionCheck() != nil,
               !transportClosed else {
             registeredIdentity = nil
             foregroundTransport.deactivate()
@@ -1948,12 +2040,14 @@ public actor GatewayByteStream {
             authorPresentationRegistered = authorRegistered
             await session.setAuthorPresentationRegistrationAvailable(authorRegistered)
         }
+        // `connectionAllowsDispatch()` evaluates `session.connectionIsActive`
+        // (`terminalGate.allowsDispatch(at: now())`), identical to the session's
+        // foreground lease check; evaluating it once cuts gate locks and clock reads in half.
         foregroundTransport.activate(
             protocolVersion: contract.protocolVersion,
             compression: contract.compression,
             sessionIsLive: { [weak self] in
-                guard let self else { return false }
-                return self.connectionAllowsDispatch() && sessionIsLive()
+                self?.connectionAllowsDispatch() == true
             }
         )
         return true
@@ -2053,13 +2147,13 @@ public actor GatewayByteStream {
         defer { authorPresentationWriting = false }
         do {
             guard let frame = try await session.authorPresentationFrame(payload, viewID: view.viewID),
-                  let sessionIsLive = await session.authorPresentationSessionCheck(),
+                  await session.authorPresentationSessionCheck() != nil,
                   registeredIdentity == identity, authorPresentationView?.viewID == view.viewID,
                   !transportClosed, !Task.isCancelled else { return .discarded }
             let bytes = try FrameCodec.encode(frame, limits: frameLimits)
             guard let write = authorPresentationTransport.prepare(bytes: bytes, viewID: view.viewID,
                     deadline: deadline, sessionIsLive: { [weak self] in
-                        self?.connectionAllowsDispatch() == true && sessionIsLive()
+                        self?.connectionAllowsDispatch() == true
                     }) else { return .discarded }
             return await withTaskCancellationHandler(operation: { await writer(write) }, onCancel: { write.cancel() })
         } catch { return .discarded }

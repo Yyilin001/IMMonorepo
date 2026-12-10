@@ -216,23 +216,43 @@ package struct AuthorPresentationHints: Sendable {
 
     package init?(events: [DirectRoomLiveEvent]) {
         guard events.first?.groupMembershipRevision != nil else { return nil }
-        self.init(validatedEvents: events)
+        self.init(validatedEvents: events, decodedPayloads: nil)
+    }
+
+    package init?(events: [DirectRoomLiveEvent], decodedPayloads: [IMRoomEventPayload]) {
+        guard events.count == decodedPayloads.count,
+              events.first?.groupMembershipRevision != nil else { return nil }
+        self.init(validatedEvents: events, decodedPayloads: decodedPayloads)
     }
 
     package init?(directEvent: DirectRoomLiveEvent) {
         guard directEvent.groupMembershipRevision == nil, !directEvent.recipientUserIDs.isEmpty else { return nil }
-        self.init(validatedEvents: [directEvent])
+        self.init(validatedEvents: [directEvent], decodedPayloads: nil)
     }
 
-    private init?(validatedEvents events: [DirectRoomLiveEvent]) {
+    package init?(directEvent: DirectRoomLiveEvent, decodedPayload: IMRoomEventPayload) {
+        guard directEvent.groupMembershipRevision == nil, !directEvent.recipientUserIDs.isEmpty else { return nil }
+        self.init(validatedEvents: [directEvent], decodedPayloads: [decodedPayload])
+    }
+
+    private init?(validatedEvents events: [DirectRoomLiveEvent], decodedPayloads: [IMRoomEventPayload]?) {
         guard let first = events.first else { return nil }
         var authors = Set<UserID>(), examinedBytes = 0
-        for event in events.prefix(128) {
+        for index in events.indices.prefix(128) {
+            let event = events[index]
             guard event.roomID == first.roomID, event.groupMembershipRevision == first.groupMembershipRevision else { return nil }
             guard event.projectionKind == "message" else { continue }
             guard event.payload.count <= 65_536 - examinedBytes else { break }
             examinedBytes += event.payload.count
-            guard let user = Self.author(in: event.payload, roomID: first.roomID, sequence: event.roomSequence) else {
+            let resolvedAuthor: UserID?
+            if let cachedSender = event.senderUserID {
+                resolvedAuthor = cachedSender
+            } else if let decodedPayloads {
+                resolvedAuthor = Self.author(in: decodedPayloads[index], roomID: first.roomID, sequence: event.roomSequence)
+            } else {
+                resolvedAuthor = Self.author(in: event.payload, roomID: first.roomID, sequence: event.roomSequence)
+            }
+            guard let user = resolvedAuthor else {
                 continue
             }
             authors.insert(user)
@@ -258,6 +278,10 @@ package struct AuthorPresentationHints: Sendable {
 
     private static func author(in data: Data, roomID: RoomID, sequence: UInt64) -> UserID? {
         guard let payload = try? IMRoomEventPayload(serializedBytes: data) else { return nil }
+        return author(in: payload, roomID: roomID, sequence: sequence)
+    }
+
+    private static func author(in payload: IMRoomEventPayload, roomID: RoomID, sequence: UInt64) -> UserID? {
         switch payload.kind {
         case .messageAccepted(let accepted)?:
             guard accepted.roomSequence == sequence,

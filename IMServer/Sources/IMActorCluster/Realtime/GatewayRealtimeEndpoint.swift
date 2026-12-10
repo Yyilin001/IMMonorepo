@@ -175,10 +175,13 @@ actor GatewayRealtimeInbound {
     let limits: RealtimeTransportLimits
     let serviceOwnerAccess: [ActorServiceID: Set<String>]
     private nonisolated let endpointDigest = Mutex<Data?>(nil)
-    private var sessions: [UUID: Session] = [:]
-    private var accepting = true
-    private var roomSubscriptionHandler: (any RoomSubscriptionHandler)?
-    private var projectionHandler: (any RealtimeJournalProjectionHandler)?
+    private struct InboundCatalog: Sendable {
+        var accepting = true
+        var sessions: [UUID: Session] = [:]
+        var roomSubscriptionHandler: (any RoomSubscriptionHandler)?
+        var projectionHandler: (any RealtimeJournalProjectionHandler)?
+    }
+    private nonisolated let catalog = Mutex(InboundCatalog())
     private var clusterSystem: IMActorSystem?
     private var lifecycleWorker: Task<Void, Never>?
     private var peerAvailability: [IMNode: Bool] = [:]
@@ -191,8 +194,8 @@ actor GatewayRealtimeInbound {
         let node: IMNode
     }
     private var deliveryPeers: [ActorHostIdentity: DeliveryPeer] = [:]
-    // Actor-confined reference state avoids copying the replay window on every RPC.
-    private final class Session {
+    // Per-session replay lock lets concurrent RPCs verify HMAC and decode PB across cores.
+    private final class Session: Sendable {
         let service: ActorServiceID
         let incarnation: UUID
         let handshake: UUID
@@ -200,24 +203,29 @@ actor GatewayRealtimeInbound {
         let expires: ContinuousClock.Instant
         let mac: ActorSessionMAC?
         let agreementKey: Data?
-        var highest: UInt64 = 0
-        var slots: [(sequence: UInt64, attemptID: UUID)?] = Array(repeating: nil, count: 1_024)
-        var attempts: [UUID: UInt64] = [:]
+        private struct ReplayWindow: Sendable {
+            var highest: UInt64 = 0
+            var slots: [(sequence: UInt64, attemptID: UUID)?] = Array(repeating: nil, count: 1_024)
+            var attempts: [UUID: UInt64] = [:]
+        }
+        private let replay = Mutex(ReplayWindow())
 
         init(service: ActorServiceID, incarnation: UUID, handshake: UUID, helloDigest: Data, mac: ActorSessionMAC?, agreementKey: Data?, expires: ContinuousClock.Instant) {
             self.service = service; self.incarnation = incarnation; self.handshake = handshake; self.helloDigest = helloDigest; self.mac = mac; self.agreementKey = agreementKey; self.expires = expires
         }
         func accept(sequence: UInt64, attemptID: UUID) throws {
-            let window = UInt64(slots.count)
-            let lower = highest >= window ? highest - window + 1 : 1
-            guard sequence > 0, sequence >= lower else { throw ActorAuthenticationError.replay }
-            if let old = attempts[attemptID], old >= lower { throw ActorAuthenticationError.replay }
-            let index = Int(sequence % window)
-            guard slots[index]?.sequence != sequence else { throw ActorAuthenticationError.replay }
-            if let old = slots[index], attempts[old.attemptID] == old.sequence { attempts.removeValue(forKey: old.attemptID) }
-            highest = max(highest, sequence)
-            slots[index] = (sequence, attemptID)
-            attempts[attemptID] = sequence
+            try replay.withLock { state in
+                let window = UInt64(state.slots.count)
+                let lower = state.highest >= window ? state.highest - window + 1 : 1
+                guard sequence > 0, sequence >= lower else { throw ActorAuthenticationError.replay }
+                if let old = state.attempts[attemptID], old >= lower { throw ActorAuthenticationError.replay }
+                let index = Int(sequence % window)
+                guard state.slots[index]?.sequence != sequence else { throw ActorAuthenticationError.replay }
+                if let old = state.slots[index], state.attempts[old.attemptID] == old.sequence { state.attempts.removeValue(forKey: old.attemptID) }
+                state.highest = max(state.highest, sequence)
+                state.slots[index] = (sequence, attemptID)
+                state.attempts[attemptID] = sequence
+            }
         }
     }
     init(identity: GatewayRealtimeIdentity, signer: ActorSigningIdentity, trust: ActorTrustStore,
@@ -233,7 +241,7 @@ actor GatewayRealtimeInbound {
         }
     }
     func startDeliveryLifecycle(system: IMActorSystem, sender: RealtimeClusterSender) {
-        guard lifecycleWorker == nil, accepting else { return }
+        guard lifecycleWorker == nil, catalog.withLock({ $0.accepting }) else { return }
         clusterSystem = system
         lifecycleWorker = Task { [weak self] in
             var previous: IMPeerSnapshot?
@@ -252,23 +260,29 @@ actor GatewayRealtimeInbound {
         if change.invalidatesOpening { lifecycleRevision &+= 1 }
         let localUnavailable = clusterSystem.map { change.available[$0.node] == false || change.invalidated.contains($0.node) } ?? false
         let failed = deliveryPeers.values.filter { localUnavailable || change.available[$0.node] == false || change.invalidated.contains($0.node) }
+        let handler = catalog.withLock { $0.roomSubscriptionHandler }
         for peer in failed {
             deliveryPeers.removeValue(forKey: peer.session.host)
-            _ = await roomSubscriptionHandler?.applyDeliverySession(.init(session: peer.session, kind: .retire, sequence: 2),
+            _ = await handler?.applyDeliverySession(.init(session: peer.session, kind: .retire, sequence: 2),
                 authenticatedServiceID: peer.serviceID)
         }
     }
     func stop() async {
-        accepting = false; lifecycleWorker?.cancel()
+        let handler = catalog.withLock { state -> (any RoomSubscriptionHandler)? in
+            state.accepting = false
+            state.sessions.removeAll()
+            return state.roomSubscriptionHandler
+        }
+        lifecycleWorker?.cancel()
         for peer in deliveryPeers.values {
-            _ = await roomSubscriptionHandler?.applyDeliverySession(.init(session: peer.session, kind: .retire, sequence: 2),
+            _ = await handler?.applyDeliverySession(.init(session: peer.session, kind: .retire, sequence: 2),
                 authenticatedServiceID: peer.serviceID)
         }
-        deliveryPeers.removeAll(); sessions.removeAll(); deliveryPeerJoinRetryAt.removeAll()
+        deliveryPeers.removeAll(); deliveryPeerJoinRetryAt.removeAll()
         await lifecycleWorker?.value; lifecycleWorker = nil
     }
-    func openSession(_ packet: ActorSignedPacket) throws -> ActorSignedPacket {
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+    @concurrent nonisolated func openSession(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let (hello, peer) = try trust.verify(packet, as: RealtimeHello.self, maximumBytes: 16_384)
         guard hello.serviceID == peer.serviceID else { throw ActorAuthenticationError.forbidden }
         guard hello.version == 1, hello.recipient == identity,
@@ -277,30 +291,57 @@ actor GatewayRealtimeInbound {
             throw ActorAuthenticationError.forbidden
         }
         let now = ContinuousClock.now
-        sessions = sessions.filter { $0.value.expires > now }
         let transcript = try ActorProtobuf.encode(hello)
         let helloDigest = Data(SHA256.hash(data: transcript))
-        let id: UUID
-        if let existing = sessions.first(where: { $0.value.service == peer.serviceID && $0.value.incarnation == hello.callerIncarnation && $0.value.handshake == hello.handshakeID }) {
-            guard existing.value.helloDigest == helloDigest else { throw ActorAuthenticationError.invalidRequest }
-            id = existing.key
-        } else {
-            guard sessions.count < 256, sessions.values.filter({ $0.service == peer.serviceID }).count < 8 else { throw ActorAuthenticationError.overloaded }
-            id = UUID()
-            let agreement = hello.agreementKey.map { _ in Curve25519.KeyAgreement.PrivateKey() }
-            let mac = try agreement.map { try ActorSessionMAC(privateKey: $0, peerKey: hello.agreementKey!,
-                transcript: transcript, sessionID: id, client: peer.serviceID, server: signer.serviceID) }
-            sessions[id] = Session(service: peer.serviceID, incarnation: hello.callerIncarnation, handshake: hello.handshakeID, helloDigest: helloDigest, mac: mac, agreementKey: agreement?.publicKey.rawRepresentation, expires: now + .seconds(300))
+        if let existing = try catalog.withLock({ state -> (UUID, ContinuousClock.Instant, Data?)? in
+            guard state.accepting else { throw ActorAuthenticationError.overloaded }
+            state.sessions = state.sessions.filter { $0.value.expires > now }
+            if let found = state.sessions.first(where: {
+                $0.value.service == peer.serviceID && $0.value.incarnation == hello.callerIncarnation && $0.value.handshake == hello.handshakeID
+            }) {
+                guard found.value.helloDigest == helloDigest else { throw ActorAuthenticationError.invalidRequest }
+                return (found.key, found.value.expires, found.value.agreementKey)
+            }
+            guard state.sessions.count < 256, state.sessions.values.filter({ $0.service == peer.serviceID }).count < 8 else {
+                throw ActorAuthenticationError.overloaded
+            }
+            return nil
+        }) {
+            let duration = now.duration(to: existing.1).components
+            let remaining = duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
+            return try signer.sign(RealtimeGrant(hello: hello, sessionID: existing.0, remainingMilliseconds: remaining, agreementKey: existing.2), maximumBytes: 16_384)
         }
-        let duration = now.duration(to: sessions[id]!.expires).components
+        let candidateID = UUID()
+        let agreement = hello.agreementKey.map { _ in Curve25519.KeyAgreement.PrivateKey() }
+        let mac = try agreement.map { try ActorSessionMAC(privateKey: $0, peerKey: hello.agreementKey!,
+            transcript: transcript, sessionID: candidateID, client: peer.serviceID, server: signer.serviceID) }
+        let candidate = Session(service: peer.serviceID, incarnation: hello.callerIncarnation, handshake: hello.handshakeID,
+            helloDigest: helloDigest, mac: mac, agreementKey: agreement?.publicKey.rawRepresentation, expires: now + .seconds(300))
+        let installed = try catalog.withLock { state -> (UUID, ContinuousClock.Instant, Data?) in
+            guard state.accepting else { throw ActorAuthenticationError.overloaded }
+            state.sessions = state.sessions.filter { $0.value.expires > now }
+            if let found = state.sessions.first(where: {
+                $0.value.service == peer.serviceID && $0.value.incarnation == hello.callerIncarnation && $0.value.handshake == hello.handshakeID
+            }) {
+                guard found.value.helloDigest == helloDigest else { throw ActorAuthenticationError.invalidRequest }
+                return (found.key, found.value.expires, found.value.agreementKey)
+            }
+            guard state.sessions.count < 256, state.sessions.values.filter({ $0.service == peer.serviceID }).count < 8 else {
+                throw ActorAuthenticationError.overloaded
+            }
+            state.sessions[candidateID] = candidate
+            return (candidateID, candidate.expires, candidate.agreementKey)
+        }
+        let duration = now.duration(to: installed.1).components
         let remaining = duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
-        return try signer.sign(RealtimeGrant(hello: hello, sessionID: id, remainingMilliseconds: remaining, agreementKey: sessions[id]!.agreementKey), maximumBytes: 16_384)
+        return try signer.sign(RealtimeGrant(hello: hello, sessionID: installed.0, remainingMilliseconds: remaining, agreementKey: installed.2), maximumBytes: 16_384)
     }
-    private func verifySessionPacket<Body: Decodable & ActorSessionBoundCall & ActorMACBody>(_ packet: ActorSignedPacket,
+    private nonisolated func verifySessionPacket<Body: Decodable & ActorSessionBoundCall & ActorMACBody>(_ packet: ActorSignedPacket,
         as type: Body.Type) throws -> (Body, ActorTrustedService) {
         if packet.signature.count == 32 {
             let id = try ActorSessionMAC.packetSessionID(packet)
-            guard let session = sessions[id], session.expires > .now, let mac = session.mac else {
+            let session = catalog.withLock { $0.sessions[id] }
+            guard let session, session.expires > .now, let mac = session.mac else {
                 throw ActorAuthenticationError.sessionExpired
             }
             let body = try mac.open(packet, as: type, reply: false, maximumBytes: limits.maximumPacketBytes)
@@ -308,45 +349,57 @@ actor GatewayRealtimeInbound {
             return (body, try trust.configuredService(packet.signerID))
         }
         let (body, peer) = try trust.verify(packet, as: type, maximumBytes: limits.maximumPacketBytes)
-        guard sessions[body.sessionID]?.mac == nil else { throw ActorAuthenticationError.invalidSignature }
+        let session = catalog.withLock { $0.sessions[body.sessionID] }
+        guard session?.mac == nil else { throw ActorAuthenticationError.invalidSignature }
         return (body, peer)
     }
-    private func sessionReply<Body: Encodable & ActorMACBody>(_ body: Body, session: Session, maximumBytes: Int) throws -> ActorSignedPacket {
+    private nonisolated func sessionReply<Body: Encodable & ActorMACBody>(_ body: Body, session: Session, maximumBytes: Int) throws -> ActorSignedPacket {
         if let mac = session.mac { return try mac.seal(body, reply: true, maximumBytes: maximumBytes) }
         return try signer.sign(body, maximumBytes: maximumBytes)
     }
+    private nonisolated func activeSession(id: UUID, service: ActorServiceID, incarnation: UUID) throws -> Session {
+        try catalog.withLock { state in
+            guard state.accepting else { throw ActorAuthenticationError.overloaded }
+            guard let session = state.sessions[id], session.expires > .now,
+                  session.service == service, session.incarnation == incarnation else {
+                throw ActorAuthenticationError.sessionExpired
+            }
+            return session
+        }
+    }
     func configureJournalProjection(_ handler: any RealtimeJournalProjectionHandler) throws {
-        guard accepting, projectionHandler == nil else { throw ActorAuthenticationError.invalidConfiguration }
-        projectionHandler = handler
+        try catalog.withLock { state in
+            guard state.accepting, state.projectionHandler == nil else { throw ActorAuthenticationError.invalidConfiguration }
+            state.projectionHandler = handler
+        }
     }
     func configureRoomSubscription(_ handler: any RoomSubscriptionHandler) throws {
-        guard accepting, roomSubscriptionHandler == nil else { throw ActorAuthenticationError.invalidConfiguration }
-        roomSubscriptionHandler = handler
+        try catalog.withLock { state in
+            guard state.accepting, state.roomSubscriptionHandler == nil else { throw ActorAuthenticationError.invalidConfiguration }
+            state.roomSubscriptionHandler = handler
+        }
     }
-    func deliverRoomSubscriptionBatch(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+    @concurrent nonisolated func deliverRoomSubscriptionBatch(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let (call, peer) = try verifySessionPacket(packet, as: RoomSubscriptionBatchCall.self)
         guard call.serviceID == peer.serviceID, peer.permissions.contains(.realtimePublish),
               trust.authorizedSources(for: peer.serviceID, configured: serviceOwnerAccess[peer.serviceID]).contains(call.sourceShardID) == true else {
             throw ActorAuthenticationError.forbidden
         }
         guard call.version == 1, call.recipient == identity else { throw ActorAuthenticationError.wrongRecipient }
-        guard let session = sessions[call.sessionID], session.expires > .now,
-              session.service == peer.serviceID, session.incarnation == call.callerIncarnation else {
-            throw ActorAuthenticationError.sessionExpired
-        }
+        let session = try activeSession(id: call.sessionID, service: peer.serviceID, incarnation: call.callerIncarnation)
         let validated = try validateRoomSubscriptionBatch(call.batch, sourceShardID: call.sourceShardID, limits: limits)
         try session.accept(sequence: call.sequence, attemptID: call.attemptID)
         let result = try await applyRoomSubscriptionBatch(validated, serviceID: peer.serviceID, sourceShardID: call.sourceShardID)
         return try sessionReply(RoomSubscriptionBatchReply(recipient: identity, sessionID: call.sessionID,
             sequence: call.sequence, attemptID: call.attemptID, results: try validated.orderedResults(result)), session: session, maximumBytes: limits.maximumPacketBytes)
     }
-    // Only the native composition's exact local descriptor can reach this
-    // typed boundary. Network callers still use authenticated session packets.
-    func deliverLocalRoomSubscriptionBatch(_ validated: ValidatedRoomSubscriptionBatch,
-                                           serviceID: ActorServiceID, sourceShardID: String) async throws -> RoomSubscriptionBatchResult {
+    // Only the native composition's exact local descriptor can reach these
+    // typed boundaries. Network callers still use authenticated session packets.
+    @concurrent nonisolated func deliverLocalRoomSubscriptionBatch(_ validated: ValidatedRoomSubscriptionBatch,
+                                                                   serviceID: ActorServiceID, sourceShardID: String) async throws -> RoomSubscriptionBatchResult {
         try Task.checkCancellation()
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let peer = try trust.configuredService(serviceID)
         guard peer.permissions.contains(.realtimePublish),
               trust.authorizedSources(for: serviceID, configured: serviceOwnerAccess[serviceID]).contains(sourceShardID) == true else {
@@ -354,69 +407,136 @@ actor GatewayRealtimeInbound {
         }
         return try await applyRoomSubscriptionBatch(validated, serviceID: serviceID, sourceShardID: sourceShardID)
     }
-    private func applyRoomSubscriptionBatch(_ validated: ValidatedRoomSubscriptionBatch,
-                                            serviceID: ActorServiceID, sourceShardID: String) async throws -> RoomSubscriptionBatchResult {
-        let result = await roomSubscriptionHandler?.applyRoomSubscriptionBatch(validated,
+    @concurrent nonisolated func deliverLocalRoomSubscription(_ delivery: RoomSubscriptionDelivery,
+                                                              serviceID: ActorServiceID, sourceShardID: String) async throws -> RoomSubscriptionDeliveryResult {
+        try Task.checkCancellation()
+        let handler = try catalog.withLock { state -> (any RoomSubscriptionHandler)? in
+            guard state.accepting else { throw ActorAuthenticationError.overloaded }
+            return state.roomSubscriptionHandler
+        }
+        let peer = try trust.configuredService(serviceID)
+        guard peer.permissions.contains(.realtimePublish),
+              trust.authorizedSources(for: serviceID, configured: serviceOwnerAccess[serviceID]).contains(sourceShardID) == true else {
+            throw ActorAuthenticationError.forbidden
+        }
+        try validateRoomSubscriptionDelivery(delivery, sourceShardID: sourceShardID, limits: limits)
+        let result = await handler?.applyRoomSubscription(delivery,
+            authenticatedServiceID: serviceID.rawValue, sourceShardID: sourceShardID) ?? .stale
+        try validateRoomSubscriptionReceipt(result, delivery: delivery)
+        return result
+    }
+    @concurrent nonisolated func deliverLocalJournalProjection(_ batch: RealtimeJournalProjectionBatch,
+                                                               serviceID: ActorServiceID) async throws -> RealtimeJournalProjectionResult {
+        try Task.checkCancellation()
+        let handler = try catalog.withLock { state -> (any RealtimeJournalProjectionHandler)? in
+            guard state.accepting else { throw ActorAuthenticationError.overloaded }
+            return state.projectionHandler
+        }
+        let peer = try trust.configuredService(serviceID)
+        guard peer.permissions.contains(.realtimePublish),
+              trust.authorizedSources(for: serviceID, configured: serviceOwnerAccess[serviceID]).contains(batch.source.sourceID) == true else {
+            throw ActorAuthenticationError.forbidden
+        }
+        guard batch.fence.gatewayIncarnationID == identity.incarnationID else { throw ActorAuthenticationError.wrongRecipient }
+        try validateJournalProjectionBatch(batch, limits: limits)
+        return handler?.applyJournalProjection(batch, authenticatedServiceID: serviceID.rawValue) ?? .stale
+    }
+    @concurrent nonisolated func deliverLocalBatch(_ batch: RealtimeBatch,
+                                                   serviceID: ActorServiceID) async throws -> RealtimeAcceptance {
+        try Task.checkCancellation()
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
+        let peer = try trust.configuredService(serviceID)
+        guard batch.recipient == identity else { throw ActorAuthenticationError.wrongRecipient }
+        let owners = trust.authorizedSources(for: serviceID, configured: serviceOwnerAccess[serviceID])
+        guard peer.permissions.contains(.realtimePublish), !owners.isEmpty,
+              batch.deliveries.allSatisfy({ owners.contains($0.topic.owner.shardID) }) else { throw ActorAuthenticationError.forbidden }
+        do { try batch.validate(limits: limits) }
+        catch { throw ActorAuthenticationError.invalidRequest }
+        return ingress.offer(batch)
+    }
+    @concurrent nonisolated func deliverLocalDeliverySession(_ pulse: RoomDeliverySessionPulse, sourceNode: IMNode,
+                                                             serviceID: ActorServiceID, sourceShardID: String) async throws -> RoomDeliverySessionResult {
+        try Task.checkCancellation()
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
+        let peer = try trust.configuredService(serviceID)
+        guard peer.permissions.contains(.realtimePublish),
+              trust.authorizedSources(for: serviceID, configured: serviceOwnerAccess[serviceID]).contains(sourceShardID) == true,
+              pulse.session.gateway == identity else { throw ActorAuthenticationError.forbidden }
+        try pulse.session.validate()
+        guard pulse.sequence > 0 else { throw ActorAuthenticationError.invalidConfiguration }
+        return try await applyAuthenticatedDeliverySession(pulse, sourceNode: sourceNode, serviceID: serviceID)
+    }
+    private nonisolated func applyRoomSubscriptionBatch(_ validated: ValidatedRoomSubscriptionBatch,
+                                                        serviceID: ActorServiceID, sourceShardID: String) async throws -> RoomSubscriptionBatchResult {
+        let handler = catalog.withLock { $0.roomSubscriptionHandler }
+        let result = await handler?.applyRoomSubscriptionBatch(validated,
             authenticatedServiceID: serviceID.rawValue, sourceShardID: sourceShardID)
             ?? RoomSubscriptionBatchResult(receipts: validated.rooms.map(\.fence).map { .init(fence: $0, result: .stale) })
         try validateRoomSubscriptionBatchReceipt(result, validated: validated)
         return result
     }
-    func deliverySession(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+    @concurrent nonisolated func deliverySession(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let (call, peer) = try verifySessionPacket(packet, as: RoomDeliverySessionCall.self)
         guard call.serviceID == peer.serviceID, peer.permissions.contains(.realtimePublish),
               trust.authorizedSources(for: peer.serviceID, configured: serviceOwnerAccess[peer.serviceID]).contains(call.sourceShardID) == true,
               call.pulse.session.gateway == identity else { throw ActorAuthenticationError.forbidden }
         guard call.version == 1, call.recipient == identity else { throw ActorAuthenticationError.wrongRecipient }
-        guard let session = sessions[call.sessionID], session.expires > .now,
-              session.service == peer.serviceID, session.incarnation == call.callerIncarnation else {
-            throw ActorAuthenticationError.sessionExpired
-        }
+        let session = try activeSession(id: call.sessionID, service: peer.serviceID, incarnation: call.callerIncarnation)
         try call.pulse.session.validate()
         guard call.pulse.sequence > 0 else { throw ActorAuthenticationError.invalidConfiguration }
         try session.accept(sequence: call.sequence, attemptID: call.attemptID)
-        guard let system = clusterSystem, let handler = roomSubscriptionHandler else {
+        let result = try await applyAuthenticatedDeliverySession(call.pulse, sourceNode: call.sourceNode, serviceID: peer.serviceID)
+        return try deliverySessionReply(result, call: call, session: session)
+    }
+
+    private func applyAuthenticatedDeliverySession(_ pulse: RoomDeliverySessionPulse, sourceNode: IMNode,
+                                                   serviceID: ActorServiceID) async throws -> RoomDeliverySessionResult {
+        let handler = try catalog.withLock { state -> (any RoomSubscriptionHandler)? in
+            guard state.accepting else { throw ActorAuthenticationError.overloaded }
+            return state.roomSubscriptionHandler
+        }
+        guard let system = clusterSystem, let handler else {
             throw ActorAuthenticationError.invalidConfiguration
         }
         let revision = lifecycleRevision
-        if call.pulse.kind == .open {
-            if let old = deliveryPeers[call.pulse.session.host],
-               old.node != call.sourceNode { throw ActorAuthenticationError.wrongRecipient }
-            guard deliveryPeers[call.pulse.session.host] != nil || deliveryPeers.count < 128 else {
+        if pulse.kind == .open {
+            if let old = deliveryPeers[pulse.session.host],
+               old.node != sourceNode { throw ActorAuthenticationError.wrongRecipient }
+            guard deliveryPeers[pulse.session.host] != nil || deliveryPeers.count < 128 else {
                 throw ActorAuthenticationError.overloaded
             }
             // Native events establish exact-incarnation liveness. An unknown
             // peer must not occupy the entire remote-call budget waiting for
             // gossip; reject this open without installing any authorization.
-            guard peerAvailability[call.sourceNode] == true,
+            guard peerAvailability[sourceNode] == true,
                   peerAvailability[system.node] != false else {
-                if peerAvailability[call.sourceNode] == nil,
+                if peerAvailability[sourceNode] == nil,
                    peerAvailability[system.node] != false {
-                    requestDeliveryPeerJoin(call.sourceNode, system: system)
+                    requestDeliveryPeerJoin(sourceNode, system: system)
                 }
-                return try deliverySessionReply(.resetRequired, call: call, session: session)
+                return .resetRequired
             }
-            deliveryPeerJoinRetryAt.removeValue(forKey: call.sourceNode)
+            deliveryPeerJoinRetryAt.removeValue(forKey: sourceNode)
         }
-        var result = await handler.applyDeliverySession(call.pulse, authenticatedServiceID: peer.serviceID.rawValue)
-        if call.pulse.kind == .open, revision != lifecycleRevision || !accepting {
-            _ = await handler.applyDeliverySession(.init(session: call.pulse.session, kind: .retire, sequence: 2),
-                authenticatedServiceID: peer.serviceID.rawValue)
+        var result = await handler.applyDeliverySession(pulse, authenticatedServiceID: serviceID.rawValue)
+        if pulse.kind == .open, revision != lifecycleRevision || !catalog.withLock({ $0.accepting }) {
+            _ = await handler.applyDeliverySession(.init(session: pulse.session, kind: .retire, sequence: 2),
+                authenticatedServiceID: serviceID.rawValue)
             result = .resetRequired
         }
-        if call.pulse.kind == .open, result == .accepted {
-            deliveryPeers[call.pulse.session.host] = .init(session: call.pulse.session,
-                serviceID: peer.serviceID.rawValue, node: call.sourceNode)
+        if pulse.kind == .open, result == .accepted {
+            deliveryPeers[pulse.session.host] = .init(session: pulse.session,
+                serviceID: serviceID.rawValue, node: sourceNode)
         }
-        if call.pulse.kind == .retire, deliveryPeers[call.pulse.session.host]?.session == call.pulse.session {
-            deliveryPeers.removeValue(forKey: call.pulse.session.host)
+        if pulse.kind == .retire, deliveryPeers[pulse.session.host]?.session == pulse.session {
+            deliveryPeers.removeValue(forKey: pulse.session.host)
         }
-        return try deliverySessionReply(result, call: call, session: session)
+        return result
     }
 
-    private func deliverySessionReply(_ result: RoomDeliverySessionResult, call: RoomDeliverySessionCall,
-                                      session: Session) throws -> ActorSignedPacket {
+    private nonisolated func deliverySessionReply(_ result: RoomDeliverySessionResult, call: RoomDeliverySessionCall,
+                                                  session: Session) throws -> ActorSignedPacket {
         try sessionReply(RoomDeliverySessionReply(recipient: identity, sessionID: call.sessionID,
             sequence: call.sequence, attemptID: call.attemptID, result: result), session: session, maximumBytes: 16_384)
     }
@@ -434,30 +554,28 @@ actor GatewayRealtimeInbound {
         deliveryPeerJoinRequestCount &+= 1
         system.connect(host: node.endpoint.host, port: node.endpoint.port)
     }
-    func deliverRoomSubscription(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+    @concurrent nonisolated func deliverRoomSubscription(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let (call, peer) = try verifySessionPacket(packet, as: RoomSubscriptionCall.self)
         guard call.serviceID == peer.serviceID, peer.permissions.contains(.realtimePublish),
               trust.authorizedSources(for: peer.serviceID, configured: serviceOwnerAccess[peer.serviceID]).contains(call.sourceShardID) == true else {
             throw ActorAuthenticationError.forbidden
         }
         guard call.version == 1, call.recipient == identity else { throw ActorAuthenticationError.wrongRecipient }
-        guard let session = sessions[call.sessionID], session.expires > .now,
-              session.service == peer.serviceID, session.incarnation == call.callerIncarnation else {
-            throw ActorAuthenticationError.sessionExpired
-        }
+        let session = try activeSession(id: call.sessionID, service: peer.serviceID, incarnation: call.callerIncarnation)
         try validateRoomSubscriptionDelivery(call.delivery, sourceShardID: call.sourceShardID, limits: limits)
         try session.accept(sequence: call.sequence, attemptID: call.attemptID)
         // Session authentication grants a transport call only. Exact room fence,
         // member authority and trusted lease deadlines belong to this handler.
-        let result = await roomSubscriptionHandler?.applyRoomSubscription(call.delivery,
+        let handler = catalog.withLock { $0.roomSubscriptionHandler }
+        let result = await handler?.applyRoomSubscription(call.delivery,
             authenticatedServiceID: peer.serviceID.rawValue, sourceShardID: call.sourceShardID) ?? .stale
         try validateRoomSubscriptionReceipt(result, delivery: call.delivery)
         return try sessionReply(RoomSubscriptionReply(recipient: identity, sessionID: call.sessionID,
             sequence: call.sequence, attemptID: call.attemptID, result: result), session: session, maximumBytes: 16_384)
     }
-    func projectJournal(_ packet: ActorSignedPacket) throws -> ActorSignedPacket {
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+    @concurrent nonisolated func projectJournal(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let (call, peer) = try verifySessionPacket(packet, as: JournalProjectionCall.self)
         guard call.serviceID == peer.serviceID, peer.permissions.contains(.realtimePublish),
               trust.authorizedSources(for: peer.serviceID, configured: serviceOwnerAccess[peer.serviceID]).contains(call.batch.source.sourceID) == true else {
@@ -465,28 +583,25 @@ actor GatewayRealtimeInbound {
         }
         guard call.version == 1, call.recipient == identity,
               call.batch.fence.gatewayIncarnationID == identity.incarnationID else { throw ActorAuthenticationError.wrongRecipient }
-        guard let session = sessions[call.sessionID], session.expires > .now,
-              session.service == peer.serviceID, session.incarnation == call.callerIncarnation else {
-            throw ActorAuthenticationError.sessionExpired
-        }
+        let session = try activeSession(id: call.sessionID, service: peer.serviceID, incarnation: call.callerIncarnation)
         try validateJournalProjectionBatch(call.batch, limits: limits)
         try session.accept(sequence: call.sequence, attemptID: call.attemptID)
         // The trusted handler owns exact-token/cold-cut authorization and commits
         // synchronously. No publisher grant or queue acceptance creates authority.
-        let result = projectionHandler?.applyJournalProjection(call.batch, authenticatedServiceID: peer.serviceID.rawValue) ?? .stale
+        let handler = catalog.withLock { $0.projectionHandler }
+        let result = handler?.applyJournalProjection(call.batch, authenticatedServiceID: peer.serviceID.rawValue) ?? .stale
         return try sessionReply(JournalProjectionReply(recipient: identity, sessionID: call.sessionID,
             sequence: call.sequence, attemptID: call.attemptID, result: result), session: session, maximumBytes: 16_384)
     }
-    func exchange(_ packet: ActorSignedPacket) throws -> ActorSignedPacket {
-        guard accepting else { throw ActorAuthenticationError.overloaded }
+    @concurrent nonisolated func exchange(_ packet: ActorSignedPacket) async throws -> ActorSignedPacket {
+        guard catalog.withLock({ $0.accepting }) else { throw ActorAuthenticationError.overloaded }
         let (call, peer) = try verifySessionPacket(packet, as: RealtimeCall.self)
         guard call.serviceID == peer.serviceID else { throw ActorAuthenticationError.forbidden }
         guard call.version == 1, call.recipient == identity, call.batch.recipient == identity else { throw ActorAuthenticationError.wrongRecipient }
         let owners = trust.authorizedSources(for: peer.serviceID, configured: serviceOwnerAccess[peer.serviceID])
         guard peer.permissions.contains(.realtimePublish), !owners.isEmpty,
               call.batch.deliveries.allSatisfy({ owners.contains($0.topic.owner.shardID) }) else { throw ActorAuthenticationError.forbidden }
-        guard let session = sessions[call.sessionID], session.expires > .now,
-              session.service == peer.serviceID, session.incarnation == call.callerIncarnation else { throw ActorAuthenticationError.sessionExpired }
+        let session = try activeSession(id: call.sessionID, service: peer.serviceID, incarnation: call.callerIncarnation)
         do { try call.batch.validate(limits: limits) }
         catch { throw ActorAuthenticationError.invalidRequest }
         try session.accept(sequence: call.sequence, attemptID: call.attemptID)
@@ -548,31 +663,19 @@ public actor RealtimeClusterSender {
         guard target.identity == batch.recipient else { throw ActorAuthenticationError.wrongRecipient }
         try acquireCallback(to: target.identity)
         defer { releaseCallback(to: target.identity) }
-        var session = try await session(for: target)
-        try Task.checkCancellation()
-        guard !stopped, session.expires > .now else { throw ActorAuthenticationError.sessionExpired }
-        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
-        // Obtain the current counter after the handshake suspension; concurrent sends must not reuse it.
-        session = sessions[target] ?? session
-        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
-        session.sequence += 1; sessions[target] = session
+        if let local, target == local.descriptor {
+            let serviceID = signer.serviceID
+            return try await IMRemoteCall.with(timeout: limits.callTimeout) {
+                try await local.inbound.deliverLocalBatch(batch, serviceID: serviceID)
+            }
+        }
+        let session = try await nextSession(for: target)
         let call = RealtimeCall(serviceID: signer.serviceID, version: 1, callerIncarnation: incarnation, recipient: target.identity,
                                 sessionID: session.id, sequence: session.sequence, attemptID: UUID(), batch: batch)
-        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
         do {
-            let endpoint = session.endpoint
-            let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.exchange(packet) }
-            let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
-            let reply = try session.mac.open(response, as: RealtimeReply.self, reply: true, maximumBytes: 16_384)
-            try validatePeer(peer, target: target)
-            guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
-                  reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
-            return reply.acceptance
+            return try await performExchange(call, session: session, target: target)
         } catch {
-            if let auth = error as? ActorAuthenticationError,
-               auth == .sessionExpired || auth == .wrongRecipient, sessions[target]?.id == session.id {
-                sessions.removeValue(forKey: target)
-            }
+            evictSessionIfRejected(error, target: target, sessionID: session.id)
             throw error
         }
     }
@@ -585,30 +688,22 @@ public actor RealtimeClusterSender {
         guard batch.fence.gatewayIncarnationID == target.identity.incarnationID else { throw ActorAuthenticationError.wrongRecipient }
         try acquireCallback(to: target.identity)
         defer { releaseCallback(to: target.identity) }
-        var session = try await session(for: target)
-        try Task.checkCancellation()
-        guard !stopped, session.expires > .now else { throw ActorAuthenticationError.sessionExpired }
-        session = sessions[target] ?? session
-        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
-        session.sequence += 1; sessions[target] = session
+        if let local, target == local.descriptor {
+            let serviceID = signer.serviceID
+            let result = try await IMRemoteCall.with(timeout: limits.callTimeout) {
+                try await local.inbound.deliverLocalJournalProjection(batch, serviceID: serviceID)
+            }
+            try validateJournalProjectionReceipt(result, batch: batch)
+            return result
+        }
+        let session = try await nextSession(for: target)
         let call = JournalProjectionCall(serviceID: signer.serviceID, version: 1, callerIncarnation: incarnation,
             recipient: target.identity, sessionID: session.id, sequence: session.sequence, attemptID: UUID(), batch: batch)
-        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
         let result: RealtimeJournalProjectionResult
         do {
-            let endpoint = session.endpoint
-            let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.projectJournal(packet) }
-            let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
-            let reply = try session.mac.open(response, as: JournalProjectionReply.self, reply: true, maximumBytes: 16_384)
-            try validatePeer(peer, target: target)
-            guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
-                  reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
-            result = reply.result
+            result = try await performJournalProjection(call, session: session, target: target)
         } catch {
-            if let auth = error as? ActorAuthenticationError,
-               auth == .sessionExpired || auth == .wrongRecipient, sessions[target]?.id == session.id {
-                sessions.removeValue(forKey: target)
-            }
+            evictSessionIfRejected(error, target: target, sessionID: session.id)
             throw error
         }
         // A rejected journal receipt must not discard the authenticated
@@ -624,31 +719,21 @@ public actor RealtimeClusterSender {
         try trust.validateRealtimeReceiver(target.identity)
         try acquireCallback(to: target.identity)
         defer { releaseCallback(to: target.identity) }
-        var session = try await session(for: target)
-        try Task.checkCancellation()
-        guard !stopped, session.expires > .now else { throw ActorAuthenticationError.sessionExpired }
-        session = sessions[target] ?? session
-        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
-        session.sequence += 1; sessions[target] = session
+        if let local, target == local.descriptor {
+            let serviceID = signer.serviceID
+            return try await IMRemoteCall.with(timeout: limits.callTimeout) {
+                try await local.inbound.deliverLocalRoomSubscription(delivery,
+                    serviceID: serviceID, sourceShardID: sourceShardID)
+            }
+        }
+        let session = try await nextSession(for: target)
         let call = RoomSubscriptionCall(serviceID: signer.serviceID, version: 1, callerIncarnation: incarnation,
             recipient: target.identity, sessionID: session.id, sequence: session.sequence, attemptID: UUID(),
             sourceShardID: sourceShardID, delivery: delivery)
-        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
         do {
-            let endpoint = session.endpoint
-            let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.deliverRoomSubscription(packet) }
-            let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
-            let reply = try session.mac.open(response, as: RoomSubscriptionReply.self, reply: true, maximumBytes: 16_384)
-            try validatePeer(peer, target: target)
-            guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
-                  reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
-            try validateRoomSubscriptionReceipt(reply.result, delivery: delivery)
-            return reply.result
+            return try await performRoomSubscription(call, delivery: delivery, session: session, target: target)
         } catch {
-            if let auth = error as? ActorAuthenticationError,
-               auth == .sessionExpired || auth == .wrongRecipient, sessions[target]?.id == session.id {
-                sessions.removeValue(forKey: target)
-            }
+            evictSessionIfRejected(error, target: target, sessionID: session.id)
             throw error
         }
     }
@@ -672,30 +757,14 @@ public actor RealtimeClusterSender {
                     serviceID: serviceID, sourceShardID: sourceShardID)
             }
         }
-        var session = try await session(for: target)
-        try Task.checkCancellation()
-        guard !stopped, session.expires > .now else { throw ActorAuthenticationError.sessionExpired }
-        session = sessions[target] ?? session
-        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
-        session.sequence += 1; sessions[target] = session
+        let session = try await nextSession(for: target)
         let call = RoomSubscriptionBatchCall(serviceID: signer.serviceID, version: 1, callerIncarnation: incarnation,
             recipient: target.identity, sessionID: session.id, sequence: session.sequence, attemptID: UUID(),
             sourceShardID: sourceShardID, batch: batch)
-        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
         do {
-            let endpoint = session.endpoint
-            let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.deliverRoomSubscriptionBatch(packet) }
-            let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
-            let reply = try session.mac.open(response, as: RoomSubscriptionBatchReply.self, reply: true, maximumBytes: limits.maximumPacketBytes)
-            try validatePeer(peer, target: target)
-            guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
-                  reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
-            return try reply.result(for: validated)
+            return try await performRoomSubscriptionBatch(call, validated: validated, session: session, target: target)
         } catch {
-            if let auth = error as? ActorAuthenticationError,
-               auth == .sessionExpired || auth == .wrongRecipient, sessions[target]?.id == session.id {
-                sessions.removeValue(forKey: target)
-            }
+            evictSessionIfRejected(error, target: target, sessionID: session.id)
             throw error
         }
     }
@@ -708,17 +777,113 @@ public actor RealtimeClusterSender {
         guard !stopped, sessionCalls < 8, !sessionPeers.contains(target.identity) else { throw ActorAuthenticationError.overloaded }
         sessionCalls += 1; sessionPeers.insert(target.identity)
         defer { sessionCalls -= 1; sessionPeers.remove(target.identity) }
-        var session = try await session(for: target)
-        try Task.checkCancellation()
-        guard !stopped, session.expires > .now else { throw ActorAuthenticationError.sessionExpired }
-        session = sessions[target] ?? session
-        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
-        session.sequence += 1; sessions[target] = session
+        if let local, target == local.descriptor {
+            let serviceID = signer.serviceID
+            let sourceNode = system.node
+            let result = try await IMRemoteCall.with(timeout: .seconds(2)) {
+                try await local.inbound.deliverLocalDeliverySession(pulse, sourceNode: sourceNode,
+                    serviceID: serviceID, sourceShardID: sourceShardID)
+            }
+            try recordDeliverySessionResult(result, pulse: pulse, targetNode: sourceNode)
+            return result
+        }
+        let session = try await nextSession(for: target)
         let call = RoomDeliverySessionCall(serviceID: signer.serviceID, version: 1, callerIncarnation: incarnation,
             recipient: target.identity, sessionID: session.id, sequence: session.sequence, attemptID: UUID(),
             sourceNode: system.node, sourceShardID: sourceShardID, pulse: pulse)
-        let packet = try session.mac.seal(call, reply: false, maximumBytes: 16_384)
         do {
+            let result = try await performDeliverySession(call, session: session, target: target)
+            try recordDeliverySessionResult(result, pulse: pulse, targetNode: session.endpoint.id.node)
+            return result
+        } catch {
+            evictSessionIfRejected(error, target: target, sessionID: session.id)
+            throw error
+        }
+    }
+    private func nextSession(for target: GatewayRealtimeDescriptor) async throws -> Session {
+        var session = try await session(for: target)
+        try Task.checkCancellation()
+        guard !stopped, session.expires > .now else { throw ActorAuthenticationError.sessionExpired }
+        // Obtain the current counter after the handshake suspension; concurrent sends must not reuse it.
+        session = sessions[target] ?? session
+        guard session.sequence < UInt64.max else { throw ActorAuthenticationError.sessionExpired }
+        session.sequence += 1; sessions[target] = session
+        return session
+    }
+    private func evictSessionIfRejected(_ error: any Error, target: GatewayRealtimeDescriptor, sessionID: UUID) {
+        if let auth = error as? ActorAuthenticationError,
+           auth == .sessionExpired || auth == .wrongRecipient, sessions[target]?.id == sessionID {
+            sessions.removeValue(forKey: target)
+        }
+    }
+    private func recordDeliverySessionResult(_ result: RoomDeliverySessionResult, pulse: RoomDeliverySessionPulse,
+                                             targetNode: IMNode) throws {
+        if result == .accepted, pulse.kind == .open {
+            guard !stopped, peerAvailability[targetNode] != false,
+                  peerAvailability[system.node] != false else {
+                throw ActorAuthenticationError.overloaded
+            }
+            roomDeliveryPeers = roomDeliveryPeers.filter { $0.key.host != pulse.session.host || $0.key.gateway != pulse.session.gateway }
+            guard roomDeliveryPeers.count < 128 else { throw ActorAuthenticationError.overloaded }
+            roomDeliveryPeers[pulse.session] = targetNode
+        } else if pulse.kind == .retire {
+            roomDeliveryPeers.removeValue(forKey: pulse.session)
+        }
+    }
+    @concurrent private nonisolated func performExchange(_ call: RealtimeCall, session: Session,
+                                                         target: GatewayRealtimeDescriptor) async throws -> RealtimeAcceptance {
+        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
+        let endpoint = session.endpoint
+        let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.exchange(packet) }
+        let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
+        let reply = try session.mac.open(response, as: RealtimeReply.self, reply: true, maximumBytes: 16_384)
+        try validatePeer(peer, target: target)
+        guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
+              reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
+        return reply.acceptance
+    }
+    @concurrent private nonisolated func performJournalProjection(_ call: JournalProjectionCall, session: Session,
+                                                                  target: GatewayRealtimeDescriptor) async throws -> RealtimeJournalProjectionResult {
+        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
+        let endpoint = session.endpoint
+        let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.projectJournal(packet) }
+        let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
+        let reply = try session.mac.open(response, as: JournalProjectionReply.self, reply: true, maximumBytes: 16_384)
+        try validatePeer(peer, target: target)
+        guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
+              reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
+        return reply.result
+    }
+    @concurrent private nonisolated func performRoomSubscription(_ call: RoomSubscriptionCall,
+                                                                 delivery: RoomSubscriptionDelivery, session: Session,
+                                                                 target: GatewayRealtimeDescriptor) async throws -> RoomSubscriptionDeliveryResult {
+        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
+        let endpoint = session.endpoint
+        let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.deliverRoomSubscription(packet) }
+        let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
+        let reply = try session.mac.open(response, as: RoomSubscriptionReply.self, reply: true, maximumBytes: 16_384)
+        try validatePeer(peer, target: target)
+        guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
+              reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
+        try validateRoomSubscriptionReceipt(reply.result, delivery: delivery)
+        return reply.result
+    }
+    @concurrent private nonisolated func performRoomSubscriptionBatch(_ call: RoomSubscriptionBatchCall,
+                                                                      validated: ValidatedRoomSubscriptionBatch, session: Session,
+                                                                      target: GatewayRealtimeDescriptor) async throws -> RoomSubscriptionBatchResult {
+        let packet = try session.mac.seal(call, reply: false, maximumBytes: limits.maximumPacketBytes)
+        let endpoint = session.endpoint
+        let response = try await IMRemoteCall.with(timeout: limits.callTimeout) { try await endpoint.deliverRoomSubscriptionBatch(packet) }
+        let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
+        let reply = try session.mac.open(response, as: RoomSubscriptionBatchReply.self, reply: true, maximumBytes: limits.maximumPacketBytes)
+        try validatePeer(peer, target: target)
+        guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
+              reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
+        return try reply.result(for: validated)
+    }
+    @concurrent private nonisolated func performDeliverySession(_ call: RoomDeliverySessionCall, session: Session,
+                                                                target: GatewayRealtimeDescriptor) async throws -> RoomDeliverySessionResult {
+        let packet = try session.mac.seal(call, reply: false, maximumBytes: 16_384)
         let endpoint = session.endpoint
         let response = try await IMRemoteCall.with(timeout: .seconds(2)) { try await endpoint.deliverySession(packet) }
         let peer = try trust.configuredService(try ActorServiceID(target.identity.serviceID))
@@ -726,23 +891,7 @@ public actor RealtimeClusterSender {
         let reply = try session.mac.open(response, as: RoomDeliverySessionReply.self, reply: true, maximumBytes: 16_384)
         guard reply.recipient == target.identity, reply.sessionID == call.sessionID,
               reply.sequence == call.sequence, reply.attemptID == call.attemptID else { throw ActorAuthenticationError.wrongRecipient }
-        if reply.result == .accepted, pulse.kind == .open {
-            guard !stopped, peerAvailability[endpoint.id.node] != false,
-                  peerAvailability[system.node] != false else {
-                throw ActorAuthenticationError.overloaded
-            }
-            roomDeliveryPeers = roomDeliveryPeers.filter { $0.key.host != pulse.session.host || $0.key.gateway != pulse.session.gateway }
-            guard roomDeliveryPeers.count < 128 else { throw ActorAuthenticationError.overloaded }
-            roomDeliveryPeers[pulse.session] = endpoint.id.node
-        } else if pulse.kind == .retire { roomDeliveryPeers.removeValue(forKey: pulse.session) }
         return reply.result
-        } catch {
-            if let auth = error as? ActorAuthenticationError,
-               auth == .sessionExpired || auth == .wrongRecipient, sessions[target]?.id == session.id {
-                sessions.removeValue(forKey: target)
-            }
-            throw error
-        }
     }
     // Every callback type shares these actual invocation counters. Admission
     // precedes handshake suspension; release belongs to the invocation's defer.
@@ -795,10 +944,21 @@ public actor RealtimeClusterSender {
             $0.value.expires > .now && ($0.key.identity.nodeID != target.identity.nodeID || $0.key.identity == target.identity)
         }
         guard sessions.count + openings.count < limits.maximumPeers else { throw ActorAuthenticationError.overloaded }
-        let system = self.system; let signer = self.signer; let trust = self.trust
-        let limits = self.limits; let incarnation = self.incarnation
         let started = ContinuousClock.now
-        let task = Task<Session, Error> {
+        let task = launchSessionOpen(for: target, started: started)
+        openings[target] = task
+        do {
+            let result = try await task.value
+            openings.removeValue(forKey: target)
+            guard !stopped else { throw ActorAuthenticationError.overloaded }
+            if let installed = sessions[target], installed.id == result.id { return installed }
+            sessions[target] = result
+            return result
+        } catch { openings.removeValue(forKey: target); throw error }
+    }
+    private nonisolated func launchSessionOpen(for target: GatewayRealtimeDescriptor,
+                                               started: ContinuousClock.Instant) -> Task<Session, Error> {
+        Task<Session, Error> { [self] in
             let id = try ActorProtobuf.decode(IMActorSystem.ActorID.self, from: target.endpointReference)
             guard id.node.endpoint.host == target.address, id.node.endpoint.port == target.port else { throw ActorAuthenticationError.wrongRecipient }
             system.connect(host: target.address, port: target.port)
@@ -820,17 +980,8 @@ public actor RealtimeClusterSender {
                 client: signer.serviceID, server: peer.serviceID)
             return Session(endpoint: endpoint, id: grant.sessionID, mac: mac, expires: started + .milliseconds(grant.remainingMilliseconds), sequence: 0)
         }
-        openings[target] = task
-        do {
-            let result = try await task.value
-            openings.removeValue(forKey: target)
-            guard !stopped else { throw ActorAuthenticationError.overloaded }
-            if let installed = sessions[target], installed.id == result.id { return installed }
-            sessions[target] = result
-            return result
-        } catch { openings.removeValue(forKey: target); throw error }
     }
-    private func validatePeer(_ peer: ActorTrustedService, target: GatewayRealtimeDescriptor) throws {
+    private nonisolated func validatePeer(_ peer: ActorTrustedService, target: GatewayRealtimeDescriptor) throws {
         guard peer.serviceID.rawValue == target.identity.serviceID, peer.permissions.contains(.realtimeReceive),
               peer.gatewayNodeIDs.contains(target.identity.nodeID) || peer.serviceID.rawValue == target.identity.nodeID else { throw ActorAuthenticationError.wrongRecipient }
     }

@@ -18,6 +18,7 @@ package struct RoomDispatchPage: Sendable {
 struct RoomDispatchAudience: Sendable {
     let delivered: RoomDispatchPosition
     let pending: RoomDispatchPosition
+    let mustDefer: Bool
     let recipients: [UserID]
 }
 
@@ -44,27 +45,56 @@ package struct PostgresRoomDispatchProgressStore: Sendable {
         let sequences = try facts.map { try persistenceSigned($0.roomSequence, invalid: RoomDispatchError.corruptPersistence) }
         let revisions = try facts.map { try persistenceSigned($0.membershipRevision, invalid: RoomDispatchError.corruptPersistence) }
         let events = facts.map(\.eventID)
-        let compact = facts.map(\.canCoalesce)
+        let deferInline = facts.map { $0.canCoalesce || $0.groupCapacityClass == .large }
+        let unknownCapacity = facts.map { $0.groupCapacityClass == nil && $0.directRecipientID == nil }
         let zero = RoomDispatchPosition.initial.eventID
         (sql as? any ObservedDatabaseHandle)?.loanObservation?.setSQLPhase(.roomCDCAudience)
         let rows = try await sql.raw("""
-            SELECT coalesce(p.delivered_through,0) AS delivered_through,
-                   coalesce(p.delivered_event_id,\(bind: zero)) AS delivered_event_id,
-                   coalesce(p.pending_through,0) AS pending_through,
-                   coalesce(p.pending_event_id,\(bind: zero)) AS pending_event_id,
-                   ARRAY(
-                       SELECT DISTINCT m.user_id FROM im.room_memberships m
-                       WHERE m.room_id=i.room_id AND m.joined_revision<=i.revision
-                         AND (m.left_revision IS NULL OR m.left_revision>i.revision)
-                         AND NOT i.coalesce_only
-                         AND coalesce((p.pending_through,p.pending_event_id)=(p.delivered_through,p.delivered_event_id),true)
-                         AND (i.sequence,i.event_id)>(coalesce(p.delivered_through,0),coalesce(p.delivered_event_id,\(bind: zero)))
-                       ORDER BY m.user_id LIMIT \(bind: pageSize + 1)
-                   ) AS recipients
-            FROM unnest(\(bind: ids)::uuid[],\(bind: sequences)::bigint[],\(bind: revisions)::bigint[],\(bind: events)::uuid[],\(bind: compact)::boolean[])
-                WITH ORDINALITY AS i(room_id,sequence,revision,event_id,coalesce_only,ordinal)
-            LEFT JOIN im.room_dispatch_progress p USING (room_id)
-            ORDER BY i.ordinal
+            /* im_room_cdc_audiences */
+            WITH input AS MATERIALIZED (
+                SELECT i.room_id, i.sequence, i.revision, i.event_id, i.ordinal,
+                       coalesce(p.delivered_through, 0) AS delivered_through,
+                       coalesce(p.delivered_event_id, \(bind: zero)) AS delivered_event_id,
+                       coalesce(p.pending_through, 0) AS pending_through,
+                       coalesce(p.pending_event_id, \(bind: zero)) AS pending_event_id,
+                       (i.defer_inline OR coalesce(r.capacity_class = 'large', false)) AS must_defer,
+                       (NOT (i.defer_inline OR coalesce(r.capacity_class = 'large', false))
+                        AND coalesce((p.pending_through, p.pending_event_id) = (p.delivered_through, p.delivered_event_id), true)
+                        AND (i.sequence, i.event_id) > (coalesce(p.delivered_through, 0), coalesce(p.delivered_event_id, \(bind: zero)))) AS needs_audience
+                FROM unnest(\(bind: ids)::uuid[], \(bind: sequences)::bigint[], \(bind: revisions)::bigint[], \(bind: events)::uuid[], \(bind: deferInline)::boolean[], \(bind: unknownCapacity)::boolean[])
+                    WITH ORDINALITY AS i(room_id, sequence, revision, event_id, defer_inline, unknown_capacity, ordinal)
+                LEFT JOIN im.room_dispatch_progress p USING (room_id)
+                LEFT JOIN im.rooms r ON i.unknown_capacity AND r.room_id = i.room_id
+            ),
+            distinct_keys AS MATERIALIZED (
+                SELECT DISTINCT room_id, revision
+                FROM input
+                WHERE needs_audience
+            ),
+            resolved_audiences AS MATERIALIZED (
+                SELECT k.room_id, k.revision,
+                       ARRAY(
+                           SELECT DISTINCT m.user_id FROM im.room_memberships m
+                           WHERE m.room_id = k.room_id AND m.joined_revision <= k.revision
+                             AND (m.left_revision IS NULL OR m.left_revision > k.revision)
+                           ORDER BY m.user_id LIMIT \(bind: pageSize + 1)
+                       ) AS recipients
+                FROM distinct_keys k
+            )
+            SELECT input.delivered_through,
+                   input.delivered_event_id,
+                   input.pending_through,
+                   input.pending_event_id,
+                   input.must_defer,
+                   CASE WHEN input.needs_audience THEN coalesce(resolved_audiences.recipients, '{}'::uuid[])
+                        ELSE '{}'::uuid[]
+                   END AS recipients
+            FROM input
+            LEFT JOIN resolved_audiences
+              ON input.needs_audience
+             AND resolved_audiences.room_id = input.room_id
+             AND resolved_audiences.revision = input.revision
+            ORDER BY input.ordinal
             """).all(decoding: RoomDispatchAudienceRow.self)
         guard rows.count == facts.count else { throw RoomDispatchError.corruptPersistence }
         return try rows.map { row in
@@ -74,6 +104,7 @@ package struct PostgresRoomDispatchProgressStore: Sendable {
             }
             return .init(delivered: .init(sequence: delivered, eventID: row.delivered_event_id),
                          pending: .init(sequence: pending, eventID: row.pending_event_id),
+                         mustDefer: row.must_defer,
                          recipients: row.recipients.map(UserID.init(uuid:)))
         }
     }
@@ -317,5 +348,6 @@ private struct RoomDispatchAudienceRow: Decodable, Sendable {
     let delivered_event_id: UUID
     let pending_through: Int64
     let pending_event_id: UUID
+    let must_defer: Bool
     let recipients: [UUID]
 }

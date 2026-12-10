@@ -29,15 +29,17 @@ struct ActorSessionMAC: Sendable {
     }
 
     func seal<Body: Encodable & ActorMACBody>(_ body: Body, reply: Bool, maximumBytes: Int) throws -> ActorSignedPacket {
-        var bytes = try body.protobufBytes()
-        guard maximumBytes > 0, !bytes.isEmpty, bytes.count <= maximumBytes - 16 else {
+        let payload = try body.protobufBytes()
+        guard maximumBytes > 0, !payload.isEmpty, payload.count <= maximumBytes - 16 else {
             throw ActorAuthenticationError.oversized
         }
-        // Reuse the owned PB buffer instead of allocating a second packet buffer.
-        bytes.insert(contentsOf: sessionIDBytes, at: bytes.startIndex)
+        var packet = Data()
+        packet.reserveCapacity(16 + payload.count)
+        packet.append(sessionIDBytes)
+        packet.append(payload)
         var mac = HMAC<SHA256>(key: reply ? replyKey : requestKey)
-        mac.update(data: Body.macDomain); mac.update(data: bytes)
-        return .init(signerID: reply ? server : client, body: bytes, signature: Data(mac.finalize()))
+        mac.update(data: Body.macDomain); mac.update(data: packet)
+        return .init(signerID: reply ? server : client, body: packet, signature: Data(mac.finalize()))
     }
 
     func open<Body: Decodable & ActorMACBody>(_ packet: ActorSignedPacket, as: Body.Type, reply: Bool,

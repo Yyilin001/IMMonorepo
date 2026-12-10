@@ -36,6 +36,8 @@ public struct DirectRoomLiveEvent: Equatable, Sendable {
     /// 它只用于去除回送给该套接字的冗余回声，绝不构成受众授权；
     /// 在另一个网关上没有连接能匹配它，因此不会产生副作用。
     package let excludedConnectionID: UUID?
+    /// 可选的已校验发送方缓存，用于在作者提示提取时跳过重复反序列化载荷。
+    public let senderUserID: UserID?
 
     /// 保存实时事件。
     ///
@@ -50,6 +52,7 @@ public struct DirectRoomLiveEvent: Equatable, Sendable {
     ///   - groupMembershipRevision: 群成员修订。
     ///   - acceptedMembershipRevision: 接受事务记录的成员栅栏。
     ///   - excludedConnectionID: 需要去重的来源连接。
+    ///   - senderUserID: 可选的已校验发送方用户标识缓存。
     package init(
         roomID: RoomID,
         highWatermark: UInt64,
@@ -60,7 +63,8 @@ public struct DirectRoomLiveEvent: Equatable, Sendable {
         recipientUserIDs: Set<UserID>,
         groupMembershipRevision: UInt64? = nil,
         acceptedMembershipRevision: UInt64? = nil,
-        excludedConnectionID: UUID? = nil
+        excludedConnectionID: UUID? = nil,
+        senderUserID: UserID? = nil
     ) {
         self.roomID = roomID
         self.highWatermark = highWatermark
@@ -72,8 +76,21 @@ public struct DirectRoomLiveEvent: Equatable, Sendable {
         self.groupMembershipRevision = groupMembershipRevision
         self.acceptedMembershipRevision = acceptedMembershipRevision
         self.excludedConnectionID = excludedConnectionID
+        self.senderUserID = senderUserID
     }
 
+    public static func == (lhs: DirectRoomLiveEvent, rhs: DirectRoomLiveEvent) -> Bool {
+        lhs.roomID == rhs.roomID
+            && lhs.highWatermark == rhs.highWatermark
+            && lhs.sourceEventID == rhs.sourceEventID
+            && lhs.roomSequence == rhs.roomSequence
+            && lhs.projectionKind == rhs.projectionKind
+            && lhs.payload == rhs.payload
+            && lhs.recipientUserIDs == rhs.recipientUserIDs
+            && lhs.groupMembershipRevision == rhs.groupMembershipRevision
+            && lhs.acceptedMembershipRevision == rhs.acceptedMembershipRevision
+            && lhs.excludedConnectionID == rhs.excludedConnectionID
+    }
 }
 
 /// 让已排序的生产微批保持共享写时复制存储，避免多余拷贝。

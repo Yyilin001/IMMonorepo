@@ -473,7 +473,7 @@ CREATE TABLE im.direct_room_pairs (
     direct_policy_revision bigint DEFAULT 1 NOT NULL,
     CONSTRAINT direct_room_pairs_direct_policy_revision_check CHECK ((direct_policy_revision > 0)),
     CONSTRAINT direct_room_pairs_check CHECK ((lower_user_id < higher_user_id))
-);
+) WITH (fillfactor = 80);
 
 -- One durable revision per user for direct-message policy inputs that are not
 -- pair-local (account state and stranger-message preference). Gateway caches
@@ -1549,7 +1549,7 @@ CREATE TABLE im.room_dispatch_progress (
     CHECK (active_sequence IS NULL OR ((active_sequence,active_event_id) > (delivered_through,delivered_event_id)
                                     AND (active_sequence,active_event_id) <= (pending_through,pending_event_id))),
     CHECK (recipient_after IS NULL OR active_sequence IS NOT NULL)
-);
+) WITH (fillfactor = 80);
 
 CREATE INDEX room_dispatch_progress_pending_idx
     ON im.room_dispatch_progress (room_id) WHERE (pending_through,pending_event_id) > (delivered_through,delivered_event_id);
@@ -1982,8 +1982,6 @@ CREATE INDEX account_notification_outbox_due_idx ON im.account_notification_outb
     (next_attempt_at, created_at, user_id, source_event_id);
 CREATE INDEX account_notification_outbox_expiry_idx ON im.account_notification_outbox
     (created_at, user_id, source_event_id);
-CREATE INDEX account_notification_outbox_room_idx ON im.account_notification_outbox
-    (user_id, room_id, room_sequence);
 
 CREATE TABLE im.account_notification_deliveries (
     user_id uuid NOT NULL,
@@ -2176,7 +2174,7 @@ CREATE TABLE im.rooms (
     CONSTRAINT rooms_log_trimmed_through_check CHECK (log_trimmed_through_room_sequence BETWEEN 0 AND room_sequence),
     CONSTRAINT rooms_room_sequence_check CHECK ((room_sequence >= 0)),
     CONSTRAINT rooms_timeline_sequence_check CHECK ((timeline_sequence >= 0))
-);
+) WITH (fillfactor = 80);
 
 -- 会话排序依据：任何推进房间序列的写入都会刷新该列。用触发器而不是逐写入点维护，
 -- 是为了让新增写入路径无法忘记刷新。
@@ -2205,13 +2203,13 @@ BEGIN
     -- acquire the rooms in order, then read their state again after waiting.
     LOOP
         IF TG_TABLE_NAME = 'messages' THEN
-            SELECT bool_or(r.log_writer_xid IS DISTINCT FROM writer_xid OR r.xmin IS DISTINCT FROM writer_xid::xid),
+            SELECT bool_or(r.log_writer_xid IS DISTINCT FROM writer_xid),
                    bool_or(n.room_sequence < r.log_trimmed_through_room_sequence),
                    bool_or(n.is_direct_message_row <> (r.room_kind = 'direct' AND n.accepted_event_storage = 'message_row'))
             INTO needs_lock, below_floor, invalid_message_scope
             FROM new_positions n LEFT JOIN im.rooms r USING (room_id);
         ELSE
-            SELECT bool_or(r.log_writer_xid IS DISTINCT FROM writer_xid OR r.xmin IS DISTINCT FROM writer_xid::xid),
+            SELECT bool_or(r.log_writer_xid IS DISTINCT FROM writer_xid),
                    bool_or(n.room_sequence < r.log_trimmed_through_room_sequence)
             INTO needs_lock, below_floor
             FROM new_positions n LEFT JOIN im.rooms r USING (room_id)
@@ -2223,7 +2221,7 @@ BEGIN
             SELECT n.room_id
             FROM (SELECT DISTINCT room_id FROM new_positions WHERE room_sequence IS NOT NULL) n
             LEFT JOIN im.rooms r USING (room_id)
-            WHERE r.log_writer_xid IS DISTINCT FROM writer_xid OR r.xmin IS DISTINCT FROM writer_xid::xid
+            WHERE r.log_writer_xid IS DISTINCT FROM writer_xid
             ORDER BY n.room_id
         LOOP
             UPDATE im.rooms SET room_sequence = room_sequence WHERE room_id = unlocked_room;
@@ -2443,14 +2441,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-103'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-103'::text))
+    schema_id text DEFAULT 'im-current-104'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-104'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-103');
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-104');
 
 CREATE TABLE im.special_account_message_audit (
     message_id uuid NOT NULL,
@@ -2658,7 +2656,7 @@ CREATE TABLE im.user_projection_checkpoints (
     CONSTRAINT user_projection_checkpoints_failure_count_check CHECK ((failure_count >= 0)),
     CONSTRAINT user_projection_checkpoints_projected_sequence_check CHECK ((projected_sequence >= 0)),
     CONSTRAINT user_projection_checkpoints_state_check CHECK ((state = ANY (ARRAY['ready'::text, 'paused'::text])))
-);
+) WITH (fillfactor = 80);
 
 CREATE TABLE im.user_projection_effects (
     user_id uuid NOT NULL,
@@ -2678,7 +2676,7 @@ CREATE TABLE im.user_projection_ready (
     available_at timestamp with time zone NOT NULL,
     enqueued_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL
-);
+) WITH (fillfactor = 80);
 
 CREATE TABLE im.user_projection_versions (
     user_id uuid NOT NULL,
@@ -2817,7 +2815,7 @@ CREATE TABLE im.user_sync_sequences (
     user_id uuid NOT NULL,
     next_sequence bigint NOT NULL,
     CONSTRAINT user_sync_sequences_next_sequence_check CHECK ((next_sequence >= 0))
-);
+) WITH (fillfactor = 80);
 
 ALTER TABLE ONLY im.account_disables
     ADD CONSTRAINT account_disables_operation_id_key UNIQUE (operation_id);
@@ -2996,9 +2994,6 @@ ALTER TABLE ONLY im.message_projection_states
 
 ALTER TABLE ONLY im.message_projection_states
     ADD CONSTRAINT message_projection_states_state_event_key UNIQUE (state_event_id, variant_key);
-
-ALTER TABLE ONLY im.message_projection_states
-    ADD CONSTRAINT message_projection_states_state_room_key UNIQUE (state_id, room_id);
 
 
 
@@ -3374,7 +3369,7 @@ CREATE INDEX user_room_preferences_visible_idx ON im.user_room_preferences USING
 
 CREATE INDEX user_sync_log_compaction_age_idx ON im.user_sync_log USING btree (user_id, created_at, user_sync_sequence);
 
-CREATE UNIQUE INDEX user_sync_log_nonfanout_identity_idx ON im.user_sync_log USING btree (user_id, source_event_id, projection_kind) WHERE (projection_kind <> ALL (ARRAY['message'::text, 'membership'::text, 'moderation'::text, 'room'::text]));
+CREATE UNIQUE INDEX user_sync_log_nonfanout_identity_idx ON im.user_sync_log USING btree (user_id, source_event_id, projection_kind) WHERE (projection_kind <> ALL (ARRAY['message'::text, 'membership'::text, 'moderation'::text, 'room'::text, 'room_head'::text]));
 
 CREATE INDEX user_sync_retention_claim_idx ON im.user_sync_retention USING btree (updated_at, user_id);
 

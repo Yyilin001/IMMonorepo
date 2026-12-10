@@ -131,6 +131,7 @@ actor RoomClusterPeer {
         let timer: Task<Void, Never>
         var ready = false
         var messages: [QueuedMessage] = []
+        var roomIDs: Set<RoomID> = []
     }
     private var pendingMessageBatches: [ActorHostIdentity: [PendingMessageBatch]] = [:]
     // Bounded independently of in-flight wire credits. The usual batch wait and all
@@ -420,9 +421,10 @@ actor RoomClusterPeer {
                     continuation.resume(throwing: RoomCallFailure.notAccepted(.unavailable))
                     return
                 }
+                let roomID = operation.command.roomID
                 if let tail = pendingMessageBatches[host]?.last, !tail.ready,
                    tail.messages.count == RoomMessageBatchItem.maximumCount ||
-                     tail.messages.contains(where: { $0.item.operation.command.roomID == operation.command.roomID }) {
+                     tail.roomIDs.contains(roomID) {
                     flushMessageBatch(host: host, id: tail.id)
                 }
                 if pendingMessageBatches[host]?.last?.ready != false {
@@ -441,6 +443,7 @@ actor RoomClusterPeer {
                 }
                 completion.install(continuation)
                 let tailIndex = pendingMessageBatches[host]!.count - 1
+                pendingMessageBatches[host]![tailIndex].roomIDs.insert(roomID)
                 pendingMessageBatches[host]![tailIndex].messages.append(.init(id: id,
                     item: .init(operation: operation), deadline: deadline, completion: completion,
                     trace: trace))
@@ -458,6 +461,7 @@ actor RoomClusterPeer {
             for (i, batch) in batches.enumerated() {
                 guard let j = batch.messages.firstIndex(where: { $0.id == id }) else { continue }
                 let message = pendingMessageBatches[host]![i].messages.remove(at: j)
+                pendingMessageBatches[host]![i].roomIDs.remove(message.item.operation.command.roomID)
                 message.completion.finishPhysical(with: .failure(RoomCallFailure.notAccepted(.cancelled)))
                 if pendingMessageBatches[host]![i].messages.isEmpty {
                     pendingMessageBatches[host]!.remove(at: i).timer.cancel()
@@ -599,9 +603,14 @@ actor RoomClusterPeer {
         default: sendTrace = nil
         }
         let inlineMessageCodec: Bool
-        if case .roomCommand(.messaging(.sendOperation(let command))) = request {
+        switch request {
+        case .roomCommand(.messaging(.sendOperation(let command))):
             inlineMessageCodec = command.estimatedRetainedBytes <= Self.maximumInlineMessageCodecBytes
-        } else { inlineMessageCodec = false }
+        case .messageBatch(let items):
+            inlineMessageCodec = items.count <= 16 && request.actorRetainedBytes <= Self.maximumInlineMessageCodecBytes
+        default:
+            inlineMessageCodec = false
+        }
         sendTrace?.mark("rpc_exchange_enter")
         defer { sendTrace?.mark("rpc_exchange_return") }
         let recoveryBatch: Bool
@@ -803,7 +812,7 @@ actor RoomClusterPeer {
             let response: ActorRPCResponse
             if case .verified(let result) = transportReply {
                 response = result
-            } else if inlineMessageCodec, transportReply.codecBytes <= Self.maximumInlineMessageCodecBytes {
+            } else if isLocal || (inlineMessageCodec && transportReply.codecBytes <= Self.maximumInlineMessageCodecBytes) {
                 sendTrace?.mark("rpc_reply_codec_inline")
                 response = try verifyReply(transportReply, for: call, mac: live.mac, maximumBytes: replyBytes)
             } else {
@@ -1160,22 +1169,34 @@ actor RoomClusterPeer {
                 // 物理调用在启动前就完成登记。唯一的任务负责结算，
                 // 并在操作实际返回前持有此客户端，即使调用方已经退出。
                 sendTrace?.mark("\(tracePrefix)_dispatch_registered")
-                Task.detached { [self] in
-                    sendTrace?.mark("\(tracePrefix)_dispatch_task_enter")
-                    let result: Result<TransportReply, any Error>
-                    do { result = .success(try await SendPathTrace.$current.withValue(sendTrace) { try await operation() }) }
-                    catch { result = .failure(error) }
-                    sendTrace?.mark("\(tracePrefix)_dispatch_settle")
-                    completion.finishPhysical(with: result)
-                    timer.cancel()
-                    await completeDispatch(id: id)
-                }
+                launchPhysicalDispatch(id: id, sendTrace: sendTrace, tracePrefix: tracePrefix,
+                                       completion: completion, timer: timer, operation: operation)
             }
         } onCancel: {
             if completion.cancelCaller(with: failure) {
                 Task { await self.recordDispatchTimeout(recoveryBatch: recoveryBatch,
                     cancelled: true) }
             }
+        }
+    }
+
+    private nonisolated func launchPhysicalDispatch(
+        id: UUID,
+        sendTrace: SendPathTrace?,
+        tracePrefix: String,
+        completion: RoomRPCCompletion<TransportReply>,
+        timer: Scheduled<Void>,
+        operation: @escaping @Sendable () async throws -> TransportReply
+    ) {
+        Task { [self] in
+            sendTrace?.mark("\(tracePrefix)_dispatch_task_enter")
+            let result: Result<TransportReply, any Error>
+            do { result = .success(try await SendPathTrace.$current.withValue(sendTrace) { try await operation() }) }
+            catch { result = .failure(error) }
+            sendTrace?.mark("\(tracePrefix)_dispatch_settle")
+            completion.finishPhysical(with: result)
+            timer.cancel()
+            await completeDispatch(id: id)
         }
     }
 

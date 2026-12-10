@@ -27,11 +27,11 @@ public func renderPrometheusConnectionMetrics(_ snapshot: ConnectionMetricsSnaps
 public final class GatewayTransportMetrics: GatewayTransportMetricsRecorder, Sendable {
     private struct Storage: Sendable {
         var activeConnections = 0
-        var peakQueuedInboundBytes = 0
         var closures: [GatewayConnectionClosure: UInt64] = [:]
     }
 
     private let storage = Mutex(Storage())
+    private let peakQueuedInboundBytes = Atomic<Int>(0)
     // 前台帧路径每秒可提交数十万条本地接收方帧。
     // 使用宽松内存序的原子计数，避免指标成为此路径的全局互斥锁；
     // 这些计数器只发布观测值，不保护应用状态。
@@ -76,8 +76,16 @@ public final class GatewayTransportMetrics: GatewayTransportMetricsRecorder, Sen
     }
 
     public func observeQueuedInboundBytes(_ bytes: Int) {
-        storage.withLock {
-            $0.peakQueuedInboundBytes = max($0.peakQueuedInboundBytes, max(0, bytes))
+        let observed = max(0, bytes)
+        var peak = peakQueuedInboundBytes.load(ordering: .relaxed)
+        while observed > peak {
+            let exchanged = peakQueuedInboundBytes.compareExchange(
+                expected: peak,
+                desired: observed,
+                ordering: .relaxed
+            )
+            if exchanged.exchanged { break }
+            peak = exchanged.original
         }
     }
 
@@ -181,7 +189,8 @@ public final class GatewayTransportMetrics: GatewayTransportMetricsRecorder, Sen
         storage.withLock { storage in
             .init(
                 activeConnections: storage.activeConnections,
-                peakQueuedInboundBytes: storage.peakQueuedInboundBytes,
+                peakQueuedInboundBytes:
+                    peakQueuedInboundBytes.load(ordering: .relaxed),
                 foregroundFramesSubmitted:
                     foregroundFramesSubmitted.load(ordering: .relaxed),
                 foregroundBytesSubmitted:

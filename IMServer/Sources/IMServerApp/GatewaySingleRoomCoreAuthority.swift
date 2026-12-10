@@ -105,9 +105,16 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
     private let logger: Logger
     private let onAuthorityLost: @Sendable () -> Void
 
+    private struct CachedBackendIdentity: Sendable {
+        let connectionID: ObjectIdentifier
+        let pid: Int32
+        let backendStart: String
+    }
+
     private struct RuntimeState {
         var connection: PostgresConnection?
         var backendPID: Int32
+        var cachedBackend: CachedBackendIdentity?
         var closing = false
         var released = false
         var authorityLost = false
@@ -122,6 +129,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         identity: ActorHostIdentity,
         initialConnection: PostgresConnection,
         initialBackendPID: Int32,
+        initialBackendStart: String,
         connectionFactory: @escaping @Sendable () async throws -> PostgresConnection,
         leasePolicy: LeasePolicy,
         qualification: ActorServiceQualification,
@@ -135,7 +143,15 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         self.qualification = qualification
         self.logger = logger
         self.onAuthorityLost = onAuthorityLost
-        self.state = Mutex(RuntimeState(connection: initialConnection, backendPID: initialBackendPID))
+        self.state = Mutex(RuntimeState(
+            connection: initialConnection,
+            backendPID: initialBackendPID,
+            cachedBackend: CachedBackendIdentity(
+                connectionID: ObjectIdentifier(initialConnection),
+                pid: initialBackendPID,
+                backendStart: initialBackendStart
+            )
+        ))
         attachCloseObserver(to: initialConnection)
         startBackgroundLoops()
     }
@@ -269,6 +285,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                     identity: identity,
                     initialConnection: connection,
                     initialBackendPID: backend.pid,
+                    initialBackendStart: backend.backendStart,
                     connectionFactory: makeConnection,
                     leasePolicy: leasePolicy,
                     qualification: qualification,
@@ -295,6 +312,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             state.released = true
             let conn = state.connection
             state.connection = nil
+            state.cachedBackend = nil
             return (false, state.authorityLost, conn)
         }
         if transition.alreadyReleased {
@@ -317,6 +335,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         let orphan = state.withLock { state -> PostgresConnection? in
             let conn = state.connection
             state.connection = nil
+            state.cachedBackend = nil
             return conn
         }
         var connection = orphan ?? transition.existingConnection
@@ -371,6 +390,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                 guard !state.closing, !state.authorityLost else { return false }
                 if state.connection === connection {
                     state.connection = nil
+                    state.cachedBackend = nil
                 }
                 return true
             }
@@ -459,7 +479,10 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         var connection = state.withLock { $0.connection }
         if let existing = connection, existing.isClosed {
             state.withLock { state in
-                if state.connection === existing { state.connection = nil }
+                if state.connection === existing {
+                    state.connection = nil
+                    state.cachedBackend = nil
+                }
             }
             connection = nil
         }
@@ -485,6 +508,11 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                     guard !state.closing, !state.authorityLost else { return false }
                     state.connection = reconnected
                     state.backendPID = backend.pid
+                    state.cachedBackend = CachedBackendIdentity(
+                        connectionID: ObjectIdentifier(reconnected),
+                        pid: backend.pid,
+                        backendStart: backend.backendStart
+                    )
                     return true
                 }
                 guard installed else {
@@ -500,7 +528,24 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         }
 
         guard let activeConnection = connection else { return .retrySoon }
-        let backend = try await Self.readCurrentBackendIdentity(on: activeConnection, logger: logger)
+        let activeConnectionID = ObjectIdentifier(activeConnection)
+        let backend: (pid: Int32, backendStart: String)
+        if let cached = state.withLock({ $0.cachedBackend }), cached.connectionID == activeConnectionID {
+            backend = (pid: cached.pid, backendStart: cached.backendStart)
+        } else {
+            let queried = try await Self.readCurrentBackendIdentity(on: activeConnection, logger: logger)
+            state.withLock { state in
+                if state.connection === activeConnection {
+                    state.backendPID = queried.pid
+                    state.cachedBackend = CachedBackendIdentity(
+                        connectionID: activeConnectionID,
+                        pid: queried.pid,
+                        backendStart: queried.backendStart
+                    )
+                }
+            }
+            backend = queried
+        }
         let renewStarted = ContinuousClock.now
         let leaseMs = leasePolicy.leaseMilliseconds
         _ = try await activeConnection.query("BEGIN", logger: logger).collect()
@@ -545,6 +590,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             state.authorityLost = true
             let conn = state.connection
             state.connection = nil
+            state.cachedBackend = nil
             return (true, conn)
         }
         guard connectionToClose.shouldFire else { return }

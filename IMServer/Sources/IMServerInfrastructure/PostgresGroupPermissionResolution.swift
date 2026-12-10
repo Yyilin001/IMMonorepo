@@ -23,22 +23,39 @@ func resolvedGroupPermissions(
 ) async throws -> Set<GroupPermission>? {
     guard role != .owner else { return nil }
 
-    let rows = try await sql.raw("SELECT permission FROM im.group_role_permissions WHERE room_id = \(bind: roomID) AND role = \(bind: role.rawValue)").all(decoding: StoredGroupPermissionRow.self)
-    guard rows.allSatisfy({ GroupPermission(rawValue: $0.permission) != nil }) else {
-        throw RoomWriteStoreError.corruptPersistenceState
+    let rows = try await sql.raw("""
+        SELECT permission, TRUE AS has_policy
+        FROM im.group_role_permissions
+        WHERE room_id = \(bind: roomID) AND role = \(bind: role.rawValue)
+        UNION ALL
+        SELECT NULL::text AS permission,
+               EXISTS (
+                   SELECT 1 FROM im.group_role_policies
+                   WHERE room_id = \(bind: roomID) AND role = \(bind: role.rawValue)
+               ) AS has_policy
+        """).all(decoding: StoredGroupPermissionResolutionRow.self)
+
+    var permissions = Set<GroupPermission>()
+    var hasExplicitPolicy = false
+    for row in rows {
+        if row.hasPolicy { hasExplicitPolicy = true }
+        if let raw = row.permission {
+            guard let parsed = GroupPermission(rawValue: raw) else {
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            permissions.insert(parsed)
+        }
     }
-
-    let permissions = Set(rows.compactMap { GroupPermission(rawValue: $0.permission) })
-    guard permissions.isEmpty else { return permissions }
-
-    let hasExplicitPolicy = try await sql.raw("SELECT EXISTS (SELECT 1 FROM im.group_role_policies WHERE room_id = \(bind: roomID) AND role = \(bind: role.rawValue)) AS value").first(decoding: GroupPermissionPolicyMarker.self)?.value ?? false
+    if !permissions.isEmpty { return permissions }
     return hasExplicitPolicy ? [] : nil
 }
 
-private struct StoredGroupPermissionRow: Decodable {
-    let permission: String
-}
+private struct StoredGroupPermissionResolutionRow: Decodable {
+    let permission: String?
+    let hasPolicy: Bool
 
-private struct GroupPermissionPolicyMarker: Decodable {
-    let value: Bool
+    enum CodingKeys: String, CodingKey {
+        case permission
+        case hasPolicy = "has_policy"
+    }
 }

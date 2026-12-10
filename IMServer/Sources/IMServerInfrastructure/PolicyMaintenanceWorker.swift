@@ -121,10 +121,35 @@ package actor PolicyMaintenanceWorker {
         guard !closed else { throw PolicyAuthorizationLifecycleError.closed }
         guard loop == nil else { return }
         let interval = interval, report = report
+        let (seconds, attoseconds) = interval.components
+        let totalMilliseconds = seconds * 1_000 + attoseconds / 1_000_000_000_000_000
+        let initialCadence: AdaptiveWorkerCadence?
+        if totalMilliseconds >= 1 {
+            let minMs = Int(min(totalMilliseconds, 60_000))
+            let maxIdleMs = max(minMs, min(5_000, minMs * 5))
+            initialCadence = AdaptiveWorkerCadence(
+                minimumIntervalMilliseconds: minMs,
+                maximumIdleIntervalMilliseconds: maxIdleMs
+            )
+        } else {
+            initialCadence = nil
+        }
         loop = Task.detached {
+            var cadence = initialCadence
             while !Task.isCancelled {
-                if let value = try? await self.runOnce() { report(value) }
-                do { try await Task.sleep(for: interval) } catch { return }
+                var didWork = false
+                if let value = try? await self.runOnce() {
+                    report(value)
+                    let recoveryWorked = value.recovery.map {
+                        $0.attempted > 0 || $0.scanned > 0 || !$0.exhausted
+                    } ?? false
+                    let publicationWorked = value.publication.map {
+                        $0.attempted > 0 || $0.scanned > 0 || !$0.exhausted
+                    } ?? false
+                    didWork = recoveryWorked || publicationWorked
+                }
+                let delay = cadence?.delayAfterPass(didWork: didWork) ?? interval
+                do { try await Task.sleep(for: delay) } catch { return }
             }
         }
     }
