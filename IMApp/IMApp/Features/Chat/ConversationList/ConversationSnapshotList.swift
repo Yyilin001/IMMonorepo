@@ -59,11 +59,15 @@ struct ConversationSnapshotList: View {
                 .accessibilityIdentifier("im.conversation.list")
                 .scrollPosition($position)
                 .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.y + geometry.contentInsets.top > 20
+                    // 仅当列表内容确实超出可视区域时才允许触发“离开顶部”冻结排序，
+                    // 避免单会话/少量会话上拉回弹（rubber-band）误触发状态切换。
+                    let scrollableDistance = geometry.contentSize.height - geometry.visibleRect.height
+                    guard scrollableDistance > 20 else { return false }
+                    return geometry.contentOffset.y + geometry.contentInsets.top > 20
                 } action: { _, awayFromTop in
                     presentation.setOrderFrozen(awayFromTop)
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                .overlay(alignment: .bottom) {
                     if presentation.isOrderFrozen {
                         Button {
                             position.scrollTo(edge: .top)
@@ -74,6 +78,7 @@ struct ConversationSnapshotList: View {
                                 .frame(minHeight: 44)
                                 .background(.regularMaterial, in: Capsule())
                         }
+                        .padding(.bottom, 12)
                         .accessibilityIdentifier("im.conversation.resume-order")
                     }
                 }

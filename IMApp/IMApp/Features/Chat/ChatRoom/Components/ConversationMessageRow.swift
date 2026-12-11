@@ -51,12 +51,7 @@ struct ConversationMessageRow: View {
         .contentShape(Rectangle())
         .overlay(alignment: message.isOutgoing ? .topLeading : .topTrailing) {
             if store.isSelectingMessagesForForward && !message.isWithdrawn {
-                let isSelected = store.forwardSelectionNode(for: message.id).isSelected
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .font(.title3)
-                    .padding(4)
-                    .accessibilityHidden(true)
+                ForwardSelectionBadge(node: store.forwardSelectionNode(for: message.id))
             }
         }
         .onTapGesture {
@@ -83,5 +78,18 @@ struct ConversationMessageRow: View {
         .accessibilityAction(named: Text(store.isSelectingMessagesForForward && store.forwardSelectionNode(for: message.id).isSelected ? "取消选择转发消息" : "选择转发消息")) {
             if store.isSelectingMessagesForForward { store.toggleForwardSelection(for: message) }
         }
+    }
+}
+
+/// 强持有 `ForwardSelectionNode`，防止弱引用池在 body 返回后立即释放节点导致勾选状态不刷新。
+private struct ForwardSelectionBadge: View {
+    let node: ForwardSelectionNode
+
+    var body: some View {
+        Image(systemName: node.isSelected ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(node.isSelected ? Color.accentColor : Color.secondary)
+            .font(.title3)
+            .padding(4)
+            .accessibilityHidden(true)
     }
 }

@@ -10,6 +10,28 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ConversationMediaAttachmentRow: View {
+    @Bindable var store: ConversationDetailStore
+    let message: ConversationMessageItem
+    let media: MediaReference
+    let presentation: MediaPresentation
+    let index: Int
+
+    var body: some View {
+        // 必须由子 View 强持有 `mediaNode`：MediaStateNodeStore 仅保存弱引用，
+        // 若只在当前 body 局部变量里读取，body 返回后 ARC 会立即释放节点，
+        // 导致冷启动首次 loadImagePreview 完成后状态更新丢失、图片一直停在占位图。
+        ConversationMediaAttachmentRowContent(
+            store: store,
+            mediaNode: store.mediaStateNode(for: media.mediaID),
+            message: message,
+            media: media,
+            presentation: presentation,
+            index: index
+        )
+    }
+}
+
+private struct ConversationMediaAttachmentRowContent: View {
     private enum PresentedSheet: Identifiable {
         case player
         case preview
@@ -19,6 +41,7 @@ struct ConversationMediaAttachmentRow: View {
     @State private var quickLookPath = NavigationPath()
 
     @Bindable var store: ConversationDetailStore
+    let mediaNode: MediaStateNode
     let message: ConversationMessageItem
     let media: MediaReference
     let presentation: MediaPresentation
@@ -28,7 +51,6 @@ struct ConversationMediaAttachmentRow: View {
     @State private var model = ConversationMediaAttachmentRowModel()
 
     var body: some View {
-        let mediaNode = store.mediaStateNode(for: media.mediaID)
         VStack(alignment: .leading, spacing: 6) {
         if presentation.kind == .file, let descriptor = presentation.resourceDescriptor {
             Label(descriptor.displayName.value, systemImage: "doc")
