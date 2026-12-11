@@ -406,11 +406,18 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
             {
                 lastFocusedRowID = targetRowID
                 followsTail = false
-                collectionView.layoutIfNeeded()
-                collectionView.scrollToItem(at: IndexPath(item: idx, section: 1), at: .centeredVertically, animated: false)
+                scrollToMessage(at: idx, in: collectionView)
             } else if parent.focusedMessageID == nil {
                 lastFocusedRowID = nil
             }
+        }
+
+        private func scrollToMessage(at itemIndex: Int, in collectionView: UICollectionView) {
+            let indexPath = IndexPath(item: itemIndex, section: 1)
+            collectionView.layoutIfNeeded()
+            collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
+            collectionView.layoutIfNeeded()
+            collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
         }
 
         func handleLayoutMetricsChanged() {
@@ -423,7 +430,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
                 {
                     lastFocusedRowID = targetRowID
                     followsTail = false
-                    collectionView.scrollToItem(at: IndexPath(item: idx, section: 1), at: .centeredVertically, animated: false)
+                    scrollToMessage(at: idx, in: collectionView)
                 } else if !parent.historical {
                     scrollToBottom(in: collectionView, animated: false)
                 }

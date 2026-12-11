@@ -4,6 +4,7 @@ import ImageIO
 import IMClientKit
 import IMCore
 import Observation
+import ProgressivePixelReveal
 import QuickLook
 #if canImport(QuickLookUI)
 import QuickLookUI
@@ -51,6 +52,27 @@ private struct ConversationMediaAttachmentRowContent: View {
     @State private var presentedSheet: PresentedSheet?
     @State private var previewRequested = false
     @State private var model = ConversationMediaAttachmentRowModel()
+    @State private var completionRevealProgress: Double
+    @State private var showsCompletionBar: Bool
+
+    init(
+        store: ConversationDetailStore,
+        mediaNode: MediaStateNode,
+        message: ConversationMessageItem,
+        media: MediaReference,
+        presentation: MediaPresentation,
+        index: Int
+    ) {
+        self.store = store
+        self.mediaNode = mediaNode
+        self.message = message
+        self.media = media
+        self.presentation = presentation
+        self.index = index
+        let pendingProgress = message.isOutgoing ? UploadRevealProgressTracker.peek(for: media.mediaID) : nil
+        _completionRevealProgress = State(initialValue: pendingProgress ?? 1.0)
+        _showsCompletionBar = State(initialValue: pendingProgress != nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -174,6 +196,12 @@ private struct ConversationMediaAttachmentRowContent: View {
                         initialImage: mediaNode.initialPreview?.image,
                         maximumPixelSize: 1280, loadOriginal: { await store.originalImage(media, from: message) },
                         onUnavailable: { store.imagePreviewUnavailable(file) })
+                        .progressivePixelReveal(
+                            progress: completionRevealProgress,
+                            densityScale: 1.0,
+                            fillMode: .dissolve,
+                            colorStyle: .fullSpectrum
+                        )
                 } else if mediaNode.previewState == .failed {
                     ConversationImageAvailabilityPlaceholder(availability: .retry,
                         download: { Task { await store.loadImagePreview(media, from: message) } })
@@ -181,12 +209,36 @@ private struct ConversationMediaAttachmentRowContent: View {
                 } else if message.isOutgoing, !message.isWithdrawn,
                           let pixels = store.outgoingPreview(for: media.mediaID) {
                     ZoomableConversationImage(image: pixels, loadOriginal: { await store.originalImage(media, from: message) })
+                        .progressivePixelReveal(
+                            progress: completionRevealProgress,
+                            densityScale: 1.0,
+                            fillMode: .dissolve,
+                            colorStyle: .fullSpectrum
+                        )
                 } else {
                     ConversationMediaPlaceholder().accessibilityLabel("正在加载缩略图")
                 }
             }
+            .overlay(alignment: .bottom) {
+                if showsCompletionBar {
+                    UploadProgressOverlayBar(progress: completionRevealProgress)
+                        .transition(.opacity)
+                }
+            }
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .task(id: media.mediaID) {
+                guard completionRevealProgress < 0.999 else { return }
+                UploadRevealProgressTracker.clear(for: media.mediaID)
+                withAnimation(.easeOut(duration: 0.55)) {
+                    completionRevealProgress = 1.0
+                }
+                try? await Task.sleep(for: .milliseconds(560))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showsCompletionBar = false
+                }
+            }
             if let failure = model.fileActionFailure {
                 Text(failure).font(.caption).foregroundStyle(secondaryContentColor)
                     .accessibilityIdentifier(identifier + ".feedback")

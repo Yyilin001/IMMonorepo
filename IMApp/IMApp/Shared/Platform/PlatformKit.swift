@@ -206,6 +206,28 @@ extension View {
         #endif
     }
 
+    @ViewBuilder func platformSearchable(
+        text: Binding<String>,
+        isPresented: Binding<Bool>? = nil,
+        prompt: String,
+        alwaysVisible: Bool = false
+    ) -> some View {
+        #if os(iOS)
+        let placement: SearchFieldPlacement = .navigationBarDrawer(displayMode: alwaysVisible ? .always : .automatic)
+        if let isPresented {
+            searchable(text: text, isPresented: isPresented, placement: placement, prompt: prompt)
+        } else {
+            searchable(text: text, placement: placement, prompt: prompt)
+        }
+        #else
+        if let isPresented {
+            searchable(text: text, isPresented: isPresented, prompt: prompt)
+        } else {
+            searchable(text: text, prompt: prompt)
+        }
+        #endif
+    }
+
     @ViewBuilder func platformKeyboardType(_ kind: PlatformKeyboardKind) -> some View {
         #if os(iOS)
         switch kind {

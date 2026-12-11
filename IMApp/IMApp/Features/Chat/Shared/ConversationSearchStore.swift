@@ -3,6 +3,16 @@ import IMClientKit
 import IMCore
 import Observation
 
+/// 按会话聚合的消息搜索命中组（按组内最新命中时间倒序）。
+struct MessageSearchRoomGroup: Identifiable, Equatable, Sendable {
+    let roomID: RoomID
+    let hits: [MessageSearchHit]
+
+    var id: RoomID { roomID }
+    var latestHit: MessageSearchHit { hits[0] }
+    var count: Int { hits.count }
+}
+
 /// 消息搜索状态存储。
 ///
 /// 它独立于会话列表渲染地持有防抖搜索状态；代次栅栏确保较慢的陈旧结果
@@ -26,6 +36,8 @@ final class ConversationSearchStore {
     private let progressReader: (any ConversationMessageSearchProgressReading)?
     private let scope: MessageSearchScope
     private let actorUserID: UserID?
+    private let pageLimit: Int
+    var currentActorUserID: UserID? { actorUserID }
     private(set) var senderContextGeneration: UInt64 = 0
     private var senderFilterRoomID: RoomID?
     private var generation = 0
@@ -44,18 +56,38 @@ final class ConversationSearchStore {
     private(set) var senderFilter: UserID?
     private(set) var senderPresentationKey: ProfileViewLookupKey?
     private(set) var hits: [MessageSearchHit] = []
+    private(set) var roomGroups: [MessageSearchRoomGroup] = []
+    private(set) var roomContexts: [RoomID: ClientConversationLookupContext] = [:]
     private(set) var state: State = .idle
     private(set) var canLoadMore = false
     private(set) var isCatchingUp = false
 
-    init(searcher: any ConversationMessageSearching, scope: MessageSearchScope = .allMessages, actorUserID: UserID? = nil) {
+    init(
+        searcher: any ConversationMessageSearching,
+        scope: MessageSearchScope = .allMessages,
+        actorUserID: UserID? = nil,
+        pageLimit: Int = 50
+    ) {
         self.searcher = searcher
         progressReader = searcher as? any ConversationMessageSearchProgressReading
         self.scope = scope
         self.actorUserID = actorUserID
+        self.pageLimit = min(100, max(1, pageLimit))
     }
 
-    func search() async {
+    var hasLoadedCurrentCriteria: Bool {
+        guard state == .loaded, let loadedRequest else { return false }
+        return query == loadedRequest.query
+            && contentFilter == loadedRequest.contentFilter
+            && senderFilter == loadedRequest.senderUserID
+    }
+
+    func searchIfNeeded(debounce: Bool = true) async {
+        guard !hasLoadedCurrentCriteria else { return }
+        await search(debounce: debounce)
+    }
+
+    func search(debounce: Bool = true) async {
         generation &+= 1
         let requestGeneration = generation
         paginationOperation = nil
@@ -64,6 +96,7 @@ final class ConversationSearchStore {
         cursor = nil
         canLoadMore = false
         hits = []
+        roomGroups = []
         isCatchingUp = false
         guard hasSearchCriteria else {
             state = .idle
@@ -71,10 +104,12 @@ final class ConversationSearchStore {
             return
         }
         state = .loading
-        let request = MessageSearchRequest(query: query, scope: scope, contentFilter: contentFilter, senderUserID: senderFilter, previewHighlights: true)
+        let request = MessageSearchRequest(query: query, scope: scope, contentFilter: contentFilter, senderUserID: senderFilter, limit: pageLimit, previewHighlights: true)
         do {
-            try await Task.sleep(for: .milliseconds(200))
-            try Task.checkCancellation()
+            if debounce {
+                try await Task.sleep(for: .milliseconds(200))
+                try Task.checkCancellation()
+            }
             let page = try await searcher.searchMessages(request)
             try Task.checkCancellation()
             guard isCurrent(request, generation: requestGeneration) else { return }
@@ -87,6 +122,7 @@ final class ConversationSearchStore {
             }
             var seen = Set<MessageID>()
             hits = page.hits.filter { seen.insert($0.messageID).inserted }
+            roomGroups = Self.groupHitsByRoom(hits)
             cursor = page.nextCursor
             canLoadMore = page.nextCursor != nil
             isCatchingUp = catchingUp
@@ -113,7 +149,7 @@ final class ConversationSearchStore {
         paginationFailure = nil
         defer { if paginationOperation == operation { paginationOperation = nil } }
         let requestGeneration = generation
-        let request = MessageSearchRequest(query: query, scope: scope, contentFilter: contentFilter, senderUserID: senderFilter, cursor: cursor, previewHighlights: true)
+        let request = MessageSearchRequest(query: query, scope: scope, contentFilter: contentFilter, senderUserID: senderFilter, limit: pageLimit, cursor: cursor, previewHighlights: true)
         do {
             let page = try await searcher.searchMessages(request)
             try Task.checkCancellation()
@@ -135,6 +171,7 @@ final class ConversationSearchStore {
             }
             var seen = Set(hits.map(\.messageID))
             hits.append(contentsOf: page.hits.filter { seen.insert($0.messageID).inserted })
+            roomGroups = Self.groupHitsByRoom(hits)
             self.cursor = page.nextCursor
             canLoadMore = page.nextCursor != nil
             isCatchingUp = catchingUp
@@ -180,6 +217,7 @@ final class ConversationSearchStore {
                 guard hasSearchCriteria else { continue }
                 switch snapshot.state {
                 case .ready:
+                    guard !hasLoadedCurrentCriteria else { continue }
                     await search()
                 case .building, .failed:
                     generation &+= 1
@@ -218,5 +256,29 @@ final class ConversationSearchStore {
         senderFilter = nil
         senderFilterRoomID = nil
         senderPresentationKey = nil
+    }
+
+    @discardableResult
+    func loadConversationContext(for roomID: RoomID) async -> ClientConversationLookupContext? {
+        if let cached = roomContexts[roomID] { return cached }
+        guard let context = try? await searcher.searchConversationContext(roomID: roomID),
+              !Task.isCancelled else { return nil }
+        roomContexts[roomID] = context
+        return context
+    }
+
+    static func groupHitsByRoom(_ hits: [MessageSearchHit]) -> [MessageSearchRoomGroup] {
+        var order: [RoomID] = []
+        var buckets: [RoomID: [MessageSearchHit]] = [:]
+        for hit in hits {
+            if buckets[hit.roomID] == nil {
+                order.append(hit.roomID)
+            }
+            buckets[hit.roomID, default: []].append(hit)
+        }
+        return order.compactMap { roomID in
+            guard let roomHits = buckets[roomID], !roomHits.isEmpty else { return nil }
+            return MessageSearchRoomGroup(roomID: roomID, hits: roomHits)
+        }
     }
 }

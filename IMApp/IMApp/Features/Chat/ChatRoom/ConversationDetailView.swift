@@ -313,9 +313,6 @@ struct ConversationDetailView: View {
             }
         }
         .platformInlineNavigationTitle()
-        #if os(iOS)
-        .toolbar(.hidden, for: .tabBar)
-        #endif
         .toolbar { conversationToolbar }
         .sheet(item: presentedSheetBinding) { presented in
             switch presented {

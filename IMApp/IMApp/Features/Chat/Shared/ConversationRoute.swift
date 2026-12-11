@@ -7,6 +7,12 @@ struct ConversationRoute: Hashable {
     var messageID: MessageID? = nil
 }
 
+/// Secondary search results list scoped to a single conversation.
+struct ConversationMessageSearchRoute: Hashable {
+    let roomID: RoomID
+    let initialQuery: String
+}
+
 /// Local conversation identity remains distinct from a server room identifier.
 struct LocalDirectConversationRoute: Hashable {
     let operationID: DirectRoomOperationID

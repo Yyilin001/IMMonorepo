@@ -9,6 +9,7 @@ import SwiftUI
 struct ConversationNavigationDependencies {
     let conversationStore: ConversationListStore
     let groupInvitationStore: GroupInvitationStore?
+    var navigation: RootNavigationStore? = nil
     var fixtureRoomID: String? = nil
     var fixtureInitialMessage: String? = nil
     var fixtureInitialMentionHandles: String? = nil
@@ -84,6 +85,41 @@ private struct HostedLocalDirectConversationView: View {
     }
 }
 
+private struct HostedConversationRoomMessageSearchView: View {
+    let dependencies: ConversationNavigationDependencies
+    let route: ConversationMessageSearchRoute
+    @Environment(\.userInteractionContext) private var userContext
+    @State private var searchStore: ConversationSearchStore?
+
+    var body: some View {
+        Group {
+            if let searchStore {
+                ConversationRoomMessageSearchView(
+                    searchStore: searchStore,
+                    conversationStore: dependencies.conversationStore,
+                    roomID: route.roomID
+                ) { hit in
+                    dependencies.conversationStore.prefetchRoomOnEntry(roomID: hit.roomID.rawValue)
+                    let nav = dependencies.navigation ?? userContext?.navigation
+                    nav?.pushConversation(.init(roomID: hit.roomID, messageID: hit.messageID))
+                }
+            } else {
+                ContentUnavailableView("暂不支持消息搜索", systemImage: "magnifyingglass")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .pageSurface()
+            }
+        }
+        .task(id: route) {
+            if searchStore == nil,
+               let created = dependencies.conversationStore.messageSearchStore(scope: .room(route.roomID))
+            {
+                created.query = route.initialQuery
+                searchStore = created
+            }
+        }
+    }
+}
+
 private struct ConversationDestinations: ViewModifier {
     let dependencies: ConversationNavigationDependencies
 
@@ -91,6 +127,9 @@ private struct ConversationDestinations: ViewModifier {
         content
             .navigationDestination(for: ConversationRoute.self) { route in
                 HostedConversationDetailView(dependencies: dependencies, route: route)
+            }
+            .navigationDestination(for: ConversationMessageSearchRoute.self) { route in
+                HostedConversationRoomMessageSearchView(dependencies: dependencies, route: route)
             }
             .navigationDestination(for: LocalDirectConversationRoute.self) { route in
                 if let service = dependencies.conversationStore.localDirectConversationService,

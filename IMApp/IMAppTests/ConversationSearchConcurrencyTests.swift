@@ -283,6 +283,59 @@ struct ConversationSearchConcurrencyTests {
         #expect(store.state == .loaded && store.canLoadMore && !store.isLoadingMore)
     }
 
+    @Test("按会话聚合匹配消息保持最新命中顺序并在翻页时正确合并")
+    func roomGroupsAggregateAndMergeAcrossPages() async throws {
+        let roomA = RoomID(uuid: UUID())
+        let roomB = RoomID(uuid: UUID())
+        let sender = UserID(uuid: UUID())
+        let now = Date()
+        let hitA1 = MessageSearchHit(messageID: .init(uuid: UUID()), roomID: roomA, roomSequence: 5, senderUserID: sender, text: "报销单已提交", createdAt: now)
+        let hitB1 = MessageSearchHit(messageID: .init(uuid: UUID()), roomID: roomB, roomSequence: 3, senderUserID: sender, text: "报销审批通过", createdAt: now.addingTimeInterval(-60))
+        let hitA2 = MessageSearchHit(messageID: .init(uuid: UUID()), roomID: roomA, roomSequence: 2, senderUserID: sender, text: "第一次报销", createdAt: now.addingTimeInterval(-120))
+
+        let client = SearchPageBarrier(first: hitA1)
+        let store = ConversationSearchStore(searcher: client, pageLimit: 100)
+        store.query = "报销"
+        await store.search()
+        #expect(store.roomGroups.count == 1)
+        #expect(store.roomGroups[0].roomID == roomA)
+        #expect(store.roomGroups[0].count == 1)
+        #expect(store.roomGroups[0].latestHit == hitA1)
+
+        let loading = Task { await store.loadMore() }
+        await client.waitForPage()
+        await client.finishPage(.init(hits: [hitB1, hitA2], nextCursor: nil))
+        await loading.value
+
+        #expect(store.roomGroups.map(\.roomID) == [roomA, roomB])
+        #expect(store.roomGroups[0].hits == [hitA1, hitA2])
+        #expect(store.roomGroups[0].count == 2)
+        #expect(store.roomGroups[1].hits == [hitB1])
+        #expect(store.roomGroups[1].count == 1)
+    }
+
+    @Test("已加载相同条件时重进页面与重启索引监听不会清空重查")
+    func reappearingLoadedSearchDoesNotFlickerOrRefetch() async throws {
+        let expected = hit("stable result")
+        let client = IndexStateSearchClient(hit: expected)
+        await client.makeReady()
+        let store = ConversationSearchStore(searcher: client)
+        store.query = "stable"
+        await store.searchIfNeeded(debounce: false)
+        #expect(store.state == .loaded)
+        #expect(store.hits == [expected])
+        #expect(store.hasLoadedCurrentCriteria)
+
+        await store.searchIfNeeded(debounce: false)
+        let observer = Task { await store.observeIndexState() }
+        await client.waitForSubscription()
+        await client.finishUpdates()
+        await observer.value
+
+        #expect(store.state == .loaded)
+        #expect(store.hits == [expected])
+    }
+
     private func hit(_ text: String) -> MessageSearchHit {
         .init(messageID: .init(uuid: UUID()), roomID: .init(uuid: UUID()), roomSequence: 1,
               senderUserID: .init(uuid: UUID()), text: text, createdAt: Date())

@@ -70,12 +70,10 @@ struct AddFriendView: View {
         }
         .navigationTitle("添加好友")
         .platformInlineNavigationTitle()
-        .safeAreaInset(edge: .top) {
-            SearchField(title: "搜索公开账号", text: $store.addFriendHandle,
-                identifier: "im.contacts.add.handle")
-                .onSubmit(of: .search, search)
-                .disabled(store.addFriendState == .resolving)
-        }
+        .platformSearchable(text: $store.addFriendHandle, prompt: "搜索公开账号", alwaysVisible: true)
+        .platformAutocapitalizationDisabled()
+        .autocorrectionDisabled()
+        .onSubmit(of: .search, search)
         .task(id: store.addFriendExpiration) {
             guard let deadline = store.addFriendExpiration else { return }
             do { try await ContinuousClock().sleep(until: deadline) } catch { return }

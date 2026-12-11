@@ -1529,7 +1529,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             app.buttons["关闭"].tap()
             app.navigationBars.buttons.firstMatch.tap()
             tapConversationTool("im.message.search", in: app, timeout: 15)
-            let query = app.textFields["im.message.search.query"]
+            let query = app.searchFields["搜索消息"].firstMatch
             XCTAssertTrue(query.waitForExistence(timeout: 15))
             query.tap(); query.typeText("two-install-group-")
             let result = app.buttons["im.message.search.result.\(messageID)"]

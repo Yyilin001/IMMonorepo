@@ -734,9 +734,59 @@ final class ConversationListStore {
         )
     }
 
-    func messageSearchStore() -> ConversationSearchStore? {
+    func messageSearchStore(
+        scope: MessageSearchScope = .allMessages,
+        pageLimit: Int = 50
+    ) -> ConversationSearchStore? {
         guard let messageSearcher else { return nil }
-        return .init(searcher: messageSearcher, actorUserID: try? .init(userID))
+        return .init(
+            searcher: messageSearcher,
+            scope: scope,
+            actorUserID: try? .init(userID),
+            pageLimit: pageLimit
+        )
+    }
+
+    var hasMessageSearcher: Bool { messageSearcher != nil }
+
+    func matchingConversations(
+        query rawQuery: String,
+        localDisplay: LocalProfileDisplaySnapshot?
+    ) -> (pending: [ConversationListSnapshot.Row], conversations: [ConversationListItem]) {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return ([], []) }
+
+        let pending: [ConversationListSnapshot.Row]
+        if !isShowingArchived && !directConversationRequests.isEmpty {
+            pending = Self.pendingDirectRequests(directConversationRequests, conversations: collection)
+                .map { .pending($0, status: Self.directConversationRequestStatus($0)) }
+                .filter { row in
+                    guard case let .pending(request, status) = row else { return false }
+                    return (request.publicIdentity?.displayName.localizedStandardContains(query) == true)
+                        || status.localizedStandardContains(query)
+                }
+        } else {
+            pending = []
+        }
+
+        let includePreviewFallback = messageSearcher == nil
+        let matched = collection.filter { item in
+            guard item.isArchived == isShowingArchived else { return false }
+            if includePreviewFallback && item.preview.localizedStandardContains(query) {
+                return true
+            }
+            switch ConversationLabel(item: item) {
+            case .group(let title):
+                return title.localizedStandardContains(query)
+            case .profile(let key):
+                guard let resolved = localDisplay?.value(for: key) else { return false }
+                return resolved.name.localizedStandardContains(query)
+                    || resolved.identity.displayName.localizedStandardContains(query)
+            case .unavailable:
+                return false
+            }
+        }
+        return (pending, matched)
     }
 
     func observeProjectionChanges() async {

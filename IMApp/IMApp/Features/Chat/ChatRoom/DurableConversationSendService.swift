@@ -194,6 +194,8 @@ actor DurableConversationSendService: DurableConversationSending {
         let retryTitle: String
         let canCancel: Bool
         var images: [PendingResourceSendSnapshot.LocalImage] = []
+        var uploadProgress: Double? = nil
+        var imageProgress: [UUID: Double] = [:]
     }
     struct PendingPage: Sendable {
         let items:[Pending]
@@ -202,38 +204,204 @@ actor DurableConversationSendService: DurableConversationSending {
     func pending(in roomID: RoomID) async throws -> [Pending] {
         try await pendingPage(in:roomID,page:0).items
     }
-    private func pendingPage(in roomID:RoomID,page:Int) async throws -> PendingPage {
+    private func pendingSnapshot(in roomID: RoomID, page: Int) async throws -> (PendingResourceSendSnapshot, String?) {
         try requireOpen()
         guard page >= 0 && page <= Int.max / 200 - 1 else { throw ResourceJournalError.invalidRecord }
-        return try await operations.run { try await self.performPending(in:roomID,page:page) }
+        let snapshot = try await operations.run { try await self.store.pendingResourceSendSnapshot(in: roomID, page: page) }
+        return (snapshot, recoveryError)
+    }
+    private func pendingPage(in roomID:RoomID,page:Int) async throws -> PendingPage {
+        let (snapshot, error) = try await pendingSnapshot(in: roomID, page: page)
+        return Self.present(snapshot, recoveryError: error)
+    }
+    private actor PendingMergeState {
+        var snapshot: PendingResourceSendSnapshot?
+        var activeTransfers: [UUID: ManagedResourceTransfer] = [:]
+        var recoveryError: String?
+        var lastEmitted: [Pending]?
+        var lastHasNext = false
+
+        func updateSnapshot(_ next: PendingResourceSendSnapshot, recoveryError: String?) -> PendingPage {
+            snapshot = next
+            self.recoveryError = recoveryError
+            let page = DurableConversationSendService.present(next, activeTransfers: activeTransfers, recoveryError: recoveryError)
+            lastEmitted = page.items
+            lastHasNext = page.hasNext
+            return page
+        }
+
+        func updateTransfers(_ next: [UUID: ManagedResourceTransfer]) -> PendingPage? {
+            activeTransfers = next
+            guard let snapshot, !snapshot.preparing.isEmpty else { return nil }
+            let page = DurableConversationSendService.present(snapshot, activeTransfers: activeTransfers, recoveryError: recoveryError)
+            guard page.items != lastEmitted || page.hasNext != lastHasNext else { return nil }
+            lastEmitted = page.items
+            lastHasNext = page.hasNext
+            return page
+        }
     }
     nonisolated func pendingPageUpdates(in roomID:RoomID,page:Int) -> AsyncThrowingStream<PendingPage,any Error> {
         AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let observer=Task {
+            let merger = PendingMergeState()
+            let transferObserver = Task {
+                guard page == 0, let query = try? ResourceTransferQuery(group: .active, limit: 100) else { return }
+                guard let stream = try? await self.resources.transferSnapshots(for: query) else { return }
+                for await snapshot in stream {
+                    guard !Task.isCancelled else { return }
+                    guard case .available(let transferPage) = snapshot else { continue }
+                    var uploads: [UUID: ManagedResourceTransfer] = [:]
+                    for entry in transferPage.entries {
+                        if case .upload(let jobID) = entry.id {
+                            uploads[jobID] = entry
+                        }
+                    }
+                    if let updated = await merger.updateTransfers(uploads) {
+                        continuation.yield(updated)
+                    }
+                }
+            }
+            let journalObserver = Task {
                 do {
                     for try await _ in self.store.resourceSendChanges(in:roomID,page:page) {
-                        continuation.yield(try await self.pendingPage(in:roomID,page:page))
+                        let (snapshot, error) = try await self.pendingSnapshot(in: roomID, page: page)
+                        let updated = await merger.updateSnapshot(snapshot, recoveryError: error)
+                        continuation.yield(updated)
                     }
+                    transferObserver.cancel()
                     continuation.finish()
-                } catch { continuation.finish(throwing:error) }
+                } catch {
+                    transferObserver.cancel()
+                    continuation.finish(throwing:error)
+                }
             }
-            continuation.onTermination = { _ in observer.cancel() }
+            continuation.onTermination = { _ in
+                journalObserver.cancel()
+                transferObserver.cancel()
+            }
         }
     }
 
-    private func performPending(in roomID: RoomID,page:Int) async throws -> PendingPage {
-        try requireOpen()
-        let snapshot = try await store.pendingResourceSendSnapshot(in: roomID, page: page)
-        return Self.present(snapshot, recoveryError: recoveryError)
+    nonisolated static func uploadFraction(for transfer: ManagedResourceTransfer) -> Double {
+        let raw: Double
+        switch transfer.phase {
+        case .completed, .processing, .verifying, .confirming:
+            raw = 0.90
+        case .transferring:
+            let byteFraction: Double
+            if let total = transfer.totalBytes, total > 0 {
+                let confirmed = max(0, transfer.confirmedBytes ?? 0)
+                let inFlight = max(0, transfer.attemptProgress?.transferredBytes ?? 0)
+                let transferred = min(total, confirmed + inFlight)
+                byteFraction = min(1.0, max(0.0, Double(transferred) / Double(total)))
+            } else if let attempt = transfer.attemptProgress, attempt.expectedBytes > 0 {
+                let transferred = min(attempt.transferredBytes, attempt.expectedBytes)
+                byteFraction = min(1.0, max(0.0, Double(transferred) / Double(attempt.expectedBytes)))
+            } else {
+                byteFraction = 0.0
+            }
+            raw = 0.30 + byteFraction * 0.60
+        case .queued, .resolvingMetadata, .preparing:
+            raw = 0.30
+        case .pausing, .paused, .cancelling, .waitingRetry, .requiresAttention, .failed, .cancelled:
+            if let total = transfer.totalBytes, total > 0, let confirmed = transfer.confirmedBytes, confirmed > 0 {
+                let byteFraction = min(1.0, max(0.0, Double(confirmed) / Double(total)))
+                raw = 0.30 + byteFraction * 0.60
+            } else {
+                raw = 0.30
+            }
+        }
+        return (min(0.90, max(0.30, raw)) * 200).rounded() / 200
     }
 
-    nonisolated static func present(_ snapshot: PendingResourceSendSnapshot, recoveryError: String?) -> PendingPage {
+    nonisolated static func present(
+        _ snapshot: PendingResourceSendSnapshot,
+        activeTransfers: [UUID: ManagedResourceTransfer] = [:],
+        recoveryError: String?
+    ) -> PendingPage {
         var result: [Pending] = []
         for intent in snapshot.preparing {
-            let status = recoveryError ?? (intent.isRejected ? "附件处理失败" : intent.isExpired ? "发送准备已过期，可重新准备后发送" : intent.isUserPaused ? "附件准备已暂停，可取消后重新发送" : intent.isPaused ? "上传已暂停，可重试" : intent.isProcessing ? "正在安全处理" : intent.total == 0 ? "等待发送" : "正在准备附件")
-            result.append(.init(id: intent.id, createdAt: intent.createdAt, text: intent.text, completed: intent.completed, total: intent.total,
-                                status: status, canRetry: !intent.isRejected && (intent.isExpired || (intent.isPaused && !intent.isUserPaused)),
-                                retryTitle: intent.isExpired ? "重新准备" : "重试准备", canCancel: true, images: snapshot.localImages[intent.id] ?? []))
+            let localImages = snapshot.localImages[intent.id] ?? []
+            var jobProgress: [UUID: Double] = [:]
+            var uploadProgress: Double?
+            if intent.total > 0 {
+                let fallback: Double
+                if intent.completed >= intent.total || intent.isProcessing {
+                    fallback = 0.90
+                } else {
+                    let ratio = Double(intent.completed) / Double(max(1, intent.total))
+                    fallback = 0.30 + ratio * 0.60
+                }
+                let trackedIDs = intent.uploadJobIDs.isEmpty ? localImages.map(\.jobID) : intent.uploadJobIDs
+                if !trackedIDs.isEmpty {
+                    var weightedDone = 0.0
+                    var weightedTotal = 0.0
+                    var sum = 0.0
+                    var allHaveBytes = true
+                    for jobID in trackedIDs {
+                        let fraction: Double
+                        if let transfer = activeTransfers[jobID] {
+                            fraction = uploadFraction(for: transfer)
+                            if let bytes = transfer.totalBytes, bytes > 0 {
+                                weightedDone += fraction * Double(bytes)
+                                weightedTotal += Double(bytes)
+                            } else {
+                                allHaveBytes = false
+                            }
+                        } else {
+                            fraction = fallback
+                            allHaveBytes = false
+                        }
+                        jobProgress[jobID] = fraction
+                        sum += fraction
+                    }
+                    let overall = (allHaveBytes && weightedTotal > 0)
+                        ? (weightedDone / weightedTotal)
+                        : (sum / Double(trackedIDs.count))
+                    uploadProgress = (min(0.90, max(0.30, overall)) * 200).rounded() / 200
+                } else {
+                    uploadProgress = (min(0.90, max(0.30, fallback)) * 200).rounded() / 200
+                }
+            }
+            var imageProgress: [UUID: Double] = [:]
+            for image in localImages {
+                imageProgress[image.jobID] = jobProgress[image.jobID] ?? uploadProgress ?? 0.30
+            }
+
+            let status: String
+            if let recoveryError {
+                status = recoveryError
+            } else if intent.isRejected {
+                status = "附件处理失败"
+            } else if intent.isExpired {
+                status = "发送准备已过期，可重新准备后发送"
+            } else if intent.isUserPaused {
+                status = "附件准备已暂停，可取消后重新发送"
+            } else if intent.isPaused {
+                status = "上传已暂停，可重试"
+            } else if intent.isProcessing {
+                status = "正在安全处理"
+            } else if intent.total == 0 {
+                status = "等待发送"
+            } else if let progress = uploadProgress {
+                status = "正在上传 \(Int((progress * 100).rounded()))%"
+            } else {
+                status = "正在准备附件"
+            }
+
+            result.append(.init(
+                id: intent.id,
+                createdAt: intent.createdAt,
+                text: intent.text,
+                completed: intent.completed,
+                total: intent.total,
+                status: status,
+                canRetry: !intent.isRejected && (intent.isExpired || (intent.isPaused && !intent.isUserPaused)),
+                retryTitle: intent.isExpired ? "重新准备" : "重试准备",
+                canCancel: true,
+                images: localImages,
+                uploadProgress: uploadProgress,
+                imageProgress: imageProgress
+            ))
         }
         for submitted in snapshot.submitted {
             let status = switch submitted.status {
@@ -247,8 +415,26 @@ actor DurableConversationSendService: DurableConversationSending {
             case .closed: "服务器已确认这条消息未发送"
             case .rejected: "这条消息未能发送"
             }
-            result.append(.init(id: submitted.id,createdAt: submitted.createdAt,text: submitted.text,completed: 0,total: 0,status: status,
-                canRetry: submitted.status == .closed || submitted.status == .rejected || submitted.status == .expiredUnsubmitted || submitted.status == .needsAttention,retryTitle:submitted.status == .needsAttention ? "继续确认" : "重新发送",canCancel: submitted.status == .closed || submitted.status == .rejected || submitted.status == .expiredUnsubmitted, images: snapshot.localImages[submitted.id] ?? []))
+            let localImages = snapshot.localImages[submitted.id] ?? []
+            var imageProgress: [UUID: Double] = [:]
+            for image in localImages {
+                imageProgress[image.jobID] = 0.90
+            }
+            let uploadProgress: Double? = localImages.isEmpty ? nil : 0.90
+            result.append(.init(
+                id: submitted.id,
+                createdAt: submitted.createdAt,
+                text: submitted.text,
+                completed: 0,
+                total: 0,
+                status: status,
+                canRetry: submitted.status == .closed || submitted.status == .rejected || submitted.status == .expiredUnsubmitted || submitted.status == .needsAttention,
+                retryTitle: submitted.status == .needsAttention ? "继续确认" : "重新发送",
+                canCancel: submitted.status == .closed || submitted.status == .rejected || submitted.status == .expiredUnsubmitted,
+                images: localImages,
+                uploadProgress: uploadProgress,
+                imageProgress: imageProgress
+            ))
         }
         return .init(items:result,hasNext:snapshot.hasNext)
     }

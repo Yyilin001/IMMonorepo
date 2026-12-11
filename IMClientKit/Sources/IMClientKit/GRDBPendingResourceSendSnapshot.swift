@@ -13,6 +13,33 @@ public struct PreparingResourceSendPresentation: Sendable {
     public let isExpired: Bool
     public let isRejected: Bool
     public let isProcessing: Bool
+    public let uploadJobIDs: [UUID]
+
+    public init(
+        id: UUID,
+        createdAt: Date,
+        text: String,
+        completed: Int,
+        total: Int,
+        isPaused: Bool,
+        isUserPaused: Bool,
+        isExpired: Bool,
+        isRejected: Bool,
+        isProcessing: Bool,
+        uploadJobIDs: [UUID] = []
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.text = text
+        self.completed = completed
+        self.total = total
+        self.isPaused = isPaused
+        self.isUserPaused = isUserPaused
+        self.isExpired = isExpired
+        self.isRejected = isRejected
+        self.isProcessing = isProcessing
+        self.uploadJobIDs = uploadJobIDs
+    }
 }
 
 public struct PendingResourceSendSnapshot: Sendable {
@@ -40,7 +67,7 @@ extension GRDBLocalSyncStore {
     static func readPendingResourceSends(in roomID: RoomID, page: Int, now: Date, db: Database) throws -> PendingResourceSendSnapshot {
         let preparing: [PreparingResourceSendPresentation]
         if page == 0 {
-            preparing = try Row.fetchAll(db, sql: """
+            let preparingRows = try Row.fetchAll(db, sql: """
                 WITH visible AS (
                     SELECT intent_id, text, attempts, created_at, admission_deadline FROM send_intents
                     WHERE room_id = ? AND stage = 'preparing'
@@ -65,12 +92,31 @@ extension GRDBLocalSyncStore {
                 LEFT JOIN resource_transfer_jobs j ON j.job_id = d.job_id AND d.kind = 'upload'
                 LEFT JOIN resource_import_jobs r ON r.job_id = d.job_id AND d.kind = 'import'
                 GROUP BY v.intent_id ORDER BY v.created_at, v.intent_id
-                """, arguments: [roomID.rawValue, now.timeIntervalSince1970, now.timeIntervalSince1970, now.timeIntervalSince1970]).map { row in
-                    guard let id = UUID(uuidString: row["intent_id"]) else { throw ResourceJournalError.invalidRecord }
-                    return .init(id: id, createdAt: Date(timeIntervalSince1970: row["created_at"]), text: row["text"], completed: row["completed"], total: row["total"],
-                                 isPaused: row["paused"], isUserPaused: row["user_paused"], isExpired: row["expired"],
-                                 isRejected: row["rejected"], isProcessing: row["processing"])
+                """, arguments: [roomID.rawValue, now.timeIntervalSince1970, now.timeIntervalSince1970, now.timeIntervalSince1970])
+            let preparingIDs = try preparingRows.map { row -> UUID in
+                guard let id = UUID(uuidString: row["intent_id"]) else { throw ResourceJournalError.invalidRecord }
+                return id
+            }
+            var uploadJobsByIntent: [UUID: [UUID]] = [:]
+            if !preparingIDs.isEmpty {
+                let placeholders = Array(repeating: "?", count: preparingIDs.count).joined(separator: ",")
+                let depRows = try Row.fetchAll(db, sql: """
+                    SELECT intent_id, job_id FROM send_intent_dependencies
+                    WHERE intent_id IN (\(placeholders))
+                    ORDER BY intent_id, ordinal
+                    """, arguments: StatementArguments(preparingIDs.map(\.uuidString)))
+                for dep in depRows {
+                    guard let intentID = UUID(uuidString: dep["intent_id"]),
+                          let jobID = UUID(uuidString: dep["job_id"]) else { throw ResourceJournalError.invalidRecord }
+                    uploadJobsByIntent[intentID, default: []].append(jobID)
                 }
+            }
+            preparing = try zip(preparingRows, preparingIDs).map { row, id in
+                .init(id: id, createdAt: Date(timeIntervalSince1970: row["created_at"]), text: row["text"], completed: row["completed"], total: row["total"],
+                      isPaused: row["paused"], isUserPaused: row["user_paused"], isExpired: row["expired"],
+                      isRejected: row["rejected"], isProcessing: row["processing"],
+                      uploadJobIDs: uploadJobsByIntent[id] ?? [])
+            }
         } else { preparing = [] }
         let submitted = try Self.readSubmittedSendIntents(in: roomID, limit: 201, offset: page * 200, db: db)
         let ids = preparing.map(\.id) + submitted.prefix(200).map(\.id)

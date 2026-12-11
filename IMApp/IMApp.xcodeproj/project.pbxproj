@@ -28,6 +28,8 @@
 		F1A2B3C4D5E60718293A4B23 /* RankedSortedMapSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B13 /* RankedSortedMapSwiftUI */; };
 		F1A2B3C4D5E60718293A4B24 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B14 /* IMCore */; };
 		F1A2B3C4D5E60718293A4B25 /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B15 /* IMRealtimeProtocol */; };
+		E4B5C6D708192A3B4C5D6E03 /* ProgressivePixelReveal in Frameworks */ = {isa = PBXBuildFile; productRef = E4B5C6D708192A3B4C5D6E02 /* ProgressivePixelReveal */; };
+		E4B5C6D708192A3B4C5D6E05 /* ProgressivePixelReveal in Frameworks */ = {isa = PBXBuildFile; productRef = E4B5C6D708192A3B4C5D6E04 /* ProgressivePixelReveal */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +137,7 @@
 				5A91D2E3F405162738495B04 /* RankedSortedMapSwiftUI in Frameworks */,
 				1BADBC452F73859E00E89B24 /* IMCore in Frameworks */,
 				F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */,
+				E4B5C6D708192A3B4C5D6E03 /* ProgressivePixelReveal in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -192,6 +195,7 @@
 				F1A2B3C4D5E60718293A4B23 /* RankedSortedMapSwiftUI in Frameworks */,
 				F1A2B3C4D5E60718293A4B24 /* IMCore in Frameworks */,
 				F1A2B3C4D5E60718293A4B25 /* IMRealtimeProtocol in Frameworks */,
+				E4B5C6D708192A3B4C5D6E05 /* ProgressivePixelReveal in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -253,6 +257,7 @@
 				5A91D2E3F405162738495B05 /* RankedSortedMapSwiftUI */,
 				1BADBC482F73859E00E89B24 /* IMCore */,
 				FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */,
+				E4B5C6D708192A3B4C5D6E02 /* ProgressivePixelReveal */,
 			);
 			productName = IMApp;
 			productReference = 1BADBC0E2F73859D00E89B24 /* IMApp.app */;
@@ -404,6 +409,7 @@
 				F1A2B3C4D5E60718293A4B13 /* RankedSortedMapSwiftUI */,
 				F1A2B3C4D5E60718293A4B14 /* IMCore */,
 				F1A2B3C4D5E60718293A4B15 /* IMRealtimeProtocol */,
+				E4B5C6D708192A3B4C5D6E04 /* ProgressivePixelReveal */,
 			);
 			productName = IMAppMac;
 			productReference = F1A2B3C4D5E60718293A4B02 /* IMAppMac.app */;
@@ -455,6 +461,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A1E2E3E4F567891011121327 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
+				E4B5C6D708192A3B4C5D6E01 /* XCRemoteSwiftPackageReference "ProgressivePixelReveal" */,
 				5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */,
 				1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */,
 				1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */,
@@ -1246,6 +1253,14 @@
 				minimumVersion = 7.10.0;
 			};
 		};
+		E4B5C6D708192A3B4C5D6E01 /* XCRemoteSwiftPackageReference "ProgressivePixelReveal" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Yyilin001/ProgressivePixelReveal.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1348,6 +1363,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
 			productName = IMRealtimeProtocol;
+		};
+		E4B5C6D708192A3B4C5D6E02 /* ProgressivePixelReveal */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E4B5C6D708192A3B4C5D6E01 /* XCRemoteSwiftPackageReference "ProgressivePixelReveal" */;
+			productName = ProgressivePixelReveal;
+		};
+		E4B5C6D708192A3B4C5D6E04 /* ProgressivePixelReveal */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E4B5C6D708192A3B4C5D6E01 /* XCRemoteSwiftPackageReference "ProgressivePixelReveal" */;
+			productName = ProgressivePixelReveal;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

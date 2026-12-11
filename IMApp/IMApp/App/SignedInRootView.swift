@@ -87,6 +87,8 @@ struct SignedInRootView: View {
     }
     @State private var rootNavigation = RootNavigationStore()
     @State private var signedInProfilePageID = UUID()
+    @State private var conversationQuery = ""
+    @State private var isConversationSearchPresented = false
 
     @ViewBuilder
     private var conversationToolsMenu: some View {
@@ -125,52 +127,88 @@ struct SignedInRootView: View {
         .accessibilityIdentifier("im.conversation.tools")
     }
 
+    private var conversationNavigationDependencies: ConversationNavigationDependencies {
+        .init(
+            conversationStore: conversationStore,
+            groupInvitationStore: groupInvitationStore,
+            navigation: rootNavigation,
+            fixtureRoomID: rootNavigation.fixtureRoomID,
+            fixtureInitialMessage: localE2EConversationLaunchFixture?.initialMessage,
+            fixtureInitialMentionHandles: localE2EConversationLaunchFixture?.initialMentionHandles,
+            onConversationAppear: { roomID, token in
+                appStore.markConversationVisible(roomID: roomID, token: token)
+            },
+            onConversationDisappear: { token in
+                appStore.markConversationDisappeared(token: token)
+            }
+        )
+    }
+
     var body: some View {
+        @Bindable var contactsStore = contactsStore
         NavigationStack(path: rootNavigation.pathBinding) {
-        TabView(selection: rootNavigation.tabBinding) {
-            ConversationListView(
-                store: conversationStore,
-                localE2EConversationLaunchFixture: localE2EConversationLaunchFixture,
-                rootNavigation: rootNavigation
-            )
-            .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))
-            .tabItem { Label("消息", systemImage: "message") }
-            .tag(RootNavigationStore.Tab.conversations)
-
-            ContactsRootView(store: contactsStore, rootNavigation: rootNavigation)
+            TabView(selection: rootNavigation.tabBinding) {
+                ConversationListView(
+                    store: conversationStore,
+                    localE2EConversationLaunchFixture: localE2EConversationLaunchFixture,
+                    rootNavigation: rootNavigation,
+                    conversationQuery: $conversationQuery,
+                    isSearchPresented: isConversationSearchPresented
+                )
                 .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))
-                .tabItem { Label("联系人", systemImage: "person.2") }
-                .badge(contactsStore.incomingRequestCount)
-                .tag(RootNavigationStore.Tab.contacts)
-            AccountHomeView(
-                displayName: publicIdentitySettingsStore?.displayName ?? "我的资料",
-                handle: publicIdentitySettingsStore?.handle ?? "",
-                avatarKey: publicIdentitySettingsStore?.profileUserID.map { .init(userID: $0, context: .relationship) },
-                avatar: publicIdentitySettingsStore?.currentAvatar,
-                canOpenPublicIdentity: publicIdentitySettingsStore != nil,
-                canOpenDevices: deviceSessionsStore != nil,
-                canOpenSecurity: passwordLifecycleClient != nil,
-                openPublicIdentity: { presentedSettingsSheet = .publicIdentity },
-                openDevices: { presentedSettingsSheet = .deviceSessions },
-                openPrivacy: { presentedSettingsSheet = .privacy },
-                openSecurity: { presentedSettingsSheet = .accountSecurity },
-                openFavorites: { presentedSettingsSheet = .favorites },
-                signOut: {
-                    guard signOutTask == nil else { return }
-                    signOutTask = Task {
-                        await signOut()
-                        guard !Task.isCancelled else { return }
-                        signOutTask = nil
-                    }
-                }
-            )
-            .task { await publicIdentitySettingsStore?.load() }
-            .tabItem { Label("我的", systemImage: "person.crop.circle") }
-            .tag(RootNavigationStore.Tab.account)
+                .tabItem { Label("消息", systemImage: "message") }
+                .tag(RootNavigationStore.Tab.conversations)
 
-        }
+                ContactsRootView(store: contactsStore, rootNavigation: rootNavigation)
+                    .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))
+                    .tabItem { Label("联系人", systemImage: "person.2") }
+                    .badge(contactsStore.incomingRequestCount)
+                    .tag(RootNavigationStore.Tab.contacts)
+
+                AccountHomeView(
+                    displayName: publicIdentitySettingsStore?.displayName ?? "我的资料",
+                    handle: publicIdentitySettingsStore?.handle ?? "",
+                    avatarKey: publicIdentitySettingsStore?.profileUserID.map { .init(userID: $0, context: .relationship) },
+                    avatar: publicIdentitySettingsStore?.currentAvatar,
+                    canOpenPublicIdentity: publicIdentitySettingsStore != nil,
+                    canOpenDevices: deviceSessionsStore != nil,
+                    canOpenSecurity: passwordLifecycleClient != nil,
+                    openPublicIdentity: { presentedSettingsSheet = .publicIdentity },
+                    openDevices: { presentedSettingsSheet = .deviceSessions },
+                    openPrivacy: { presentedSettingsSheet = .privacy },
+                    openSecurity: { presentedSettingsSheet = .accountSecurity },
+                    openFavorites: { presentedSettingsSheet = .favorites },
+                    signOut: {
+                        guard signOutTask == nil else { return }
+                        signOutTask = Task {
+                            await signOut()
+                            guard !Task.isCancelled else { return }
+                            signOutTask = nil
+                        }
+                    }
+                )
+                .task { await publicIdentitySettingsStore?.load() }
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                .tag(RootNavigationStore.Tab.account)
+            }
             .navigationTitle(rootNavigation.selectedTab == .conversations ? (conversationStore.isShowingArchived ? "隐藏的聊天" : "消息") : rootNavigation.selectedTab == .contacts ? "联系人" : "我的")
             .platformInlineNavigationTitle()
+            .background {
+                if rootNavigation.selectedTab == .conversations {
+                    Color.clear.platformSearchable(
+                        text: $conversationQuery,
+                        isPresented: $isConversationSearchPresented,
+                        prompt: "搜索会话或聊天记录"
+                    )
+                } else if rootNavigation.selectedTab == .contacts {
+                    Color.clear.platformSearchable(text: $contactsStore.searchQuery, prompt: "搜索好友")
+                }
+            }
+            .onChange(of: rootNavigation.selectedTab) { _, tab in
+                if tab != .conversations && conversationQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    isConversationSearchPresented = false
+                }
+            }
             .toolbar {
                 #if DEBUG
                 if rootNavigation.selectedTab == .conversations {
@@ -195,33 +233,25 @@ struct SignedInRootView: View {
                     }
                 }
                 if rootNavigation.selectedTab == .conversations {
-                ToolbarItemGroup(placement: .platformTopBarTrailing) {
-                    conversationToolsMenu
-                    Button("新建私聊", systemImage: "square.and.pencil") {
-                        rootNavigation.request(.newDirect)
+                    ToolbarItemGroup(placement: .platformTopBarTrailing) {
+                        conversationToolsMenu
+                        Button("新建私聊", systemImage: "square.and.pencil") {
+                            rootNavigation.request(.newDirect)
+                        }
+                        .accessibilityIdentifier("im.conversation.new-direct")
                     }
-                    .accessibilityIdentifier("im.conversation.new-direct")
-                }
                 } else if rootNavigation.selectedTab == .contacts {
                     ToolbarItem(placement: .platformTopBarTrailing) {
-                        NavigationLink(value: ContactsRoute.addFriend) {
+                        Button {
+                            rootNavigation.push(ContactsRoute.addFriend)
+                        } label: {
                             Label("添加好友", systemImage: "person.badge.plus")
-                        }.accessibilityIdentifier("im.contacts.add")
+                        }
+                        .accessibilityIdentifier("im.contacts.add")
                     }
                 }
             }
-            .conversationDestinations(.init(
-                conversationStore: conversationStore,
-                groupInvitationStore: groupInvitationStore,
-                fixtureRoomID: rootNavigation.fixtureRoomID,
-                fixtureInitialMessage: localE2EConversationLaunchFixture?.initialMessage,
-                fixtureInitialMentionHandles: localE2EConversationLaunchFixture?.initialMentionHandles,
-                onConversationAppear: { roomID, token in
-                    appStore.markConversationVisible(roomID: roomID, token: token)
-                },
-                onConversationDisappear: { token in
-                    appStore.markConversationDisappeared(token: token)
-                }))
+            .conversationDestinations(conversationNavigationDependencies)
             .navigationDestination(for: ContactsRoute.self) { route in
                 switch route {
                 case .groups:

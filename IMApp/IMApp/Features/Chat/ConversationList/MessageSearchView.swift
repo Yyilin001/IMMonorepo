@@ -29,6 +29,7 @@ struct MessageSearchView: View {
             let local = NSRange(location: overlap.location - window.location, length: overlap.length)
             if let characters = Range(local, in: excerpt), let displayRange = Range(characters, in: result) {
                 result[displayRange].inlinePresentationIntent = .stronglyEmphasized
+                result[displayRange].foregroundColor = VisualStyle.accent
             }
         }
         if start != text.startIndex { result = AttributedString("…") + result }
@@ -148,10 +149,9 @@ struct MessageSearchView: View {
         }
         .navigationTitle("搜索消息")
         .platformInlineNavigationTitle()
-        .safeAreaInset(edge: .top) {
-            SearchField(title: "搜索消息", text: $store.query, identifier: "im.message.search.query",
-                hint: "支持单个字符和连续文本搜索；选择媒体类别后可不输入文本")
-        }
+        .platformSearchable(text: $store.query, prompt: "搜索消息", alwaysVisible: true)
+        .platformAutocapitalizationDisabled()
+        .autocorrectionDisabled()
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("关闭") { dismiss() }

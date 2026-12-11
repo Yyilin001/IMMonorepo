@@ -1,5 +1,6 @@
 import IMCore
 import Observation
+import ProgressivePixelReveal
 import SwiftUI
 import IMClientKit
 
@@ -154,14 +155,20 @@ struct PendingMessageRow: View {
                     }
                     if !pending.images.isEmpty {
                         ForEach(pending.images, id: \.jobID) { image in
-                            PendingImagePreview(image: image, remember: rememberImage, borrow: borrowImage)
+                            PendingImagePreview(
+                                image: image,
+                                targetProgress: pending.imageProgress[image.jobID] ?? 0.30,
+                                isActivelyUploading: !pending.canRetry,
+                                remember: rememberImage,
+                                borrow: borrowImage
+                            )
                         }
                     }
                     ForEach(0..<max(0, pending.total - pending.images.count), id: \.self) { _ in
-                        ConversationMediaPlaceholder(systemImage: "paperclip")
-                            .frame(width: 200, height: 88)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .accessibilityLabel("待发送附件")
+                        PendingFileUploadCard(
+                            targetProgress: pending.uploadProgress ?? 0.30,
+                            isActivelyUploading: !pending.canRetry
+                        )
                     }
                 }
                 .foregroundStyle(.white)
@@ -181,26 +188,217 @@ struct PendingMessageRow: View {
     }
 }
 
+/// 在待发送气泡与已提交消息之间无缝衔接 30% → 90% → 100% 的像素渐进进度。
+@MainActor
+enum UploadRevealProgressTracker {
+    private static var progressByMediaID: [MediaID: Double] = [:]
+    private static var insertionOrder: [MediaID] = []
+
+    static func peek(for mediaID: MediaID) -> Double? {
+        progressByMediaID[mediaID]
+    }
+
+    static func record(_ progress: Double, for mediaID: MediaID) {
+        let clamped = min(0.90, max(0.30, progress))
+        if progressByMediaID[mediaID] == nil {
+            insertionOrder.append(mediaID)
+            if insertionOrder.count > 64 {
+                let oldest = insertionOrder.removeFirst()
+                progressByMediaID.removeValue(forKey: oldest)
+            }
+        }
+        progressByMediaID[mediaID] = max(progressByMediaID[mediaID] ?? 0.30, clamped)
+    }
+
+    static func clear(for mediaID: MediaID) {
+        progressByMediaID.removeValue(forKey: mediaID)
+        insertionOrder.removeAll { $0 == mediaID }
+    }
+}
+
+/// 120Hz 同步插值的上传进度条浮层（`DitherProgressBar` + `Animatable` 百分比数字同步过渡）。
+struct UploadProgressOverlayBar: View, @preconcurrency Animatable {
+    var progress: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let clamped = min(max(progress, 0.0), 1.0)
+        HStack(spacing: 8) {
+            DitherProgressBar(
+                progress: clamped,
+                rows: 3,
+                cellSize: 2.2,
+                spacing: 0.8,
+                filledColor: .white,
+                emptyColor: .white.opacity(0.28)
+            )
+            Text("\(Int((clamped * 100).rounded()))%")
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(minWidth: 34, alignment: .trailing)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(8)
+    }
+}
+
+private struct PendingFileUploadCard: View {
+    let targetProgress: Double
+    let isActivelyUploading: Bool
+    @State private var displayedProgress: Double
+
+    init(targetProgress: Double, isActivelyUploading: Bool) {
+        self.targetProgress = targetProgress
+        self.isActivelyUploading = isActivelyUploading
+        _displayedProgress = State(initialValue: min(0.90, max(0.30, targetProgress)))
+    }
+
+    var body: some View {
+        let clampedTarget = min(0.90, max(0.30, targetProgress))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "paperclip")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text("正在上传附件")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Text("\(Int((displayedProgress * 100).rounded()))%")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            DitherProgressBar(
+                progress: displayedProgress,
+                rows: 4,
+                cellSize: 2.5,
+                spacing: 0.9,
+                filledColor: .white,
+                emptyColor: .white.opacity(0.28)
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(width: 220)
+        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("待发送附件")
+        .accessibilityValue("\(Int((displayedProgress * 100).rounded()))%")
+        .onChange(of: clampedTarget) { _, next in
+            guard next > displayedProgress else { return }
+            withAnimation(.smooth(duration: 0.45)) {
+                displayedProgress = next
+            }
+        }
+        .task(id: isActivelyUploading) {
+            guard isActivelyUploading else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                let softCeiling = min(0.88, max(clampedTarget + 0.14, 0.72))
+                guard displayedProgress < softCeiling else { continue }
+                let step = min(0.015, (softCeiling - displayedProgress) * 0.25)
+                guard step >= 0.002 else { continue }
+                withAnimation(.linear(duration: 0.16)) {
+                    displayedProgress = min(softCeiling, displayedProgress + step)
+                }
+            }
+        }
+    }
+}
+
 private struct PendingImagePreview: View {
     let image: PendingResourceSendSnapshot.LocalImage
+    let targetProgress: Double
+    let isActivelyUploading: Bool
     let remember: (@MainActor (PlatformImage, MediaID) -> Void)?
     let borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
     @Environment(\.mediaThumbnailCache) private var cache
     @State private var model = PendingImagePreviewModel()
+    @State private var displayedProgress: Double
+
+    init(
+        image: PendingResourceSendSnapshot.LocalImage,
+        targetProgress: Double,
+        isActivelyUploading: Bool,
+        remember: (@MainActor (PlatformImage, MediaID) -> Void)?,
+        borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
+    ) {
+        self.image = image
+        self.targetProgress = targetProgress
+        self.isActivelyUploading = isActivelyUploading
+        self.remember = remember
+        self.borrow = borrow
+        let initial = max(
+            UploadRevealProgressTracker.peek(for: image.mediaID) ?? 0.30,
+            min(0.90, max(0.30, targetProgress))
+        )
+        _displayedProgress = State(initialValue: initial)
+    }
 
     var body: some View {
+        let clampedTarget = min(0.90, max(0.30, targetProgress))
         VStack(spacing: 6) {
             ConversationImageLayout(dimensions: image.dimensions) {
                 if let thumbnail = model.thumbnail {
                     ZoomableConversationImage(image: thumbnail)
+                        .progressivePixelReveal(
+                            progress: displayedProgress,
+                            densityScale: 1.0,
+                            fillMode: .dissolve,
+                            colorStyle: .fullSpectrum
+                        )
                 } else {
                     ConversationMediaPlaceholder()
                 }
+            }
+            .overlay(alignment: .bottom) {
+                UploadProgressOverlayBar(progress: displayedProgress)
             }
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .accessibilityLabel("待发送图片")
+        .accessibilityValue("已上传 \(Int((displayedProgress * 100).rounded()))%")
+        .onAppear {
+            UploadRevealProgressTracker.record(displayedProgress, for: image.mediaID)
+            if clampedTarget > displayedProgress {
+                withAnimation(.smooth(duration: 0.45)) {
+                    displayedProgress = clampedTarget
+                }
+                UploadRevealProgressTracker.record(clampedTarget, for: image.mediaID)
+            }
+        }
+        .onChange(of: clampedTarget) { _, next in
+            guard next > displayedProgress else { return }
+            withAnimation(.smooth(duration: 0.45)) {
+                displayedProgress = next
+            }
+            UploadRevealProgressTracker.record(next, for: image.mediaID)
+        }
+        .task(id: isActivelyUploading) {
+            guard isActivelyUploading else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                let softCeiling = min(0.88, max(clampedTarget + 0.14, 0.72))
+                guard displayedProgress < softCeiling else { continue }
+                let step = min(0.015, (softCeiling - displayedProgress) * 0.25)
+                guard step >= 0.002 else { continue }
+                let next = min(softCeiling, displayedProgress + step)
+                withAnimation(.linear(duration: 0.16)) {
+                    displayedProgress = next
+                }
+                UploadRevealProgressTracker.record(next, for: image.mediaID)
+            }
+        }
         .task(id: image.jobID) {
             await model.load(image: image, borrow: borrow, cache: cache, remember: remember)
         }

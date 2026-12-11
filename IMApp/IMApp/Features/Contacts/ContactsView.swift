@@ -90,9 +90,21 @@ struct ContactsRootView: View {
                 .listRowSeparator(.hidden)
             } else {
                 ForEach(friends) { item in
-                    NavigationLink(value: ContactsRoute.contact(item.userID)) {
-                        ContactRow(item: item)
+                    Button {
+                        KeyboardDismissal.dismiss()
+                        rootNavigation.push(ContactsRoute.contact(item.userID))
+                    } label: {
+                        HStack(spacing: 8) {
+                            ContactRow(item: item)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .listRowSeparatorTint(VisualStyle.separator)
                     .accessibilityIdentifier("im.contacts.friend.\(item.id)")
@@ -104,9 +116,6 @@ struct ContactsRootView: View {
         .platformScrollDismissesKeyboardImmediately()
         .modifier(ListViewportContainer(viewport: store.friendsViewport, coordinateSpace: "im.contacts.friends.viewport"))
         .accessibilityIdentifier("im.contacts.list")
-        .safeAreaInset(edge: .top) {
-            SearchField(title: "搜索好友", text: $store.searchQuery, identifier: "im.contacts.search")
-        }
         .authorPresentationPage(context: .list(profilePageID))
     }
 

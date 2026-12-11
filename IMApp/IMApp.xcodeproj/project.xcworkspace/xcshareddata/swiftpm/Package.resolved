@@ -1,5 +1,5 @@
 {
-  "originHash" : "1e2dcbb34bac5f6338112fece39815023a71eb06d4040f9eda167c6cb14e4b33",
+  "originHash" : "e0fe82689c47552bff7599a1218564098c3f29e40d31a0c6e5abae611b4ee5ac",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "36e30a6f1ef10e4194f6af0cff90888526f0c115",
         "version" : "7.10.0"
+      }
+    },
+    {
+      "identity" : "progressivepixelreveal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Yyilin001/ProgressivePixelReveal.git",
+      "state" : {
+        "revision" : "b9546690c1cc1aff504248915f7031f277975b92",
+        "version" : "1.0.0"
       }
     },
     {

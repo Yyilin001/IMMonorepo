@@ -35,9 +35,7 @@ struct FriendPickerView: View {
             .groupedPageSurface()
             .navigationTitle("选择好友")
             .platformInlineNavigationTitle()
-            .safeAreaInset(edge: .top) {
-                SearchField(title: "搜索好友", text: $query, identifier: "im.friend-picker.search")
-            }
+            .platformSearchable(text: $query, prompt: "搜索好友")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

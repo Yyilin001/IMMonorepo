@@ -142,10 +142,8 @@ struct GroupDirectoryView: View {
         .groupedPageSurface()
         .navigationTitle("我的群组")
         .platformInlineNavigationTitle()
+        .platformSearchable(text: $store.query, prompt: "搜索群名称")
         .accessibilityIdentifier("im.groups.list")
-        .safeAreaInset(edge: .top) {
-            SearchField(title: "搜索群名称", text: $store.query, identifier: "im.groups.search")
-        }
         .task { await store.observe() }
         .task(id: store.query) {
             if !store.query.isEmpty {

@@ -4,6 +4,11 @@ import UIKit
 
 /// One bridge per scene, including sheets presented in that scene's window.
 struct KeyboardDismissal: UIViewRepresentable {
+    @MainActor
+    static func dismiss() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     /// SwiftUI buttons may deliver touches through their hosting view rather
     /// than UIControl. Mark a composer explicitly as an editing interaction.
     struct PreservedRegion: UIViewRepresentable {
@@ -123,6 +128,9 @@ struct KeyboardDismissal: UIViewRepresentable {
 }
 #else
 struct KeyboardDismissal: View {
+    @MainActor
+    static func dismiss() {}
+
     struct PreservedRegion: View {
         var body: some View { Color.clear }
     }
