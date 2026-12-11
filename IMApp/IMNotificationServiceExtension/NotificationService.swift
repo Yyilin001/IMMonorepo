@@ -1,6 +1,6 @@
 import Foundation
-import IMClientRuntime
-import IMCore
+import IMCoreIdentifiers
+import IMNotificationRuntime
 import os
 import UserNotifications
 

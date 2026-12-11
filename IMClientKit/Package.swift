@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "IMClientKit", targets: ["IMClientKit"]),
         .library(name: "IMClientRuntime", targets: ["IMClientRuntime"]),
         .library(name: "IMClientNetwork", targets: ["IMClientNetwork"]),
+        .library(name: "IMNotificationRuntime", targets: ["IMNotificationRuntime"]),
     ],
     dependencies: [
         .package(path: "../IMCore"),
@@ -20,12 +21,22 @@ let package = Package(
     ],
     targets: [
         .target(name: "IMClientPlatform", dependencies: [.product(name: "Crypto", package: "swift-crypto")]),
-        .target(name: "IMClientNetwork", dependencies: ["IMCore", "IMClientPlatform"]),
+        .target(name: "IMClientNetwork", dependencies: ["IMClientPlatform"]),
+        .target(
+            name: "IMNotificationRuntime",
+            dependencies: [
+                "IMClientNetwork",
+                "IMClientPlatform",
+                .product(name: "IMCoreIdentifiers", package: "IMCore"),
+                .product(name: "Crypto", package: "swift-crypto"),
+            ]
+        ),
         .target(name: "IMClientApple", dependencies: ["IMClientRuntime", "IMClientNetwork", "IMClientPlatform", "IMCore"]),
         .target(name: "IMClientKit", dependencies: ["IMClientRuntime", "IMClientApple", "IMCore", "RankedSortedMap"], path: "Sources/IMClientFacade"),
         .target(
             name: "IMClientRuntime",
             dependencies: [
+                "IMNotificationRuntime",
                 "IMClientNetwork", "IMClientPlatform",
                 "IMCore",
                 .product(name: "IMRealtimeProtocol", package: "IMCore"),
@@ -40,7 +51,7 @@ let package = Package(
         .testTarget(
             name: "IMClientKitTests",
             dependencies: [
-                "IMClientKit", "IMClientRuntime", "IMClientNetwork", "IMClientApple",
+                "IMClientKit", "IMClientRuntime", "IMNotificationRuntime", "IMClientNetwork", "IMClientApple",
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "Crypto", package: "swift-crypto"),
             ]

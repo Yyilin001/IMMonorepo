@@ -2,6 +2,7 @@ import Foundation
 import IMClientKit
 import IMClientPlatform
 @testable import IMClientRuntime
+@testable import IMNotificationRuntime
 import IMCore
 #if canImport(Security)
 import Security

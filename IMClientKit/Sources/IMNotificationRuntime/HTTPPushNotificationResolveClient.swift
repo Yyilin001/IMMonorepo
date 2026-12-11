@@ -2,7 +2,8 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-import IMCore
+import IMClientNetwork
+import IMCoreIdentifiers
 
 /// `POST /api/push-notifications/resolve` 的有界 HTTPS 客户端实现，供 `NotificationServiceExtension` 使用。
 ///
@@ -11,7 +12,7 @@ public struct HTTPPushNotificationResolveClient: PushNotificationResolving, Send
     public static let defaultPerAttemptTimeout: TimeInterval = 8
     public static let defaultRetryBackoff: Duration = .milliseconds(300)
 
-    private let executor: HTTPExecutor
+    private let transport: any HTTPTransport
     private let perAttemptTimeout: TimeInterval
     private let maxAttempts: Int
     private let retryBackoff: Duration
@@ -23,7 +24,7 @@ public struct HTTPPushNotificationResolveClient: PushNotificationResolving, Send
         retryBackoff: Duration = HTTPPushNotificationResolveClient.defaultRetryBackoff
     ) {
         self.init(
-            executor: HTTPExecutor(session: session),
+            transport: URLSessionHTTPTransport(session: session),
             perAttemptTimeout: perAttemptTimeout,
             maxAttempts: maxAttempts,
             retryBackoff: retryBackoff
@@ -31,12 +32,12 @@ public struct HTTPPushNotificationResolveClient: PushNotificationResolving, Send
     }
 
     public init(
-        executor: HTTPExecutor,
+        transport: any HTTPTransport,
         perAttemptTimeout: TimeInterval = HTTPPushNotificationResolveClient.defaultPerAttemptTimeout,
         maxAttempts: Int = 2,
         retryBackoff: Duration = HTTPPushNotificationResolveClient.defaultRetryBackoff
     ) {
-        self.executor = executor
+        self.transport = transport
         self.perAttemptTimeout = max(0.05, perAttemptTimeout)
         self.maxAttempts = max(1, maxAttempts)
         self.retryBackoff = retryBackoff
@@ -101,16 +102,15 @@ public struct HTTPPushNotificationResolveClient: PushNotificationResolving, Send
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             request.setValue("no-cache", forHTTPHeaderField: "Pragma")
-            HTTPRequestDeadline.attach(attemptDeadline, to: &request)
             request.httpBody = bodyData
 
             let data: Data
             let response: HTTPURLResponse
             do {
-                (data, response) = try await executor.execute(
+                (data, response) = try await executeBounded(
                     request,
-                    budget: .init(timeout: attemptTimeout, maximumResponseBytes: 16_384),
-                    service: "pushNotifications"
+                    deadline: attemptDeadline,
+                    maximumResponseBytes: 16_384
                 )
             } catch is CancellationError {
                 throw CancellationError()
@@ -159,5 +159,50 @@ public struct HTTPPushNotificationResolveClient: PushNotificationResolving, Send
         }
         try await ContinuousClock().sleep(for: retryBackoff)
         return true
+    }
+
+    private func executeBounded(
+        _ request: URLRequest,
+        deadline: ContinuousClock.Instant,
+        maximumResponseBytes: Int
+    ) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+        guard let url = request.url,
+              url.scheme?.lowercased() == "https",
+              url.host != nil,
+              url.user == nil,
+              url.password == nil,
+              url.fragment == nil
+        else {
+            throw ClientPushNotificationResolveError.invalidEndpoint
+        }
+        guard deadline > .now else {
+            throw ClientPushNotificationResolveError.timedOut
+        }
+        let execution = transport.makeExecution(events: .init())
+        return try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: (Data, HTTPURLResponse).self) { group in
+                group.addTask {
+                    try await execution.execute(
+                        request,
+                        maximumResponseBytes: maximumResponseBytes,
+                        service: "pushNotifications",
+                        onResponse: { _ in }
+                    )
+                }
+                group.addTask {
+                    try await Task.sleep(until: deadline, clock: .continuous)
+                    execution.cancel()
+                    throw ClientPushNotificationResolveError.timedOut
+                }
+                defer {
+                    group.cancelAll()
+                    execution.cancel()
+                }
+                return try await group.next()!
+            }
+        } onCancel: {
+            execution.cancel()
+        }
     }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import IMCore
 /// 实时连接的主机与端口配置；不包含凭证或自定义信任策略。
 public struct RealtimeEndpoint: Equatable, Sendable {
     /// 原样保存的主机字符串，初始化只检查去除首尾空白后非空。

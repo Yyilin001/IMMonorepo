@@ -19,8 +19,8 @@
 		A1E2E3E4F567891011121322 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121324 /* IMCore */; };
 		A1E2E3E4F567891011121325 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121326 /* GRDB */; };
 		C1D2E3F405162738495A6B01 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = C1D2E3F405162738495A6B02 /* GRDB */; };
-		D9E8F70123456789ABCDEF05 /* IMClientRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = D9E8F70123456789ABCDEF03 /* IMClientRuntime */; };
-		D9E8F70123456789ABCDEF06 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = D9E8F70123456789ABCDEF04 /* IMCore */; };
+		D9E8F70123456789ABCDEF05 /* IMNotificationRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = D9E8F70123456789ABCDEF03 /* IMNotificationRuntime */; };
+		D9E8F70123456789ABCDEF06 /* IMCoreIdentifiers in Frameworks */ = {isa = PBXBuildFile; productRef = D9E8F70123456789ABCDEF04 /* IMCoreIdentifiers */; };
 		D9E8F70123456789ABCDEF07 /* IMNotificationServiceExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D9E8F70123456789ABCDEF01 /* IMNotificationServiceExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */; };
 		F1A2B3C4D5E60718293A4B21 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B11 /* IMClientKit */; };
@@ -181,8 +181,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D9E8F70123456789ABCDEF05 /* IMClientRuntime in Frameworks */,
-				D9E8F70123456789ABCDEF06 /* IMCore in Frameworks */,
+				D9E8F70123456789ABCDEF05 /* IMNotificationRuntime in Frameworks */,
+				D9E8F70123456789ABCDEF06 /* IMCoreIdentifiers in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -380,8 +380,8 @@
 			);
 			name = IMNotificationServiceExtension;
 			packageProductDependencies = (
-				D9E8F70123456789ABCDEF03 /* IMClientRuntime */,
-				D9E8F70123456789ABCDEF04 /* IMCore */,
+				D9E8F70123456789ABCDEF03 /* IMNotificationRuntime */,
+				D9E8F70123456789ABCDEF04 /* IMCoreIdentifiers */,
 			);
 			productName = IMNotificationServiceExtension;
 			productReference = D9E8F70123456789ABCDEF01 /* IMNotificationServiceExtension.appex */;
@@ -810,6 +810,7 @@
 				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
 				CODE_SIGN_ENTITLEMENTS = Config/IMApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1119,6 +1120,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
 				CODE_SIGN_ENTITLEMENTS = Config/IMAppMac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -1324,15 +1326,15 @@
 			package = A1E2E3E4F567891011121327 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
 			productName = GRDB;
 		};
-		D9E8F70123456789ABCDEF03 /* IMClientRuntime */ = {
+		D9E8F70123456789ABCDEF03 /* IMNotificationRuntime */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */;
-			productName = IMClientRuntime;
+			productName = IMNotificationRuntime;
 		};
-		D9E8F70123456789ABCDEF04 /* IMCore */ = {
+		D9E8F70123456789ABCDEF04 /* IMCoreIdentifiers */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
-			productName = IMCore;
+			productName = IMCoreIdentifiers;
 		};
 		FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */ = {
 			isa = XCSwiftPackageProductDependency;

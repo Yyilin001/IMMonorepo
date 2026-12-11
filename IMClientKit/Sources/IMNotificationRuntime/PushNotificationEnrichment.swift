@@ -1,7 +1,7 @@
 import Crypto
 import Foundation
 import IMClientPlatform
-import IMCore
+import IMCoreIdentifiers
 #if canImport(Security)
 import Security
 #endif

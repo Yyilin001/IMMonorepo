@@ -9,6 +9,7 @@ let package = Package(
     ],
     products: [
         .library(name: "IMCore", targets: ["IMCore"]),
+        .library(name: "IMCoreIdentifiers", targets: ["IMCoreIdentifiers"]),
         .library(name: "IMRealtimeProtocol", targets: ["IMRealtimeProtocol"]),
     ],
     dependencies: [
@@ -16,9 +17,13 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.29.0"),
     ],
     targets: [
+        .target(name: "IMCoreIdentifiers"),
         .target(
             name: "IMCore",
-            dependencies: [.product(name: "Crypto", package: "swift-crypto")]
+            dependencies: [
+                "IMCoreIdentifiers",
+                .product(name: "Crypto", package: "swift-crypto"),
+            ]
         ),
         .target(name: "IMRealtimeProtocol", dependencies: ["IMCore", .product(name: "SwiftProtobuf", package: "swift-protobuf")]),
         .testTarget(name: "IMCoreTests", dependencies: ["IMCore", "IMRealtimeProtocol", .product(name: "SwiftProtobuf", package: "swift-protobuf")]),
