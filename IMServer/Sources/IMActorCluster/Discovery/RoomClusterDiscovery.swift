@@ -48,17 +48,23 @@ public struct RoomDiscoveryPeer: Codable, Equatable, Sendable {
 }
 
 public struct RoomDiscoveryConfiguration: Sendable {
+    public typealias PeerProvider = @Sendable () async throws -> [RoomDiscoveryPeer]
+
     public let peers: [RoomDiscoveryPeer]
     public let pollInterval: Duration
     public let probeTimeout: Duration
     public let failedHostGrace: Duration
     public let maximumCandidatesPerHost: Int
     public let maximumConcurrentProbes: Int
+    /// 可选的动态节点发现提供方（例如基于热重载配置文件或 HTTP 服务发现接口），
+    /// 每次轮询时自动增量接入新节点并平滑摘除已下线节点，无需重启进程。
+    public let peerProvider: PeerProvider?
 
     public init(peers: [RoomDiscoveryPeer], pollInterval: Duration = .seconds(1),
                 probeTimeout: Duration = .seconds(2), failedHostGrace: Duration = .seconds(5),
                 maximumCandidatesPerHost: Int = 4,
-                maximumConcurrentProbes: Int = 8) throws {
+                maximumConcurrentProbes: Int = 8,
+                peerProvider: PeerProvider? = nil) throws {
         guard (1...64).contains(peers.count),
               Set(peers.map(\.hostID)).count == peers.count,
               pollInterval >= .milliseconds(100), pollInterval <= .seconds(60),
@@ -73,6 +79,21 @@ public struct RoomDiscoveryConfiguration: Sendable {
         self.failedHostGrace = failedHostGrace
         self.maximumCandidatesPerHost = maximumCandidatesPerHost
         self.maximumConcurrentProbes = maximumConcurrentProbes
+        self.peerProvider = peerProvider ?? Self.makeEnvironmentPeerProvider()
+    }
+
+    /// 当环境变量配置了 `IM_CLUSTER_DISCOVERY_PEERS_FILE`（支持 Kubernetes ConfigMap / 本地文件热更新）
+    /// 时，自动按文件修改时间热重载最新 `[RoomDiscoveryPeer]` 拓扑。
+    private static func makeEnvironmentPeerProvider(
+        _ environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> PeerProvider? {
+        guard let rawPath = environment["IM_CLUSTER_DISCOVERY_PEERS_FILE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else { return nil }
+        return {
+            let data = try Data(contentsOf: URL(fileURLWithPath: rawPath))
+            return try JSONDecoder().decode([RoomDiscoveryPeer].self, from: data)
+        }
     }
 }
 
@@ -156,7 +177,7 @@ public actor RoomClusterDiscovery {
     private let client: RoomClusterClient
     private let trust: ActorTrustStore
     private let configuration: RoomDiscoveryConfiguration
-    private let peers: [RoomDiscoveryPeer]
+    private var peers: [RoomDiscoveryPeer]
     private var active: [ActorHostID: RoomClusterHostDescriptor] = [:]
     private var activeBeaconIDs: [ActorHostID: IMActorSystem.ActorID] = [:]
     private var lastVerifiedAt: [ActorHostID: ContinuousClock.Instant] = [:]
@@ -196,12 +217,44 @@ public actor RoomClusterDiscovery {
         }
     }
 
+    /// 动态热更新集群节点拓扑：自动连接新增/地址变更节点，并平滑摘除已移出列表的节点。
+    public func updatePeers(_ nextPeers: [RoomDiscoveryPeer]) async throws {
+        guard (1...64).contains(nextPeers.count),
+              Set(nextPeers.map(\.hostID)).count == nextPeers.count
+        else { throw ActorAuthenticationError.invalidConfiguration }
+        let previousByID = Dictionary(uniqueKeysWithValues: peers.map { ($0.hostID, $0) })
+        let nextByID = Dictionary(uniqueKeysWithValues: nextPeers.map { ($0.hostID, $0) })
+        peers = nextPeers
+        for (hostID, removed) in previousByID where nextByID[hostID] == nil {
+            await markUnhealthy(removed)
+            nextJoinAllowed.removeValue(forKey: hostID)
+        }
+        for peer in nextPeers {
+            if let old = previousByID[peer.hostID], old.address == peer.address, old.port == peer.port {
+                continue
+            }
+            system.connect(host: peer.address, port: peer.port)
+            nextJoinAllowed[peer.hostID] = .now + .seconds(5)
+        }
+    }
+
     public func pollOnce() async {
         guard accepting, !polling else { return }
         polling = true
         defer {
             polling = false
             completedPolls &+= 1
+        }
+        if let provider = configuration.peerProvider {
+            do {
+                let refreshed = try await provider()
+                if refreshed != peers {
+                    try await updatePeers(refreshed)
+                }
+            } catch {
+                system.log.warning("Dynamic cluster peer refresh failed; keeping current topology",
+                                   metadata: ["reason": .string(String(describing: error))])
+            }
         }
         await reapRetiredNodes()
         for peer in peers {

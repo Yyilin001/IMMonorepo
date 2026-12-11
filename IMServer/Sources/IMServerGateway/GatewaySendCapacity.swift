@@ -1,8 +1,154 @@
 import Dispatch
+import Foundation
 import IMServerContracts
 import NIOCore
 import NIOPosix
 import Synchronization
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// 基于进程 RSS / cgroup 内存水位的自适应准入保护。
+///
+/// 热路径仅做两次 relaxed 原子读（约 1 ns），每 250 ms 最多采样一次内存使用率：
+/// - 低于 `softRatio`（默认 75%）：放行 100%（`1000` ‰）；
+/// - 处于 `[softRatio, hardRatio)`（默认 `75% ~ 88%`）：线性收紧在途上限至 `15%`；
+/// - 达到或超过 `hardRatio`（默认 `88%`）：硬熔断新发送请求（`0` ‰，返回 `SERVER_BUSY`），避免容器触发 cgroup OOMKill。
+public struct ProcessMemoryReading: Equatable, Sendable {
+    public let usedBytes: UInt64
+    public let limitBytes: UInt64
+    public init(usedBytes: UInt64, limitBytes: UInt64) {
+        self.usedBytes = usedBytes
+        self.limitBytes = limitBytes
+    }
+}
+
+public final class ProcessMemoryPressureGuard: Sendable {
+    public let softRatio: Double
+    public let hardRatio: Double
+    private let refreshIntervalNanos: UInt64
+    private let sample: @Sendable () -> ProcessMemoryReading?
+    private let cachedPermille = Atomic<UInt32>(1_000)
+    private let lastSampleNanos = Atomic<UInt64>(0)
+
+    public init(
+        softRatio: Double = 0.75,
+        hardRatio: Double = 0.88,
+        refreshIntervalMilliseconds: UInt64 = 250,
+        sample: @escaping @Sendable () -> ProcessMemoryReading?
+    ) {
+        let clampedSoft = min(max(softRatio, 0.10), 0.95)
+        let clampedHard = min(max(hardRatio, clampedSoft + 0.02), 0.99)
+        self.softRatio = clampedSoft
+        self.hardRatio = clampedHard
+        self.refreshIntervalNanos = refreshIntervalMilliseconds &* 1_000_000
+        self.sample = sample
+    }
+
+    public static func disabled() -> ProcessMemoryPressureGuard {
+        ProcessMemoryPressureGuard(sample: { nil })
+    }
+
+    public static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> ProcessMemoryPressureGuard {
+        if let raw = environment["IM_MEMORY_PRESSURE_PROTECTION"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           raw == "0" || raw == "false" || raw == "off" || raw == "disabled" {
+            return .disabled()
+        }
+        let soft = Double(environment["IM_MEMORY_PRESSURE_SOFT_PERCENT"] ?? "").map { $0 / 100.0 } ?? 0.75
+        let hard = Double(environment["IM_MEMORY_PRESSURE_HARD_PERCENT"] ?? "").map { $0 / 100.0 } ?? 0.88
+        let explicitLimit = UInt64(environment["IM_MEMORY_LIMIT_BYTES"] ?? "")
+        return ProcessMemoryPressureGuard(softRatio: soft, hardRatio: hard) {
+            Self.readSystemMemory(explicitLimitBytes: explicitLimit)
+        }
+    }
+
+    @inline(__always)
+    public func admitPermille(nowNanos: UInt64 = NIODeadline.now().uptimeNanoseconds) -> UInt32 {
+        let previous = lastSampleNanos.load(ordering: .relaxed)
+        if previous != 0, nowNanos >= previous, nowNanos &- previous < refreshIntervalNanos {
+            return cachedPermille.load(ordering: .relaxed)
+        }
+        let (exchanged, _) = lastSampleNanos.compareExchange(
+            expected: previous,
+            desired: max(1, nowNanos),
+            ordering: .relaxed
+        )
+        guard exchanged else {
+            return cachedPermille.load(ordering: .relaxed)
+        }
+        let next = Self.computePermille(reading: sample(), softRatio: softRatio, hardRatio: hardRatio)
+        cachedPermille.store(next, ordering: .relaxed)
+        return next
+    }
+
+    public func refreshNow() -> UInt32 {
+        let next = Self.computePermille(reading: sample(), softRatio: softRatio, hardRatio: hardRatio)
+        cachedPermille.store(next, ordering: .relaxed)
+        lastSampleNanos.store(max(1, NIODeadline.now().uptimeNanoseconds), ordering: .relaxed)
+        return next
+    }
+
+    static func computePermille(reading: ProcessMemoryReading?, softRatio: Double, hardRatio: Double) -> UInt32 {
+        guard let reading, reading.limitBytes > 0 else { return 1_000 }
+        let ratio = Double(reading.usedBytes) / Double(reading.limitBytes)
+        if ratio < softRatio { return 1_000 }
+        if ratio >= hardRatio { return 0 }
+        let progress = (ratio - softRatio) / max(0.01, hardRatio - softRatio)
+        let scaled = 1_000.0 - progress * 850.0
+        return UInt32(max(150, min(1_000, Int(scaled.rounded()))))
+    }
+
+    private static func readSystemMemory(explicitLimitBytes: UInt64?) -> ProcessMemoryReading? {
+        #if os(Linux)
+        if let used = readUInt64File("/sys/fs/cgroup/memory.current") {
+            let limit = explicitLimitBytes ?? readUInt64File("/sys/fs/cgroup/memory.max")
+            if let limit, limit > 0, limit < (UInt64(1) << 60) {
+                return .init(usedBytes: used, limitBytes: limit)
+            }
+        }
+        if let used = readUInt64File("/sys/fs/cgroup/memory/memory.usage_in_bytes") {
+            let limit = explicitLimitBytes ?? readUInt64File("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+            if let limit, limit > 0, limit < (UInt64(1) << 60) {
+                return .init(usedBytes: used, limitBytes: limit)
+            }
+        }
+        if let limit = explicitLimitBytes, limit > 0, let rss = readLinuxRSSBytes() {
+            return .init(usedBytes: rss, limitBytes: limit)
+        }
+        return nil
+        #elseif canImport(Darwin)
+        guard let limit = explicitLimitBytes, limit > 0 else { return nil }
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return .init(usedBytes: info.resident_size, limitBytes: limit)
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(Linux)
+    private static func readUInt64File(_ path: String) -> UInt64? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        return UInt64(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private static func readLinuxRSSBytes() -> UInt64? {
+        guard let text = try? String(contentsOfFile: "/proc/self/statm", encoding: .utf8) else { return nil }
+        let fields = text.split(separator: " ")
+        guard fields.count >= 2, let pages = UInt64(fields[1]) else { return nil }
+        let pageSize = UInt64(sysconf(Int32(_SC_PAGESIZE)))
+        return pages &* pageSize
+    }
+    #endif
+}
 
 fileprivate struct SendAmount: Sendable {
     var count = 0
@@ -27,15 +173,24 @@ public final class GatewaySendCapacity: Sendable {
     }
 
     fileprivate let maximum: SendAmount
+    fileprivate let workerCount: Int
+    fileprivate let memoryPressure: ProcessMemoryPressureGuard
     private let base: SendAmount
     private let registry: Mutex<Registry>
     private let transfers = DispatchQueue(label: "im.gateway.send-capacity")
     // Non-NIO callers such as embedded transports share the same accounting implementation.
     static let directLoop: any EventLoop = MultiThreadedEventLoopGroup.singleton.next()
 
-    public init(maximumBytes: Int, maximumRequests: Int = 1_024, workers: Int = 1) {
+    public init(
+        maximumBytes: Int,
+        maximumRequests: Int = 1_024,
+        workers: Int = 1,
+        memoryPressure: ProcessMemoryPressureGuard = .fromEnvironment()
+    ) {
         precondition(maximumBytes > 0 && maximumRequests > 0 && workers > 0)
         maximum = .init(count: maximumRequests, bytes: maximumBytes)
+        workerCount = workers
+        self.memoryPressure = memoryPressure
         base = workers == 1 ? maximum : .init(count: maximumRequests / workers / 2,
                                              bytes: maximumBytes / workers / 2)
         registry = Mutex(.init(free: maximum))
@@ -121,6 +276,7 @@ public final class GatewaySendCapacity: Sendable {
             return .init(inFlightRequests: count, reservedBytes: bytes, peakInFlightRequests: value.observedPeak.count,
                          peakReservedBytes: value.observedPeak.bytes, rejections: rejects, maximumInFlightRequests: maximum.count,
                          capacity: ["maximum_bytes": maximum.bytes,
+                             "memory_pressure_admit_permille": Int(memoryPressure.admitPermille()),
                              "pool_free_requests": value.free.count, "pool_free_bytes": value.free.bytes,
                              "worker_free_requests": max(0, ownedCount - count), "worker_free_bytes": max(0, ownedBytes - bytes),
                              "transferring_requests": max(0, maximum.count - ownedCount - value.free.count),
@@ -185,6 +341,19 @@ final class GatewaySendLane: @unchecked Sendable {
     fileprivate func take(_ bytes: Int) -> Bool {
         loop.preconditionInEventLoop()
         guard !retiring, bytes > 0, let pool, bytes <= pool.maximum.bytes else { record(.processBytes); return false }
+        let admitPermille = pool.memoryPressure.admitPermille()
+        if admitPermille < 1_000 {
+            if admitPermille == 0 {
+                record(.processBytes)
+                return false
+            }
+            let perWorkerMax = max(1, pool.maximum.count / pool.workerCount)
+            let throttledLimit = max(1, (perWorkerMax * Int(admitPermille)) / 1_000)
+            if used.count >= throttledLimit {
+                record(.processCount)
+                return false
+            }
+        }
         guard free.count > 0, free.bytes >= bytes else {
             record(free.count == 0 ? .processCount : .processBytes)
             borrow(bytes: bytes)
