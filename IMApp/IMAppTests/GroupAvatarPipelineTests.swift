@@ -173,7 +173,7 @@ struct GroupAvatarPipelineTests {
         let displayedStates = OSAllocatedUnfairLock(initialState: [Bool]())
         let pageScope = AuthorPresentationPageScope(context: .list(UUID()))
         let host = UIHostingController(rootView: NavigationStack {
-            ConversationSettingsView(store: conversation, focusMessage: { _ in })
+            ConversationSettingsView(store: conversation)
         }.environment(\.avatarPipeline, pipeline).environment(\.scenePhase, .active)
             .environment(\.groupAvatarDisplayObservation, { size, hasImage in
                 if size == 52 { displayedStates.withLock { $0.append(hasImage) } }

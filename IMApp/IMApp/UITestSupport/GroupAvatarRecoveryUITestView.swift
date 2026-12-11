@@ -22,7 +22,7 @@ struct GroupAvatarRecoveryUITestView: View {
             case .failed: Text("测试资源初始化失败").accessibilityIdentifier("im.resource-test.failed")
             case .cleaned: Text("测试数据已清理").accessibilityIdentifier("im.resource-test.cleaned")
             case .ready(let fixture):
-                ConversationSettingsView(store: fixture.conversation, focusMessage: { _ in })
+                ConversationSettingsView(store: fixture.conversation)
             }
         }
         .task { await run() }

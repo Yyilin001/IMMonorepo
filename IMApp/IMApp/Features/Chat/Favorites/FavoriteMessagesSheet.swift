@@ -8,48 +8,64 @@ struct FavoriteMessagesSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: ConversationListStore
+    var usesNavigationStack: Bool = true
+    var onSelectFavorite: ((UUID) -> Void)? = nil
     @State private var selected: UUID?
 
-    var body: some View {
-        NavigationStack(path: $favoritesPath) {
-            List {
-                if let feedback = store.favoritesFeedback {
-                    Text(feedback).foregroundStyle(.secondary)
-                    Button("重试") { Task { await store.loadFavorites() } }
-                }
-                if store.favoriteMessages.isEmpty && store.favoritesFeedback == nil {
-                    if store.isLoadingFavorites { ProgressView("正在读取收藏…") }
-                    else { ContentUnavailableView("暂无收藏", systemImage: "star", description: Text("长按消息后选择「收藏」。")) }
-                }
-                ForEach(store.favoriteMessages, id: \.snapshot.id) { item in
-                    Button { selected = item.snapshot.id } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(item.snapshot.sourceName).font(.caption).foregroundStyle(.secondary)
-                            Text(item.snapshot.text.isEmpty ? item.snapshot.attachments.map(\.name).joined(separator: "、") : item.snapshot.text)
-                                .lineLimit(2)
-                            FavoriteStatus(item: item)
-                        }
+    private var favoritesList: some View {
+        List {
+            if let feedback = store.favoritesFeedback {
+                Text(feedback).foregroundStyle(.secondary)
+                Button("重试") { Task { await store.loadFavorites() } }
+            }
+            if store.favoriteMessages.isEmpty && store.favoritesFeedback == nil {
+                if store.isLoadingFavorites { ProgressView("正在读取收藏…") }
+                else { ContentUnavailableView("暂无收藏", systemImage: "star", description: Text("长按消息后选择「收藏」。")) }
+            }
+            ForEach(store.favoriteMessages, id: \.snapshot.id) { item in
+                Button {
+                    if let onSelectFavorite {
+                        onSelectFavorite(item.snapshot.id)
+                    } else {
+                        selected = item.snapshot.id
                     }
-                    .accessibilityHint("查看收藏快照")
-                    .accessibilityIdentifier("im.message.favorite.item.\(item.snapshot.id.uuidString)")
-                    .swipeActions {
-                        Button("删除", role: .destructive) { Task { await store.deleteFavorite(item.snapshot.id) } }
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(item.snapshot.sourceName).font(.caption).foregroundStyle(.secondary)
+                        Text(item.snapshot.text.isEmpty ? item.snapshot.attachments.map(\.name).joined(separator: "、") : item.snapshot.text)
+                            .lineLimit(2)
+                        FavoriteStatus(item: item)
                     }
                 }
-                if store.favoritesNextCursor != nil {
-                    Button("加载更多收藏") { Task { await store.loadMoreFavorites() } }
-                        .disabled(store.isLoadingFavorites)
+                .accessibilityHint("查看收藏快照")
+                .accessibilityIdentifier("im.message.favorite.item.\(item.snapshot.id.uuidString)")
+                .swipeActions {
+                    Button("删除", role: .destructive) { Task { await store.deleteFavorite(item.snapshot.id) } }
                 }
             }
-            .accessibilityIdentifier("im.message.favorites.list")
-            .navigationTitle("收藏")
-            .platformInlineNavigationTitle()
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .navigationDestination(item: $selected) { id in
-                FavoriteDetailPage(id: id, store: store)
+            if store.favoritesNextCursor != nil {
+                Button("加载更多收藏") { Task { await store.loadMoreFavorites() } }
+                    .disabled(store.isLoadingFavorites)
             }
         }
+        .accessibilityIdentifier("im.message.favorites.list")
+        .navigationTitle("收藏")
+        .platformInlineNavigationTitle()
         .task { await store.observeFavorites() }
+    }
+
+    var body: some View {
+        if usesNavigationStack {
+            NavigationStack(path: $favoritesPath) {
+                favoritesList
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+                    .navigationDestination(item: $selected) { id in
+                        FavoriteDetailPage(id: id, store: store)
+                    }
+            }
+        } else {
+            favoritesList
+        }
     }
 }
 
@@ -68,7 +84,7 @@ private struct FavoriteStatus: View {
     }
 }
 
-private struct FavoriteDetailPage: View {
+struct FavoriteDetailPage: View {
     let id: UUID
     let store: ConversationListStore
     @State private var model = FavoriteDetailPageModel()

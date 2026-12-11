@@ -21,14 +21,18 @@ public enum MessageSearchContentFilter: String, CaseIterable, Equatable, Sendabl
     case all
     /// 含附件的消息。
     case media
-    /// 图片消息。
+    /// 图片、动图或视频消息。
+    case visualMedia = "visual_media"
+    /// 图片消息（含动图）。
     case image
     /// 视频消息。
     case video
     /// 文件消息。
     case file
-    /// 语音消息。
+    /// 语音或音频消息。
     case audio
+    /// 含链接的消息。
+    case link
 }
 
 /// 消息搜索游标。
@@ -119,6 +123,10 @@ public struct MessageSearchHit: Equatable, Sendable, Identifiable {
     public let text: String
     /// 消息创建时刻。
     public let createdAt: Date
+    /// 消息携带的媒体展示元数据。
+    public let mediaPresentations: [MediaPresentation]
+    /// 消息携带的富文本格式片段（如链接）。
+    public let entities: [MessageEntity]
 
     /// 命中正文内的 UTF-16 范围。
     public internal(set) var matchRanges: [NSRange] = []
@@ -135,13 +143,17 @@ public struct MessageSearchHit: Equatable, Sendable, Identifiable {
     ///   - senderUserID: 发送者。
     ///   - text: 命中正文。
     ///   - createdAt: 消息创建时刻。
+    ///   - mediaPresentations: 媒体展示元数据，默认为空。
+    ///   - entities: 富文本格式片段，默认为空。
     public init(
         messageID: MessageID,
         roomID: RoomID,
         roomSequence: UInt64,
         senderUserID: UserID,
         text: String,
-        createdAt: Date
+        createdAt: Date,
+        mediaPresentations: [MediaPresentation] = [],
+        entities: [MessageEntity] = []
     ) {
         self.messageID = messageID
         self.roomID = roomID
@@ -149,6 +161,8 @@ public struct MessageSearchHit: Equatable, Sendable, Identifiable {
         self.senderUserID = senderUserID
         self.text = text
         self.createdAt = createdAt
+        self.mediaPresentations = mediaPresentations
+        self.entities = entities
     }
 }
 

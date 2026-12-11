@@ -55,6 +55,7 @@ final class AccountSecurityStore {
 struct AccountSecurityView: View {
     @Environment(\.dismiss) private var dismiss
     private let client: PasswordLifecycleClient
+    private let isModal: Bool
     private let passwordChanged: @MainActor @Sendable () async -> Void
     @State private var store: AccountSecurityStore?
     @State private var action: PasswordLifecycleAction
@@ -67,8 +68,10 @@ struct AccountSecurityView: View {
     @State private var operation: Task<Void, Never>?
 
     init(client: PasswordLifecycleClient, initialAction: PasswordLifecycleAction = .change,
+         isModal: Bool = true,
          passwordChanged: @escaping @MainActor @Sendable () async -> Void = {}) {
         self.client = client
+        self.isModal = isModal
         self.passwordChanged = passwordChanged
         _action = State(initialValue: initialAction)
     }
@@ -177,7 +180,14 @@ struct AccountSecurityView: View {
         .disabled(currentState == .working || operation != nil)
         .navigationTitle("账号安全")
         .platformInlineNavigationTitle()
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(currentState == .working) } }
+        .toolbar {
+            if isModal {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.disabled(currentState == .working)
+                }
+            }
+        }
+        .navigationBarBackButtonHidden(!isModal && currentState == .working)
         .interactiveDismissDisabled(currentState == .working)
         .onChange(of: action) { _, _ in
             current = ""; next = ""; confirmation = ""; code = ""; savedCode = false

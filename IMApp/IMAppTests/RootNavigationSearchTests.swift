@@ -1,4 +1,5 @@
 #if os(iOS)
+import IMCore
 import SwiftUI
 import Testing
 import UIKit
@@ -39,9 +40,9 @@ struct RootNavigationSearchTests {
                 .navigationBarTitleDisplayMode(.inline)
                 .background {
                     if tab == 0 {
-                        Color.clear.platformSearchable(text: $query0, prompt: "搜索会话或聊天记录")
+                        Color.clear.platformSearchable(text: $query0, prompt: "搜索会话或聊天记录", alwaysVisible: true)
                     } else if tab == 1 {
-                        Color.clear.platformSearchable(text: $query1, prompt: "搜索好友")
+                        Color.clear.platformSearchable(text: $query1, prompt: "搜索好友", alwaysVisible: true)
                     }
                 }
                 .navigationDestination(for: String.self) { title in
@@ -81,12 +82,14 @@ struct RootNavigationSearchTests {
         #expect(!nav.isNavigationBarHidden)
         #expect(rootVC.navigationItem.searchController != nil)
         #expect(rootVC.navigationItem.searchController?.searchBar.placeholder == "搜索会话或聊天记录")
+        #expect(rootVC.navigationItem.hidesSearchBarWhenScrolling == false)
 
         tabBinding?.wrappedValue = 1
         try await Task.sleep(for: .milliseconds(200))
         print("TAB1 navHidden=\(nav.isNavigationBarHidden) searchController=\(String(describing: rootVC.navigationItem.searchController)) placeholder=\(rootVC.navigationItem.searchController?.searchBar.placeholder ?? "nil")")
         #expect(rootVC.navigationItem.searchController != nil)
         #expect(rootVC.navigationItem.searchController?.searchBar.placeholder == "搜索好友")
+        #expect(rootVC.navigationItem.hidesSearchBarWhenScrolling == false)
 
         tabBinding?.wrappedValue = 2
         try await Task.sleep(for: .milliseconds(200))
@@ -102,6 +105,42 @@ struct RootNavigationSearchTests {
         #expect(!nav.isNavigationBarHidden)
 
         window.isHidden = true
+    }
+
+    @Test("个人页路由压栈与返回保持全局栈深度一致")
+    func accountRoutesPushAndPopOnRootNavigation() {
+        let navigation = RootNavigationStore()
+        navigation.select(.account)
+
+        navigation.push(AccountRoute.favorites)
+        navigation.push(AccountRoute.favoriteDetail(UUID()))
+        #expect(navigation.selectedTab == .account)
+        #expect(navigation.path.count == 2)
+
+        navigation.popLast()
+        #expect(navigation.path.count == 1)
+
+        navigation.popLast()
+        #expect(navigation.path.count == 0)
+
+        for route in [AccountRoute.privacy, .deviceSessions, .accountSecurity, .settings] {
+            navigation.push(route)
+            #expect(navigation.path.count == 1)
+            navigation.popLast()
+            #expect(navigation.path.count == 0)
+        }
+    }
+
+    @Test("会话设置压栈聊天搜索后可一次性回退两层回到聊天室")
+    func chatSearchPopTwoReturnsToConversation() {
+        let navigation = RootNavigationStore()
+        navigation.push(ConversationRoute(roomID: .init(uuid: UUID())))
+        navigation.push(ConversationDetailDestination.settings)
+        navigation.push(ConversationDetailDestination.chatSearch)
+        #expect(navigation.path.count == 3)
+
+        navigation.pop(2)
+        #expect(navigation.path.count == 1)
     }
 }
 #endif

@@ -338,8 +338,45 @@ struct MessageSearchTests {
 
         let images = try await store.messageSearch.searchMessages(.init(query: "", scope: .room(roomID), contentFilter: .image))
         #expect(images.hits.map(\.messageID) == [imageMessage])
+        #expect(images.hits.first?.mediaPresentations.first?.kind == .image)
         let senderFiles = try await store.messageSearch.searchMessages(.init(query: "", scope: .room(roomID), contentFilter: .media, senderUserID: fileSender))
         #expect(senderFiles.hits.map(\.messageID) == [fileMessage])
+        #expect(senderFiles.hits.first?.mediaPresentations.first?.kind == .file)
+    }
+
+    @Test("visualMedia and link filters support category browsing and keyword queries")
+    func visualMediaAndLinkFilters() async throws {
+        let store = try makeStore()
+        let roomID = RoomID(uuid: UUID())
+        let sender = UserID(uuid: UUID())
+        let imageMsg = MessageID(uuid: UUID())
+        let videoMsg = MessageID(uuid: UUID())
+        let fileMsg = MessageID(uuid: UUID())
+        let linkMsg = MessageID(uuid: UUID())
+        let secondLinkMsg = MessageID(uuid: UUID())
+        let plainTextMsg = MessageID(uuid: UUID())
+        try await applyRoomEvents(store, records: [
+            mediaRoomEvent(sourceEvent: UUID().uuidString, roomID: roomID, senderID: sender, messageID: imageMsg, roomSequence: 1, mediaID: UUID().uuidString, kind: "image"),
+            mediaRoomEvent(sourceEvent: UUID().uuidString, roomID: roomID, senderID: sender, messageID: videoMsg, roomSequence: 2, mediaID: UUID().uuidString, kind: "video"),
+            mediaRoomEvent(sourceEvent: UUID().uuidString, roomID: roomID, senderID: sender, messageID: fileMsg, roomSequence: 3, mediaID: UUID().uuidString, kind: "file"),
+            acceptedRoomEvent(sourceEvent: UUID().uuidString, roomID: roomID, senderID: sender, messageID: linkMsg, roomSequence: 4, text: "查看文档 https://developer.apple.com/documentation/swiftui", createdAtMilliseconds: 1_750_000_004_000),
+            acceptedRoomEvent(sourceEvent: UUID().uuidString, roomID: roomID, senderID: sender, messageID: plainTextMsg, roomSequence: 5, text: "普通纯文本消息", createdAtMilliseconds: 1_750_000_005_000),
+            acceptedRoomEvent(sourceEvent: UUID().uuidString, roomID: roomID, senderID: sender, messageID: secondLinkMsg, roomSequence: 6, text: "仓库地址 https://github.com/example/im", createdAtMilliseconds: 1_750_000_006_000)
+        ])
+        try await store.messageSearch.rebuildMessageSearchIndex()
+
+        let visuals = try await store.messageSearch.searchMessages(.init(query: "", scope: .room(roomID), contentFilter: .visualMedia))
+        #expect(visuals.hits.map(\.messageID) == [videoMsg, imageMsg])
+        #expect(visuals.hits.map { $0.mediaPresentations.first?.kind } == [.video, .image])
+
+        let firstLinkPage = try await store.messageSearch.searchMessages(.init(query: "", scope: .room(roomID), contentFilter: .link, limit: 1))
+        #expect(firstLinkPage.hits.map(\.messageID) == [secondLinkMsg])
+        let cursor = try #require(firstLinkPage.nextCursor)
+        let secondLinkPage = try await store.messageSearch.searchMessages(.init(query: "", scope: .room(roomID), contentFilter: .link, limit: 1, cursor: cursor))
+        #expect(secondLinkPage.hits.map(\.messageID) == [linkMsg])
+
+        let filteredLinks = try await store.messageSearch.searchMessages(.init(query: "apple", scope: .room(roomID), contentFilter: .link))
+        #expect(filteredLinks.hits.map(\.messageID) == [linkMsg])
     }
 
     @Test("sender-only search preserves room scope, media results and cursor ownership")
@@ -542,7 +579,13 @@ struct MessageSearchTests {
     }
 
     private func mediaRoomEvent(sourceEvent: String, roomID: RoomID, senderID: UserID, messageID: MessageID, roomSequence: UInt64, mediaID: String, kind: String) throws -> ClientSyncRecord {
-        let contentType = kind == "image" ? "image/jpeg" : "application/octet-stream"
+        let contentType: String = switch kind {
+        case "image": "image/jpeg"
+        case "animated_image": "image/gif"
+        case "video": "video/mp4"
+        case "audio": "audio/mp4"
+        default: "application/octet-stream"
+        }
         let descriptor = try resourceDescriptorFixture(room: roomID.rawValue, media: mediaID, contentType: contentType, bytes: 1)
         let presentationKind = try #require(MediaPresentation.Kind(rawValue: kind))
         let presentation = try MediaPresentation(

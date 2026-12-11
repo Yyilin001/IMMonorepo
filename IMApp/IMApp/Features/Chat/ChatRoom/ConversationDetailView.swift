@@ -9,7 +9,6 @@ import UniformTypeIdentifiers
 struct ConversationDetailView: View {
     @State private var groupCapabilityPath = NavigationPath()
 
-    private enum Destination: Hashable { case settings }
     private enum PresentedDetailSheet: Identifiable {
         case groupReadReceipts(ConversationMessageItem)
         case edit(ConversationMessageItem)
@@ -278,11 +277,14 @@ struct ConversationDetailView: View {
         .pageSurface()
         .navigationTitle(store.isGroupConversation ? store.title : "会话")
         .platformInlineNavigationTitle()
-        .navigationDestination(for: Destination.self) { destination in
+        .navigationDestination(for: ConversationDetailDestination.self) { destination in
             switch destination {
             case .settings:
-                ConversationSettingsView(store: store, groupInvitationStore: groupInvitationStore,
-                    focusMessage: { focusedMessageID = $0 })
+                ConversationSettingsView(store: store, groupInvitationStore: groupInvitationStore)
+            case .chatSearch:
+                ConversationChatSearchView(detailStore: store) { hit in
+                    focusMessageAndReturn(hit.messageID.rawValue)
+                }
             }
         }
         .toolbar {
@@ -426,6 +428,16 @@ struct ConversationDetailView: View {
             guard let focusedMessageID else { return }
             await store.loadTimeline(containing: focusedMessageID)
         }
+    }
+
+    private func focusMessageAndReturn(_ messageID: String) {
+        if focusedMessageID == messageID {
+            focusedMessageID = nil
+            Task { @MainActor in focusedMessageID = messageID }
+        } else {
+            focusedMessageID = messageID
+        }
+        userContext?.navigation.pop(2)
     }
 
     private func groupCapabilityTitle(_ action:GroupCapabilityAction) -> String {
@@ -762,7 +774,7 @@ struct ConversationDetailView: View {
             }
         } else {
             ToolbarItem(placement: .platformTopBarTrailing) {
-                NavigationLink(value: Destination.settings) { Image(systemName: "ellipsis") }
+                NavigationLink(value: ConversationDetailDestination.settings) { Image(systemName: "ellipsis") }
                 .accessibilityLabel("会话设置")
                 .accessibilityIdentifier("im.conversation.detail.tools")
             }

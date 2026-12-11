@@ -68,6 +68,9 @@ actor MessageSearchReader {
                                                    content: request.contentFilter, sender: request.senderUserID, tokens: query.encodedPhrase)
         var cursor = request.cursor
         if let cursor, cursor.context != context { throw MessageSearchError.cursorDoesNotMatchScope }
+        if request.contentFilter == .link && query.isEmpty {
+            return try await linkPage(request, generation: generation, context: context, initialCursor: cursor)
+        }
         var watermark = cursor?.watermark
         var hits: [MessageSearchHit] = []
         let batchSize = max(128, request.limit * 2)
@@ -104,7 +107,12 @@ actor MessageSearchReader {
             }
             watermark = batch.0
             let candidates = batch.1
-            let messages = try await Self.currentMessages(candidates, generation: generation, primary: primaryStatePool)
+            let messages = try await Self.currentMessages(
+                candidates,
+                generation: generation,
+                requireLink: request.contentFilter == .link,
+                primary: primaryStatePool
+            )
             scanned += candidates.count
             for (i, candidate) in candidates.enumerated() {
                 try lifetime.check()
@@ -128,7 +136,145 @@ actor MessageSearchReader {
         return .init(hits: hits, nextCursor: scanned == budget ? cursor : nil)
     }
 
-    private static func currentMessages(_ candidates: [IndexedCandidate], generation: Int64, primary: DatabasePool) async throws -> [String: MessageSearchHit] {
+    private func linkPage(
+        _ request: MessageSearchRequest,
+        generation: Int64,
+        context: MessageSearchCursor.Context,
+        initialCursor: MessageSearchCursor?
+    ) async throws -> MessageSearchPage {
+        guard let searchPool else { throw MessageSearchError.indexUnavailable(.building) }
+        let firstWatermark = initialCursor?.watermark
+        let bound: Int64
+        do {
+            bound = try await searchPool.read { db in
+                guard let state = try Row.fetchOne(db, sql: "SELECT generation, commit_sequence FROM search_publication WHERE singleton = 1"),
+                      try GRDBLocalSyncStore.searchInteger(state, "generation") == generation else {
+                    throw DamagedSearchIndex(generation: generation)
+                }
+                let raw: DatabaseValue = state["commit_sequence"]
+                guard case .int64(let sequence) = raw.storage, sequence >= 0 else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
+                let resolved = firstWatermark ?? sequence
+                guard resolved >= 0, resolved <= sequence else {
+                    throw MessageSearchError.cursorDoesNotMatchScope
+                }
+                return resolved
+            }
+        } catch let error as DatabaseError {
+            if error.resultCode == .SQLITE_ERROR,
+               (try? await searchPool.read { try GRDBLocalSyncStore.isCurrentSearchSchema($0) }) == false {
+                throw DamagedSearchIndex(generation: generation)
+            }
+            if error.resultCode == .SQLITE_CORRUPT || error.resultCode == .SQLITE_NOTADB {
+                throw DamagedSearchIndex(generation: generation)
+            }
+            throw error
+        }
+
+        struct DecodedLinkRow: Sendable {
+            let candidate: IndexedCandidate
+            let hit: MessageSearchHit?
+        }
+
+        var cursor = initialCursor
+        var hits: [MessageSearchHit] = []
+        let batchSize = max(64, request.limit * 2)
+        let budget = max(512, min(2000, request.limit * 20))
+        var scanned = 0
+        while scanned < budget {
+            try lifetime.check()
+            let limit = min(batchSize, budget - scanned)
+            let previous = cursor
+            let decodedRows = try await primaryStatePool.read { db -> [DecodedLinkRow] in
+                guard try GRDBLocalSyncStore.readMessageSearchIndexState(db: db) == .ready,
+                      try GRDBLocalSyncStore.messageSearchIndexGeneration(db: db) == generation else {
+                    throw MessageSearchError.indexUnavailable(.building)
+                }
+                var clauses = [
+                    "is_withdrawn = 0",
+                    "(entities LIKE '%\"link\"%' OR lower(text_body) LIKE '%http://%' OR lower(text_body) LIKE '%https://%')"
+                ]
+                var arguments: [DatabaseValueConvertible] = []
+                switch request.scope {
+                case .room(let roomID):
+                    clauses.append("room_id = ?")
+                    arguments.append(roomID.rawValue)
+                case .allMessages:
+                    break
+                case .sender(let userID):
+                    clauses.append("sender_user_id = ?")
+                    arguments.append(userID.rawValue)
+                }
+                if let senderUserID = request.senderUserID {
+                    clauses.append("sender_user_id = ?")
+                    arguments.append(senderUserID.rawValue)
+                }
+                let base = """
+                    SELECT message_id, message_revision, room_id, room_sequence, sender_user_id, server_created_at, text_body, media_presentations, entities
+                    FROM message_projections
+                    WHERE \(clauses.joined(separator: " AND "))
+                    """
+                let rows: [Row]
+                switch (request.scope, previous?.storage) {
+                case (.room, nil):
+                    arguments.append(limit)
+                    rows = try Row.fetchAll(db, sql: base + " ORDER BY room_sequence DESC, message_id DESC LIMIT ?", arguments: StatementArguments(arguments))
+                case (.room, .room(_, let sequence, let messageID)):
+                    arguments += [try GRDBLocalSyncStore.storageInteger(sequence), try GRDBLocalSyncStore.storageInteger(sequence), messageID.rawValue, limit]
+                    rows = try Row.fetchAll(db, sql: base + " AND (room_sequence < ? OR (room_sequence = ? AND message_id < ?)) ORDER BY room_sequence DESC, message_id DESC LIMIT ?", arguments: StatementArguments(arguments))
+                case (.allMessages, nil), (.sender, nil):
+                    arguments.append(limit)
+                    rows = try Row.fetchAll(db, sql: base + " ORDER BY server_created_at DESC, message_id DESC LIMIT ?", arguments: StatementArguments(arguments))
+                case (.allMessages, .global(let createdAt, let messageID)), (.sender, .global(let createdAt, let messageID)):
+                    arguments += [createdAt.timeIntervalSince1970, createdAt.timeIntervalSince1970, messageID.rawValue, limit]
+                    rows = try Row.fetchAll(db, sql: base + " AND (server_created_at < ? OR (server_created_at = ? AND message_id < ?)) ORDER BY server_created_at DESC, message_id DESC LIMIT ?", arguments: StatementArguments(arguments))
+                default:
+                    throw MessageSearchError.cursorDoesNotMatchScope
+                }
+                return try rows.map { row in
+                    let candidate = try Self.searchCandidate(row)
+                    let text = row["text_body"] as String? ?? ""
+                    let mediaPresentations = try GRDBLocalSyncStore.decodeMediaPresentations(row["media_presentations"] as String? ?? "[]")
+                    let entities = try GRDBLocalSyncStore.decodeEntities(row["entities"] as String? ?? "[]", text: text)
+                    let hit: MessageSearchHit? = Self.containsLink(text: text, entities: entities)
+                        ? try MessageSearchHit(
+                            messageID: candidate.messageID,
+                            roomID: candidate.roomID,
+                            roomSequence: candidate.roomSequence,
+                            senderUserID: .init(row["sender_user_id"] as String),
+                            text: text,
+                            createdAt: candidate.createdAt,
+                            mediaPresentations: mediaPresentations,
+                            entities: entities
+                        )
+                        : nil
+                    return DecodedLinkRow(candidate: candidate, hit: hit)
+                }
+            }
+            scanned += decodedRows.count
+            for (index, item) in decodedRows.enumerated() {
+                try lifetime.check()
+                cursor = Self.searchCursor(for: item.candidate, watermark: bound, context: context)
+                guard let hit = item.hit else { continue }
+                hits.append(hit)
+                if hits.count == request.limit {
+                    try lifetime.check()
+                    return .init(hits: hits, nextCursor: index + 1 < decodedRows.count || decodedRows.count == limit ? cursor : nil)
+                }
+            }
+            if decodedRows.count < limit { break }
+        }
+        try lifetime.check()
+        return .init(hits: hits, nextCursor: scanned == budget ? cursor : nil)
+    }
+
+    private static func currentMessages(
+        _ candidates: [IndexedCandidate],
+        generation: Int64,
+        requireLink: Bool,
+        primary: DatabasePool
+    ) async throws -> [String: MessageSearchHit] {
         try await primary.read { db in
             guard try GRDBLocalSyncStore.readMessageSearchIndexState(db: db) == .ready,
                   try GRDBLocalSyncStore.messageSearchIndexGeneration(db: db) == generation else {
@@ -138,7 +284,7 @@ actor MessageSearchReader {
             let expected = Dictionary(uniqueKeysWithValues: candidates.map { ($0.messageID.rawValue, $0) })
             let ids = Array(expected.keys)
             let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
-            let rows = try Row.fetchAll(db, sql: "SELECT message_id,message_revision,room_id,room_sequence,sender_user_id,server_created_at,text_body FROM message_projections WHERE is_withdrawn=0 AND message_id IN (\(placeholders))", arguments: StatementArguments(ids))
+            let rows = try Row.fetchAll(db, sql: "SELECT message_id,message_revision,room_id,room_sequence,sender_user_id,server_created_at,text_body,media_presentations,entities FROM message_projections WHERE is_withdrawn=0 AND message_id IN (\(placeholders))", arguments: StatementArguments(ids))
             var result: [String: MessageSearchHit] = [:]
             for row in rows {
                 let id: String = row["message_id"]
@@ -146,10 +292,41 @@ actor MessageSearchReader {
                       row["room_id"] as String == item.roomID.rawValue,
                       UInt64(try GRDBLocalSyncStore.searchInteger(row, "room_sequence")) == item.roomSequence,
                       Date(timeIntervalSince1970: row["server_created_at"]) == item.createdAt else { continue }
-                result[id] = try MessageSearchHit(messageID: item.messageID, roomID: item.roomID, roomSequence: item.roomSequence,
-                    senderUserID: .init(row["sender_user_id"] as String), text: row["text_body"] as String? ?? "", createdAt: item.createdAt)
+                let text = row["text_body"] as String? ?? ""
+                let mediaPresentations = try GRDBLocalSyncStore.decodeMediaPresentations(row["media_presentations"] as String? ?? "[]")
+                let entities = try GRDBLocalSyncStore.decodeEntities(row["entities"] as String? ?? "[]", text: text)
+                if requireLink && !containsLink(text: text, entities: entities) { continue }
+                result[id] = try MessageSearchHit(
+                    messageID: item.messageID,
+                    roomID: item.roomID,
+                    roomSequence: item.roomSequence,
+                    senderUserID: .init(row["sender_user_id"] as String),
+                    text: text,
+                    createdAt: item.createdAt,
+                    mediaPresentations: mediaPresentations,
+                    entities: entities
+                )
             }
             return result
+        }
+    }
+
+    private static func containsLink(text: String, entities: [MessageEntity]) -> Bool {
+        if entities.contains(where: { $0.kind == .link && $0.linkURL != nil }) {
+            return true
+        }
+        let lowered = text.lowercased()
+        guard lowered.contains("http://") || lowered.contains("https://") else { return false }
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return false
+        }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return detector.matches(in: text, options: [], range: range).contains { match in
+            guard let url = match.url,
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = url.host, !host.isEmpty else { return false }
+            return true
         }
     }
 
@@ -181,9 +358,13 @@ actor MessageSearchReader {
         }
         if let senderUserID = request.senderUserID { clauses.append("d.sender_user_id = ?"); arguments.append(senderUserID.rawValue) }
         switch request.contentFilter {
-        case .all: break
+        case .all, .link: break
         case .media: clauses.append("json_array_length(d.media_presentations) > 0")
-        case .image, .video, .file, .audio:
+        case .visualMedia:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(d.media_presentations) WHERE json_extract(json_each.value, '$.kind') IN ('image', 'animated_image', 'video'))")
+        case .image:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(d.media_presentations) WHERE json_extract(json_each.value, '$.kind') IN ('image', 'animated_image'))")
+        case .video, .file, .audio:
             clauses.append("EXISTS (SELECT 1 FROM json_each(d.media_presentations) WHERE json_extract(json_each.value, '$.kind') = ?)")
             arguments.append(request.contentFilter.rawValue)
         }

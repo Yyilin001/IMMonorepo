@@ -47,6 +47,12 @@ final class RootNavigationStore {
         path.removeLast()
     }
 
+    func pop(_ count: Int) {
+        let clamped = min(max(0, count), path.count)
+        guard clamped > 0 else { return }
+        path.removeLast(clamped)
+    }
+
     func reset() {
         path = NavigationPath()
         conversationAction = nil

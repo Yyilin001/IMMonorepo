@@ -13,6 +13,12 @@ struct ConversationMessageSearchRoute: Hashable {
     let initialQuery: String
 }
 
+/// Secondary routes pushed from an open conversation detail view.
+enum ConversationDetailDestination: Hashable {
+    case settings
+    case chatSearch
+}
+
 /// Local conversation identity remains distinct from a server room identifier.
 struct LocalDirectConversationRoute: Hashable {
     let operationID: DirectRoomOperationID

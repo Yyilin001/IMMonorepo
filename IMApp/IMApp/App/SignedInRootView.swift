@@ -5,13 +5,7 @@ import SwiftUI
 import UserNotifications
 
 struct SignedInRootView: View {
-    @State private var deviceSessionsPath = NavigationPath()
-
     @State private var publicIdentityPath = NavigationPath()
-
-    @State private var privacySettingsPath = NavigationPath()
-
-    @State private var accountSecurityPath = NavigationPath()
 
     #if DEBUG
     @State private var conversationSimulator = ConversationListSimulator()
@@ -27,26 +21,11 @@ struct SignedInRootView: View {
         let route: ConversationRoute?
         let isActive: Bool
     }
-    private enum PresentedSettingsSheet: String, Identifiable {
-        case accountSecurity
-        case privacy
+    private enum PresentedSheet: String, Identifiable {
         case publicIdentity
-        case deviceSessions
-        case favorites
-
-        var id: String { rawValue }
-    }
-
-    private enum PresentedSheet: Identifiable {
-        case settings(PresentedSettingsSheet)
         case joinGroup
 
-        var id: String {
-            switch self {
-            case .settings(let sheet): "settings-" + sheet.rawValue
-            case .joinGroup: "join-group"
-            }
-        }
+        var id: String { rawValue }
     }
 
     let appStore: AppStore
@@ -62,22 +41,22 @@ struct SignedInRootView: View {
     let passwordLifecycleClient: PasswordLifecycleClient?
     let signOut: @MainActor @Sendable () async -> Void
     @State private var signOutTask: Task<Void, Never>?
-    @State private var presentedSettingsSheet: PresentedSettingsSheet?
+    @State private var isPresentingPublicIdentity = false
 
     private var presentedSheetBinding: Binding<PresentedSheet?> {
         Binding(
             get: {
                 if groupInvitationStore?.isPresentingJoin == true { return .joinGroup }
-                return presentedSettingsSheet.map(PresentedSheet.settings)
+                return isPresentingPublicIdentity ? .publicIdentity : nil
             },
             set: { value in
                 switch value {
-                case .settings(let sheet):
-                    presentedSettingsSheet = sheet
+                case .publicIdentity:
+                    isPresentingPublicIdentity = true
                 case .joinGroup:
                     break
                 case nil:
-                    presentedSettingsSheet = nil
+                    isPresentingPublicIdentity = false
                     if groupInvitationStore?.isPresentingJoin == true {
                         groupInvitationStore?.dismissJoin()
                     }
@@ -173,19 +152,12 @@ struct SignedInRootView: View {
                     canOpenPublicIdentity: publicIdentitySettingsStore != nil,
                     canOpenDevices: deviceSessionsStore != nil,
                     canOpenSecurity: passwordLifecycleClient != nil,
-                    openPublicIdentity: { presentedSettingsSheet = .publicIdentity },
-                    openDevices: { presentedSettingsSheet = .deviceSessions },
-                    openPrivacy: { presentedSettingsSheet = .privacy },
-                    openSecurity: { presentedSettingsSheet = .accountSecurity },
-                    openFavorites: { presentedSettingsSheet = .favorites },
-                    signOut: {
-                        guard signOutTask == nil else { return }
-                        signOutTask = Task {
-                            await signOut()
-                            guard !Task.isCancelled else { return }
-                            signOutTask = nil
-                        }
-                    }
+                    openPublicIdentity: { isPresentingPublicIdentity = true },
+                    openDevices: { rootNavigation.push(AccountRoute.deviceSessions) },
+                    openPrivacy: { rootNavigation.push(AccountRoute.privacy) },
+                    openSecurity: { rootNavigation.push(AccountRoute.accountSecurity) },
+                    openFavorites: { rootNavigation.push(AccountRoute.favorites) },
+                    openSettings: { rootNavigation.push(AccountRoute.settings) }
                 )
                 .task { await publicIdentitySettingsStore?.load() }
                 .tabItem { Label("我的", systemImage: "person.crop.circle") }
@@ -198,10 +170,15 @@ struct SignedInRootView: View {
                     Color.clear.platformSearchable(
                         text: $conversationQuery,
                         isPresented: $isConversationSearchPresented,
-                        prompt: "搜索会话或聊天记录"
+                        prompt: "搜索会话或聊天记录",
+                        alwaysVisible: true
                     )
                 } else if rootNavigation.selectedTab == .contacts {
-                    Color.clear.platformSearchable(text: $contactsStore.searchQuery, prompt: "搜索好友")
+                    Color.clear.platformSearchable(
+                        text: $contactsStore.searchQuery,
+                        prompt: "搜索好友",
+                        alwaysVisible: true
+                    )
                 }
             }
             .onChange(of: rootNavigation.selectedTab) { _, tab in
@@ -263,6 +240,46 @@ struct SignedInRootView: View {
                     UserProfileSheet(key: .init(userID: userID, context: .relationship), usesNavigationStack: false)
                 }
             }
+            .navigationDestination(for: AccountRoute.self) { route in
+                switch route {
+                case .favorites:
+                    FavoriteMessagesSheet(store: conversationStore, usesNavigationStack: false) { favoriteID in
+                        rootNavigation.push(AccountRoute.favoriteDetail(favoriteID))
+                    }
+                case .favoriteDetail(let id):
+                    FavoriteDetailPage(id: id, store: conversationStore)
+                case .privacy:
+                    PrivacySettingsView(
+                        store: privacySettingsStore,
+                        userBlockSettingsStore: userBlockSettingsStore
+                    )
+                case .deviceSessions:
+                    if let deviceSessionsStore {
+                        DeviceSessionsView(
+                            store: deviceSessionsStore,
+                            exitConfirmation: appStore.deviceRevocationPresentation,
+                            retryExitConfirmation: { await appStore.retryDeviceRevocation() }
+                        )
+                    }
+                case .accountSecurity:
+                    if let passwordLifecycleClient {
+                        AccountSecurityView(
+                            client: passwordLifecycleClient,
+                            isModal: false,
+                            passwordChanged: signOut
+                        )
+                    }
+                case .settings:
+                    AccountSettingsView(isSigningOut: signOutTask != nil) {
+                        guard signOutTask == nil else { return }
+                        signOutTask = Task {
+                            await signOut()
+                            guard !Task.isCancelled else { return }
+                            signOutTask = nil
+                        }
+                    }
+                }
+            }
             .task(id: InvitationPresentationKey(url: pendingGroupInvitationURL, isActive: scenePhase == .active)) {
                 guard scenePhase == .active,
                       let url = pendingGroupInvitationURL, let invitations = groupInvitationStore else { return }
@@ -279,7 +296,7 @@ struct SignedInRootView: View {
             }
             .task(id: NotificationPresentationKey(route: appStore.pendingNotificationRoute, isActive: scenePhase == .active)) {
                 guard scenePhase == .active, let target = appStore.pendingNotificationRoute else { return }
-                presentedSettingsSheet = nil
+                isPresentingPublicIdentity = false
                 rootNavigation.showConversation(target)
                 appStore.consumePendingNotificationRoute(target)
             }
@@ -298,55 +315,17 @@ struct SignedInRootView: View {
                 switch sheet {
                 case .joinGroup:
                     if let groupInvitationStore { GroupJoinSheet(store: groupInvitationStore) }
-                case .settings(let sheet):
-                    switch sheet {
-                case .favorites:
-                    FavoriteMessagesSheet(store: conversationStore)
-                case .accountSecurity:
-                    if let passwordLifecycleClient {
-                        NavigationStack(path: $accountSecurityPath) { AccountSecurityView(client: passwordLifecycleClient, passwordChanged: signOut) }
-                    }
-                case .privacy:
-                    NavigationStack(path: $privacySettingsPath) {
-                        PrivacySettingsView(
-                            store: privacySettingsStore,
-                            userBlockSettingsStore: userBlockSettingsStore
-                        )
-                            .toolbar {
-                                ToolbarItem(placement: .confirmationAction) {
-                                    Button("完成") { presentedSettingsSheet = nil }
-                                        .accessibilityIdentifier("im.privacy.done")
-                                }
-                            }
-                    }
                 case .publicIdentity:
                     if let publicIdentitySettingsStore {
                         NavigationStack(path: $publicIdentityPath) {
                             PublicIdentitySettingsView(store: publicIdentitySettingsStore)
                                 .toolbar {
                                     ToolbarItem(placement: .confirmationAction) {
-                                        Button("完成") { presentedSettingsSheet = nil }
+                                        Button("完成") { isPresentingPublicIdentity = false }
                                             .accessibilityIdentifier("im.identity.done")
                                     }
                                 }
                         }
-                    }
-                case .deviceSessions:
-                    if let deviceSessionsStore {
-                        NavigationStack(path: $deviceSessionsPath) {
-                            DeviceSessionsView(
-                                store: deviceSessionsStore,
-                                exitConfirmation: appStore.deviceRevocationPresentation,
-                                retryExitConfirmation: { await appStore.retryDeviceRevocation() }
-                            )
-                                .toolbar {
-                                    ToolbarItem(placement: .confirmationAction) {
-                                        Button("完成") { presentedSettingsSheet = nil }
-                                            .accessibilityIdentifier("im.device-sessions.done")
-                                    }
-                                }
-                        }
-                    }
                     }
                 }
             }

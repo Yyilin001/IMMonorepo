@@ -139,9 +139,9 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             "陌生人消息接收开关必须可由辅助技术定位并操作。"
         )
         try auditPrivacySettingsSurface(in: app)
-        let done = app.buttons["im.privacy.done"]
-        XCTAssertTrue(done.exists)
-        done.tap()
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.exists)
+        back.tap()
         app.tabBars.buttons["消息"].tap()
         XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 5))
         XCTAssertTrue(accountMenu.waitForExistence(timeout: 10))
@@ -818,8 +818,9 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             2,
             "同一账号在第二台安装登录后，设备清单必须显示两个独立设备会话。"
         )
-        XCTAssertTrue(app.buttons["im.device-sessions.done"].isHittable)
-        app.buttons["im.device-sessions.done"].tap()
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.isHittable)
+        back.tap()
         app.tabBars.buttons["消息"].tap()
 
         tapConversationTool("im.conversation.refresh", in: app, timeout: 10)
@@ -910,9 +911,9 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             let disabled = expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: toggle)
             wait(for: [disabled], timeout: 45)
         }
-        let done = app.buttons["im.privacy.done"]
-        XCTAssertTrue(done.isHittable)
-        done.tap()
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.isHittable)
+        back.tap()
         app.tabBars.buttons["消息"].tap()
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
@@ -949,7 +950,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             let disabled = expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: toggle)
             wait(for: [disabled], timeout: 30)
         }
-        app.buttons["im.privacy.done"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
         app.tabBars.buttons["消息"].tap()
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
@@ -1694,6 +1695,10 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         }
         func signOut() {
             app.tabBars.buttons["我的"].tap()
+            let settings = app.buttons["im.settings.open"]
+            if !settings.isHittable { app.swipeUp() }
+            XCTAssertTrue(settings.waitForExistence(timeout: 10) && settings.isHittable)
+            settings.tap()
             let signOut = app.buttons["im.sign-out"]
             if !signOut.isHittable { app.swipeUp() }
             XCTAssertTrue(signOut.waitForExistence(timeout: 10) && signOut.isHittable)

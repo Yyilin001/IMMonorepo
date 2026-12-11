@@ -138,10 +138,14 @@ struct UserProfileSheet: View {
     let usesNavigationStack: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.userInteractionContext) private var context
+    @Environment(\.colorScheme) private var colorScheme
     @State private var identity: PublicIdentity?
     @State private var actions: UserProfileActionStore?
     @State private var confirmation: SocialOperationAction?
     @State private var nameEditor: NameEditorStore?
+    @State private var previewAvatar: PlatformImage?
+    @State private var copiedHandle = false
+    @State private var copyResetTask: Task<Void, Never>?
     @State private var pageID = UUID()
     @State private var messageTask: Task<Void, Never>?
     @State private var messageFeedback: String?
@@ -181,123 +185,548 @@ struct UserProfileSheet: View {
         .onDisappear {
             messageTask?.cancel()
             messageTask = nil
+            copyResetTask?.cancel()
+            copyResetTask = nil
         }
     }
+
+    private var friendContactItem: ContactListItem? {
+        guard let item = context?.contacts.item(userID: key.userID.rawValue),
+              item.relationship == .friend else { return nil }
+        return item
+    }
+
     private var profileContent: some View {
-        Group {
-            List {
-                Section {
-                    ProfilePresentationView(key: key, size: 72) { profile in
-                        HStack(alignment: .center, spacing: 16) {
-                            ProfileAvatar(user: profile, size: 72)
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text(profile.name ?? knownIdentity?.displayName ?? "资料暂不可用")
-                                    .font(.title3.weight(.semibold))
-                                Text(profile.identity?.handle.description ?? "公开 ID 暂不可用")
-                                    .accessibilityIdentifier("im.user.public-handle")
-                                    .onChange(of: profile.identity, initial: true) { _, value in identity = value }
-                                    .font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
-                                if let actions, actions.relationship != nil {
-                                    Text(actions.relationshipTitle)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                        .accessibilityIdentifier("im.user.relationship")
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(.vertical, 12)
-                    .listRowSeparator(.hidden)
-                    if knownIdentity != nil, context != nil, actions?.relationship != .blocked {
-                        messageAction
-                            .listRowSeparator(.hidden)
-                    }
-                } footer: {
+        ScrollView {
+            ProfilePresentationView(key: key, size: 96) { profile in
+                VStack(spacing: 18) {
+                    heroHeader(profile: profile)
+                    primaryActionBar
                     if let messageFeedback {
-                        Text(messageFeedback).font(.footnote)
+                        Text(messageFeedback)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
                             .accessibilityIdentifier("im.user.message.feedback")
                     }
-                }
-                if let context, let item = context.contacts.item(userID: key.userID.rawValue), item.relationship == .friend {
-                    Section("资料设置") {
-                        Button { nameEditor = context.contacts.nameEditor(for: item) } label: {
-                            SettingsLabel(title: "编辑备注", symbol: "pencil")
-                        }.accessibilityIdentifier("im.user.edit-note")
+                    detailsCard(profile: profile)
+                    if let actions {
+                        statusFeedbackCard(actions)
+                        managementCard(actions)
                     }
                 }
-                if let actions {
-                    Section {
-                        relationshipActions(actions)
-                        if actions.relationship == .blocked {
-                            Button { Task { await actions.submit(.userBlock(.unblock)) } } label: {
-                                Label("解除屏蔽", systemImage: "person.crop.circle.badge.checkmark")
-                            }.accessibilityIdentifier("im.user.unblock")
-                        } else if actions.relationship != nil {
-                            Button(role: .destructive) { confirmation = .userBlock(.block) } label: {
-                                Label("屏蔽此人", systemImage: "hand.raised")
-                            }.accessibilityIdentifier("im.user.block")
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(PlatformSystemColors.systemGroupedBackground)
+        .refreshable {
+            await actions?.refresh()
+        }
+        .navigationTitle("用户资料")
+        .platformInlineNavigationTitle()
+        .toolbar {
+            if usesNavigationStack {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .platformTopBarTrailing) {
+                Menu {
+                    if let handle = knownIdentity?.handle.description {
+                        Button("复制公开 ID", systemImage: "doc.on.doc") {
+                            copyHandle(handle)
                         }
-                    } header: {
-                        Text("关系管理")
-                    } footer: {
-                        if actions.pending {
-                            Label("正在处理…", systemImage: "clock")
-                        } else if let feedback = actions.feedback {
-                            Text(feedback)
-                        }
                     }
-                    .disabled(actions.isUpdating || actions.pending)
-                    if actions.retryWorkID != nil {
-                        Button("重试操作") { Task { await actions.retry() } }
-                            .disabled(actions.isUpdating)
-                            .accessibilityIdentifier("im.user.retry")
+                    Button("刷新资料", systemImage: "arrow.clockwise") {
+                        Task { await actions?.refresh() }
                     }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("更多操作")
+            }
+        }
+        .confirmationDialog(
+            confirmation == .userBlock(.block) ? "屏蔽此人？" : "删除好友？",
+            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(confirmation == .userBlock(.block) ? "屏蔽" : "删除好友", role: .destructive) {
+                if let action = confirmation {
+                    confirmation = nil
+                    Task { await actions?.submit(action) }
                 }
             }
-            .groupedPageSurface()
-            #if os(iOS)
-            .listRowSpacing(0)
-            .listSectionSpacing(22)
-            #endif
-            .navigationTitle("用户资料")
-            .platformInlineNavigationTitle()
-            .toolbar {
-                if usesNavigationStack { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-                ToolbarItem(placement: .platformTopBarTrailing) { Button("刷新", systemImage: "arrow.clockwise") { Task { await actions?.refresh() } } }
-            }
-            .confirmationDialog(confirmation == .userBlock(.block) ? "屏蔽此人？" : "删除好友？", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
-                Button(confirmation == .userBlock(.block) ? "屏蔽" : "删除好友", role: .destructive) {
-                    if let action = confirmation { confirmation = nil; Task { await actions?.submit(action) } }
+        } message: {
+            Text(confirmation == .userBlock(.block)
+                ? "屏蔽后，你们将无法发送新的私聊消息，已有好友关系也会解除。解除屏蔽不会自动恢复好友。"
+                : "删除好友后，你们将不再是好友。")
+        }
+        .sheet(item: Binding(get: { nameEditor.map { NameEditorPresentation(store: $0) } }, set: { if $0 == nil { nameEditor = nil } })) { value in
+            NameEditorView(store: value.store)
+        }
+        .sheet(isPresented: Binding(get: { previewAvatar != nil }, set: { if !$0 { previewAvatar = nil } })) {
+            if let previewAvatar {
+                ProfileAvatarLightboxView(image: previewAvatar) {
+                    self.previewAvatar = nil
                 }
-            } message: {
-                Text(confirmation == .userBlock(.block) ? "屏蔽后，你们将无法发送新的私聊消息，已有好友关系也会解除。解除屏蔽不会自动恢复好友。" : "删除好友后，你们将不再是好友。")
             }
-            .sheet(item: Binding(get: { nameEditor.map { NameEditorPresentation(store: $0) } }, set: { if $0 == nil { nameEditor = nil } })) { value in NameEditorView(store: value.store) }
-            .task(id: key) {
-                actions = context?.contacts.profileActions(for: key.userID)
-                await actions?.run()
-            }
+        }
+        .task(id: key) {
+            actions = context?.contacts.profileActions(for: key.userID)
+            await actions?.run()
         }
         .authorPresentationPage(context: .list(pageID))
         .accessibilityIdentifier("im.user.profile")
     }
-    @ViewBuilder private func relationshipActions(_ actions: UserProfileActionStore) -> some View {
-        switch actions.relationship {
-        case .stranger:
-            Button("添加好友") { Task { await actions.submit(.relationship(.request)) } }
-                .accessibilityIdentifier("im.user.add-friend")
-        case .incoming:
-            Button("接受好友申请") { Task { await actions.submit(.relationship(.accept)) } }
-                .accessibilityIdentifier("im.user.accept")
-            Button("拒绝申请", role: .destructive) { Task { await actions.submit(.relationship(.reject)) } }
-        case .outgoing:
-            Button("撤销好友申请") { Task { await actions.submit(.relationship(.remove)) } }
-                .accessibilityIdentifier("im.user.cancel-request")
-        case .friend:
-            Button(role: .destructive) { confirmation = .relationship(.remove) } label: {
-                Label("删除好友", systemImage: "person.badge.minus")
-            }.accessibilityIdentifier("im.user.remove-friend")
-        case .blocked, nil: EmptyView()
+
+    // MARK: - Hero Header
+
+    private func heroHeader(profile: UserPresentation) -> some View {
+        let primaryTitle = profile.name ?? knownIdentity?.displayName ?? "资料暂不可用"
+        let publicNickname = profile.identity?.displayName ?? knownIdentity?.displayName
+        let showDistinctNickname = publicNickname != nil && publicNickname != primaryTitle
+        let handleText = profile.identity?.handle.description ?? knownIdentity?.handle.description
+
+        return VStack(spacing: 14) {
+            Group {
+                if let avatarImage = profile.image?.image {
+                    Button {
+                        previewAvatar = avatarImage
+                    } label: {
+                        heroAvatar(profile: profile)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看高清头像")
+                } else {
+                    heroAvatar(profile: profile)
+                }
+            }
+
+            VStack(spacing: 6) {
+                Text(primaryTitle)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                if showDistinctNickname, let publicNickname {
+                    Text("昵称：\(publicNickname)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                if let handleText {
+                    Button {
+                        copyHandle(handleText)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(handleText)
+                                .accessibilityIdentifier("im.user.public-handle")
+                            Image(systemName: copiedHandle ? "checkmark" : "doc.on.doc")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(copiedHandle ? Color.green : Color.secondary)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("轻点复制公开 ID")
+                } else {
+                    Text("公开 ID 暂不可用")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("im.user.public-handle")
+                }
+
+                if let actions, let relationship = actions.relationship {
+                    relationshipBadge(relationship: relationship, title: actions.relationshipTitle)
+                        .padding(.top, 2)
+                }
+            }
+            .onChange(of: profile.identity, initial: true) { _, value in
+                identity = value
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+    }
+
+    private func heroAvatar(profile: UserPresentation) -> some View {
+        ProfileAvatar(user: profile, size: 96)
+            .overlay {
+                RoundedRectangle(cornerRadius: 96 * 0.32, style: .continuous)
+                    .strokeBorder(
+                        Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.07),
+                        lineWidth: 1
+                    )
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 14, y: 6)
+    }
+
+    private func relationshipBadge(relationship: UserProfileActionStore.Relationship, title: String) -> some View {
+        let style: (symbol: String, tint: Color) = switch relationship {
+        case .friend: ("checkmark.circle.fill", .green)
+        case .incoming: ("person.badge.plus", .blue)
+        case .outgoing: ("clock.fill", .orange)
+        case .blocked: ("hand.raised.fill", .red)
+        case .stranger: ("person.crop.circle", .secondary)
+        }
+        return HStack(spacing: 5) {
+            Image(systemName: style.symbol)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(style.tint)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(relationship == .stranger ? Color.secondary : style.tint)
+                .accessibilityIdentifier("im.user.relationship")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            style.tint.opacity(colorScheme == .dark ? 0.18 : 0.10),
+            in: Capsule()
+        )
+    }
+
+    // MARK: - Primary Actions
+
+    @ViewBuilder
+    private var primaryActionBar: some View {
+        let canMessage = knownIdentity != nil && context != nil && actions?.relationship != .blocked
+        let relationship = actions?.relationship
+        let isBusy = actions?.isUpdating == true || actions?.pending == true
+
+        if let actions, relationship == .blocked {
+            Button {
+                Task { await actions.submit(.userBlock(.unblock)) }
+            } label: {
+                Label("解除屏蔽", systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 50)
+            }
+            .buttonStyle(ProfileSecondaryActionStyle(tint: .blue))
+            .disabled(isBusy)
+            .accessibilityIdentifier("im.user.unblock")
+        } else if let actions, relationship == .incoming {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await actions.submit(.relationship(.accept)) }
+                    } label: {
+                        Label("接受好友申请", systemImage: "checkmark")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("im.user.accept")
+
+                    Button(role: .destructive) {
+                        Task { await actions.submit(.relationship(.reject)) }
+                    } label: {
+                        Label("拒绝申请", systemImage: "xmark")
+                    }
+                    .buttonStyle(ProfileSecondaryActionStyle(tint: .red))
+                    .disabled(isBusy)
+                }
+                if canMessage {
+                    messageActionButton(isProminent: false)
+                }
+            }
+        } else if canMessage || relationship == .stranger || relationship == .outgoing {
+            HStack(spacing: 10) {
+                if canMessage {
+                    messageActionButton(isProminent: true)
+                }
+                if let actions, relationship == .stranger {
+                    Button {
+                        Task { await actions.submit(.relationship(.request)) }
+                    } label: {
+                        Label("添加好友", systemImage: "person.badge.plus")
+                    }
+                    .buttonStyle(ProfileSecondaryActionStyle(tint: VisualStyle.accent))
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("im.user.add-friend")
+                } else if let actions, relationship == .outgoing {
+                    Button {
+                        Task { await actions.submit(.relationship(.remove)) }
+                    } label: {
+                        Label("撤销申请", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(ProfileSecondaryActionStyle(tint: .orange))
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("im.user.cancel-request")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func messageActionButton(isProminent: Bool) -> some View {
+        let button = Button {
+            openDirectConversation()
+        } label: {
+            HStack(spacing: 8) {
+                if messageTask != nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(isProminent ? .white : VisualStyle.accent)
+                } else {
+                    Image(systemName: "bubble.left.fill")
+                }
+                Text("发消息")
+            }
+        }
+        .disabled(knownIdentity == nil || context == nil || messageTask != nil)
+        .accessibilityIdentifier("im.user.message")
+
+        if isProminent {
+            button.buttonStyle(PrimaryButtonStyle())
+        } else {
+            button.buttonStyle(ProfileSecondaryActionStyle(tint: VisualStyle.accent))
+        }
+    }
+
+    private func openDirectConversation() {
+        guard let context, let identity = knownIdentity, messageTask == nil else { return }
+        messageFeedback = nil
+        messageTask = Task {
+            let destination = await context.conversations.openLocalFirstDirectConversation(with: identity)
+            guard !Task.isCancelled else { return }
+            messageTask = nil
+            guard let destination else {
+                messageFeedback = context.conversations.directConversationFeedback ?? "正在打开其他会话，请稍后重试。"
+                return
+            }
+            if usesNavigationStack {
+                // Keep the sheet and its profile state beneath the chat.
+                profileNavigation.pushConversation(destination)
+            } else {
+                context.navigation.pushConversation(destination)
+            }
+        }
+    }
+
+    // MARK: - Details Card
+
+    @ViewBuilder
+    private func detailsCard(profile: UserPresentation) -> some View {
+        let handle = profile.identity?.handle.description ?? knownIdentity?.handle.description
+        let friendItem = friendContactItem
+        let hasContent = handle != nil || friendItem != nil
+
+        if hasContent {
+            profileCard {
+                VStack(spacing: 0) {
+                    if let friendItem, let context {
+                        Button {
+                            nameEditor = context.contacts.nameEditor(for: friendItem)
+                        } label: {
+                            HStack(spacing: 12) {
+                                cardRowIcon("pencil", tint: .blue)
+                                Text("备注名")
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(remarkPreview(profile: profile))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("编辑备注")
+                        .accessibilityIdentifier("im.user.edit-note")
+
+                        if handle != nil {
+                            Divider().padding(.leading, 58)
+                        }
+                    }
+
+                    if let handle {
+                        Button {
+                            copyHandle(handle)
+                        } label: {
+                            HStack(spacing: 12) {
+                                cardRowIcon("at", tint: .indigo)
+                                Text("公开 ID")
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(copiedHandle ? "已复制" : handle)
+                                    .font(.subheadline)
+                                    .foregroundStyle(copiedHandle ? Color.green : Color.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: copiedHandle ? "checkmark" : "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(copiedHandle ? Color.green : Color.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func remarkPreview(profile: UserPresentation) -> String {
+        let publicName = profile.identity?.displayName ?? knownIdentity?.displayName
+        if let name = profile.name, !name.isEmpty, name != publicName {
+            return name
+        }
+        return "未设置"
+    }
+
+    // MARK: - Status & Retry Card
+
+    @ViewBuilder
+    private func statusFeedbackCard(_ actions: UserProfileActionStore) -> some View {
+        if actions.pending || actions.feedback != nil || actions.retryWorkID != nil {
+            profileCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    if actions.pending {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在处理关系变更…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let feedback = actions.feedback {
+                        Label(feedback, systemImage: "info.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if actions.retryWorkID != nil {
+                        Button("重试操作") {
+                            Task { await actions.retry() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .disabled(actions.isUpdating)
+                        .accessibilityIdentifier("im.user.retry")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+            }
+        }
+    }
+
+    // MARK: - Management Card
+
+    @ViewBuilder
+    private func managementCard(_ actions: UserProfileActionStore) -> some View {
+        let showRemoveFriend = actions.relationship == .friend
+        let showBlock = actions.relationship != nil && actions.relationship != .blocked
+        let isBusy = actions.isUpdating || actions.pending
+
+        if showRemoveFriend || showBlock {
+            profileCard {
+                VStack(spacing: 0) {
+                    if showRemoveFriend {
+                        Button(role: .destructive) {
+                            confirmation = .relationship(.remove)
+                        } label: {
+                            HStack(spacing: 12) {
+                                cardRowIcon("person.badge.minus", tint: .red)
+                                Text("删除好友")
+                                    .font(.body)
+                                    .foregroundStyle(.red)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("im.user.remove-friend")
+
+                        if showBlock {
+                            Divider().padding(.leading, 58)
+                        }
+                    }
+
+                    if showBlock {
+                        Button(role: .destructive) {
+                            confirmation = .userBlock(.block)
+                        } label: {
+                            HStack(spacing: 12) {
+                                cardRowIcon("hand.raised", tint: .red)
+                                Text("屏蔽此人")
+                                    .font(.body)
+                                    .foregroundStyle(.red)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("im.user.block")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Visual Helpers
+
+    private func profileCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .background(VisualStyle.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(VisualStyle.separator, lineWidth: 0.75)
+            }
+    }
+
+    private func cardRowIcon(_ symbol: String, tint: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(tint)
+            .frame(width: 30, height: 30)
+            .background(
+                tint.opacity(colorScheme == .dark ? 0.20 : 0.11),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .accessibilityHidden(true)
+    }
+
+    private func copyHandle(_ handle: String) {
+        PlatformClipboard.copy(handle)
+        copiedHandle = true
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            copiedHandle = false
         }
     }
 
@@ -305,37 +734,58 @@ struct UserProfileSheet: View {
         identity ?? context?.contacts.item(userID: key.userID.rawValue)?.publicIdentity
     }
 
-    @ViewBuilder private var messageAction: some View {
-        Button {
-            guard let context, let identity = knownIdentity, messageTask == nil else { return }
-            messageFeedback = nil
-            messageTask = Task {
-                let destination = await context.conversations.openLocalFirstDirectConversation(with: identity)
-                guard !Task.isCancelled else { return }
-                messageTask = nil
-                guard let destination else {
-                    messageFeedback = context.conversations.directConversationFeedback ?? "正在打开其他会话，请稍后重试。"
-                    return
-                }
-                if usesNavigationStack {
-                    // Keep the sheet and its profile state beneath the chat.
-                    profileNavigation.pushConversation(destination)
-                } else {
-                    context.navigation.pushConversation(destination)
-                }
-            }
-        } label: {
-            HStack {
-                Label("发消息", systemImage: "bubble.left")
-                if messageTask != nil { ProgressView().tint(.white) }
-            }
-        }
-        .buttonStyle(PrimaryButtonStyle())
-        .padding(.bottom, 8)
-        .disabled(knownIdentity == nil || context == nil || messageTask != nil)
-        .accessibilityIdentifier("im.user.message")
-    }
     private struct NameEditorPresentation: Identifiable { let store: NameEditorStore; var id: ObjectIdentifier { ObjectIdentifier(store) } }
+}
+
+private struct ProfileSecondaryActionStyle: ButtonStyle {
+    let tint: Color
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(isEnabled ? tint : Color.secondary)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(
+                VisualStyle.surface,
+                in: RoundedRectangle(cornerRadius: 17, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    .strokeBorder(
+                        isEnabled ? tint.opacity(colorScheme == .dark ? 0.35 : 0.22) : VisualStyle.separator,
+                        lineWidth: 1
+                    )
+            }
+            .opacity(configuration.isPressed ? 0.78 : 1)
+    }
+}
+
+private struct ProfileAvatarLightboxView: View {
+    let image: PlatformImage
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            Image(platformImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.white)
+                    .padding(18)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭头像预览")
+        }
+        .onTapGesture(perform: onClose)
+    }
 }
 
 struct UserProfileTarget: Identifiable { let key: ProfileViewLookupKey; var id: ProfileViewLookupKey { key } }

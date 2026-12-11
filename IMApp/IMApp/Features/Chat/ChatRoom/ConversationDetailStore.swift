@@ -1329,6 +1329,36 @@ final class ConversationDetailStore {
         }
     }
 
+    func loadSearchMediaThumbnail(
+        mediaID: MediaID,
+        messageID: MessageID,
+        maximumPixelSize: Int = 360
+    ) async -> PlatformImage? {
+        if let cached = initialImagePreviews[mediaID] {
+            return cached.image
+        }
+        guard let mediaDownloader, let mediaThumbnails,
+              let room = try? RoomID(roomID),
+              !Task.isCancelled else { return nil }
+        let media = MediaReference(mediaID: mediaID)
+        let location = MediaMessageLocation(roomID: room, messageID: messageID)
+        do {
+            let file: DownloadedConversationMedia
+            if let cached = try await mediaDownloader.cachedImagePreview(media, message: location) {
+                file = cached
+            } else {
+                file = try await mediaDownloader.imagePreview(media, message: location)
+            }
+            let lease = try await file.borrowFile()
+            let thumbnail = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: maximumPixelSize)
+            await lease.release()
+            try Task.checkCancellation()
+            return thumbnail?.image
+        } catch {
+            return nil
+        }
+    }
+
     func imagePreviewUnavailable(_ file: DownloadedConversationMedia) {
         guard imagePreviewStates[file.mediaID] == .downloaded(file) else { return }
         setImagePreviewState(.failed, for: file.mediaID)

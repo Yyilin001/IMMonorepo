@@ -329,6 +329,10 @@ extension IMAppLocalTwoInstallE2ETests {
         } else {
             app.navigationBars.buttons.firstMatch.tap()
             app.tabBars.buttons["我的"].tap()
+            let settings = app.buttons["im.settings.open"]
+            if !settings.isHittable { app.swipeUp() }
+            XCTAssertTrue(settings.waitForExistence(timeout: 10) && settings.isHittable)
+            settings.tap()
             let signOut = app.buttons["im.sign-out"]
             if !signOut.isHittable { app.swipeUp() }
             XCTAssertTrue(signOut.waitForExistence(timeout: 10) && signOut.isHittable)

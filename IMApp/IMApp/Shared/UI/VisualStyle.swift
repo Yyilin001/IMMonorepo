@@ -17,6 +17,7 @@ enum VisualStyle {
         static let privacy = adaptiveTint(light: 0x237D76, dark: 0x77C9BE)
         static let devices = adaptiveTint(light: 0x57718F, dark: 0xA1B8D4)
         static let security = adaptiveTint(light: 0x328252, dark: 0x83C99A)
+        static let settings = adaptiveTint(light: 0x5A6370, dark: 0xA4AEB9)
 
         private static func adaptiveTint(light: UInt32, dark: UInt32) -> Color {
             PlatformSystemColors.adaptiveRGB(light: light, dark: dark)

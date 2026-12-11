@@ -155,7 +155,7 @@ struct AccountHomeView: View {
     let openPrivacy: () -> Void
     let openSecurity: () -> Void
     let openFavorites: () -> Void
-    let signOut: () -> Void
+    let openSettings: () -> Void
 
     private var profileHeader: some View {
         HStack(spacing: 16) {
@@ -198,7 +198,7 @@ struct AccountHomeView: View {
                     }
                         .accessibilityIdentifier("im.message.favorites")
                 }
-                Section("设置") {
+                Section("账号与隐私") {
                     Button(action: openPrivacy) {
                         SettingsLabel(title: "消息与隐私", symbol: "hand.raised", tint: VisualStyle.AccountIcon.privacy)
                     }
@@ -217,10 +217,10 @@ struct AccountHomeView: View {
                     }
                 }
                 Section {
-                    Button(role: .destructive, action: signOut) {
-                        Text("退出登录").frame(maxWidth: .infinity, minHeight: 28)
+                    Button(action: openSettings) {
+                        SettingsLabel(title: "设置", symbol: "gearshape", tint: VisualStyle.AccountIcon.settings)
                     }
-                    .accessibilityIdentifier("im.sign-out")
+                    .accessibilityIdentifier("im.settings.open")
                 }
             }
             .platformGroupedListStyle()
