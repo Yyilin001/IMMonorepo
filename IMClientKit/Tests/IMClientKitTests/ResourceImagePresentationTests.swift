@@ -16,10 +16,11 @@ struct ResourceImagePresentationTests {
     }
 
     @Test func processingPollIsResponsiveBoundedAndRespectsServerCooldown() {
-        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 0) == 0.5)
+        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 0) == 0.2)
+        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 1) == 0.3)
         #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 3) == 0.5)
-        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 100) == 30)
-        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: -1) == 0.5)
+        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 100) == 3)
+        #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: -1) == 0.2)
         #expect(NetworkWorkPolicy.resourceProcessingPollDelay(attempt: 0, serverDelay: 8) == 8)
         #expect(NetworkWorkPolicy.acceptedResultPollDelay(attempt: 0) == 2)
     }

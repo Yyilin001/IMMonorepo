@@ -40,11 +40,31 @@ struct ResourceContractTests {
         let encoded = try JSONEncoder().encode(request)
         #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: encoded) == request)
 
-        // Poster only allowed on video/* and must start with JPEG SOI and fit within 256 KiB.
+        // Image message attachments also accept client-generated JPEG previews.
+        let imageRequest = try ResourceUploadRequest(
+            operationID: .init("op-image"),
+            mediaID: .init("media-image"),
+            usage: .messageAttachment(.init("room")),
+            contentType: "image/jpeg",
+            byteCount: 2048,
+            checksum: checksum,
+            clientImageDimensions: size,
+            clientPosterJPEG: jpegPoster
+        )
+        #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: JSONEncoder().encode(imageRequest)) == imageRequest)
+
+        // Poster only allowed on image/* or video/* message attachments, must start with JPEG SOI and fit within 256 KiB.
         #expect(throws: ResourceValidationError.invalidUploadRequest) {
             try ResourceUploadRequest(
                 operationID: .init("op"), mediaID: .init("media"),
-                usage: .messageAttachment(.init("room")), contentType: "image/jpeg",
+                usage: .userAvatar, contentType: "image/jpeg",
+                byteCount: 128, checksum: checksum, clientPosterJPEG: jpegPoster
+            )
+        }
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try ResourceUploadRequest(
+                operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "text/plain",
                 byteCount: 128, checksum: checksum, clientPosterJPEG: jpegPoster
             )
         }

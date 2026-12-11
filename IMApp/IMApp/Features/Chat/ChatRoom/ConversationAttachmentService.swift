@@ -103,11 +103,17 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         }) {
             guard !photo.data.isEmpty else { throw ConversationAttachmentStagingError.invalidByteCount }
             guard photo.data.count <= self.policy.maximumFileBytes else { throw ConversationAttachmentStagingError.fileTooLarge }
+            let isMessageDraft: Bool
+            if case .messageDraft = purpose { isMessageDraft = true } else { isMessageDraft = false }
+            let source = CGImageSourceCreateWithData(photo.data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+            let dimensions = photo.imageDimensions ?? source.flatMap(Self.extractImageDimensions(from:))
+            let posterJPEG = isMessageDraft ? source.flatMap(Self.makeImagePreviewJPEG(from:)) : nil
             let asset: LocalResourceAsset
             do {
                 asset = try await self.resources.importLocal(data: photo.data, displayName: .init(photo.displayName),
-                    contentType: .init(photo.contentType), purpose: purpose, imageDimensions: photo.imageDimensions,
-                    maximumBytes: self.policy.maximumFileBytes, maximumSelections: self.policy.maximumFileCount)
+                    contentType: .init(photo.contentType), purpose: purpose, imageDimensions: dimensions,
+                    posterJPEG: posterJPEG, maximumBytes: self.policy.maximumFileBytes,
+                    maximumSelections: self.policy.maximumFileCount)
             } catch ResourceStorageError.capacityExceeded { throw ConversationAttachmentStagingError.stagingQuotaExceeded }
             do { try await self.requireOpen() }
             catch { try? await self.resources.discardLocalSelection(asset.id); throw error }
@@ -124,23 +130,23 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         guard Int64(size) <= policy.maximumFileBytes else { throw ConversationAttachmentStagingError.fileTooLarge }
         let type = values.contentType ?? UTType(filenameExtension: source.pathExtension.lowercased()) ?? .data
         let resolvedMIME = type.preferredMIMEType ?? "application/octet-stream"
+        let isMessageDraft: Bool
+        if case .messageDraft = purpose { isMessageDraft = true } else { isMessageDraft = false }
         var dimensions: LocalResourceImageDimensions? = nil
         var durationMilliseconds: Int64? = nil
         var posterJPEG: Data? = nil
         if resolvedMIME.hasPrefix("image/"), type.conforms(to: .image),
-           let source = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let width = properties[kCGImagePropertyPixelWidth] as? Int,
-           let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-            dimensions = try? .init(width: (5...8).contains(orientation) ? height : width,
-                                    height: (5...8).contains(orientation) ? width : height)
+           let imageSource = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            dimensions = Self.extractImageDimensions(from: imageSource)
+            if isMessageDraft {
+                posterJPEG = Self.makeImagePreviewJPEG(from: imageSource)
+            }
         } else if resolvedMIME.hasPrefix("video/") || type.conforms(to: .movie) || type.conforms(to: .video) {
             let extracted = await Self.extractVideoMetadata(at: source)
             if resolvedMIME.hasPrefix("video/") {
                 dimensions = extracted.dimensions
                 durationMilliseconds = extracted.durationMilliseconds
-                posterJPEG = extracted.posterJPEG
+                posterJPEG = isMessageDraft ? extracted.posterJPEG : nil
             }
         } else if resolvedMIME.hasPrefix("audio/") || type.conforms(to: .audio) {
             if resolvedMIME.hasPrefix("audio/") {
@@ -209,25 +215,77 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         )
     }
 
+    private static func extractImageDimensions(from source: CGImageSource) -> LocalResourceImageDimensions? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return try? LocalResourceImageDimensions(
+            width: (5...8).contains(orientation) ? height : width,
+            height: (5...8).contains(orientation) ? width : height
+        )
+    }
+
+    /// 为图片消息附件在本机生成有界 JPEG 预览图（≤ 200 KiB），避免服务端重复解码与 PNG 转码。
+    private static func makeImagePreviewJPEG(from source: CGImageSource) -> Data? {
+        let preferredLimit = 200 * 1_024
+        let attempts: [(maxPixelSize: Int, qualities: [Double])] = [
+            (1280, [0.78, 0.62, 0.45]),
+            (960, [0.62, 0.45]),
+        ]
+        var fallback: Data?
+        for attempt in attempts {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: attempt.maxPixelSize,
+            ]
+            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                continue
+            }
+            for quality in attempt.qualities {
+                guard let encoded = encodeJPEG(thumbnail, quality: quality) else { continue }
+                if encoded.count <= preferredLimit {
+                    return encoded
+                }
+                if encoded.count <= ResourceUploadRequest.maximumClientPosterBytes,
+                   fallback == nil || encoded.count < (fallback?.count ?? Int.max) {
+                    fallback = encoded
+                }
+            }
+        }
+        return fallback
+    }
+
     private static func encodePosterJPEG(_ image: CGImage) -> Data? {
         let preferredLimit = 200 * 1_024
         for quality in [0.72, 0.50, 0.35] {
-            let buffer = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
-                return nil
-            }
-            let options: [CFString: Any] = [
-                kCGImageDestinationLossyCompressionQuality: quality
-            ]
-            CGImageDestinationAddImage(destination, image, options as CFDictionary)
-            guard CGImageDestinationFinalize(destination) else { continue }
-            let data = buffer as Data
-            guard data.count >= 4, data[data.startIndex] == 0xFF, data[data.index(after: data.startIndex)] == 0xD8 else { continue }
+            guard let data = encodeJPEG(image, quality: quality) else { continue }
             if data.count <= preferredLimit || quality == 0.35 {
                 return data.count <= ResourceUploadRequest.maximumClientPosterBytes ? data : nil
             }
         }
         return nil
+    }
+
+    private static func encodeJPEG(_ image: CGImage, quality: Double) -> Data? {
+        let buffer = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality
+        ]
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        let data = buffer as Data
+        guard data.count >= 4, data[data.startIndex] == 0xFF, data[data.index(after: data.startIndex)] == 0xD8 else {
+            return nil
+        }
+        return data
     }
     func selectedAttachments(purpose: LocalResourceAssetPurpose) async throws -> [StagedConversationAttachment] {
         try requireOpen()

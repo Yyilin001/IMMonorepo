@@ -428,12 +428,14 @@ enum IMAccountServerApp {
                     temporaryDirectory: resourceConfiguration.rootDirectory.appendingPathComponent("media-processing"), maximumBytes: resourceConfiguration.maximumBytes)
                 try await mediaProbe.verifyReadiness()
                 let resourceScanner = try await ResourceScannerAssembly.build(configuration: resourceConfiguration)
+                let scanWake = ResourceScanWakeSignal()
                 let resourceService = try ResourceService(resolve: { home, usage, user, device in
                     try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
                 }, registry: resourceRegistry,
                     transports: configuredTransports,
                     maximumBytes: resourceConfiguration.maximumBytes, supportsAvatars: transformer != nil,
                     maximumImageBytes: transformer == nil ? nil : LocalResourceTransformer.maximumInputBytes,
+                    onUploadPublished: { Task { await scanWake.signal() } },
                     allocate: { binding in
                         return try storageAssembly.allocate(binding: binding)
                     })
@@ -507,7 +509,14 @@ enum IMAccountServerApp {
                             do { didWork = try await runOnce() }
                             catch is CancellationError { break }
                             catch { ServiceLogging.logWorkerFailure(logger, worker: worker, error: error) }
-                            do { try await sleep(for: cadence.delayAfterPass(didWork: didWork)) } catch { break }
+                            let delay = cadence.delayAfterPass(didWork: didWork)
+                            do {
+                                if worker == "resource_scan" {
+                                    try await scanWake.wait(for: delay)
+                                } else {
+                                    try await sleep(for: delay)
+                                }
+                            } catch { break }
                         }
                     }
                 }
@@ -756,6 +765,71 @@ private actor RuntimeTaskSupervisor {
             metadata["unfinished_workers"] = .array(tasks.values.map(\.name).sorted().map { .string($0) })
             logger.critical("IM account task drain exceeded its shutdown deadline", metadata: metadata)
             exit(EXIT_FAILURE)
+        }
+    }
+}
+
+/// 上传 finalize 提交后立即唤醒 `resource_scan`，避免空闲退避带来最多 5 秒延迟。
+private actor ResourceScanWakeSignal {
+    private var pending = false
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    func signal() {
+        if waiters.isEmpty {
+            pending = true
+            return
+        }
+        let current = waiters
+        waiters.removeAll()
+        for continuation in current.values {
+            continuation.resume()
+        }
+    }
+
+    func wait(for duration: Duration) async throws {
+        try Task.checkCancellation()
+        if pending {
+            pending = false
+            return
+        }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await sleep(for: duration)
+            }
+            group.addTask {
+                await self.awaitSignal(id: waiterID)
+            }
+            defer {
+                group.cancelAll()
+            }
+            _ = try await group.next()
+            group.cancelAll()
+            self.cancelWaiter(id: waiterID)
+            try Task.checkCancellation()
+        }
+    }
+
+    private func awaitSignal(id: UUID) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if pending {
+                    pending = false
+                    continuation.resume()
+                } else if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    waiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let continuation = waiters.removeValue(forKey: id) {
+            continuation.resume()
         }
     }
 }

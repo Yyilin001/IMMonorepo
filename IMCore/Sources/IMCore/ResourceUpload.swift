@@ -44,7 +44,7 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
     public let clientImageDimensions: ResourcePixelDimensions?
     /// Client-measured timed-media duration in milliseconds for video/audio uploads.
     public let clientDurationMilliseconds: Int64?
-    /// Client-generated JPEG video cover thumbnail (bounded <= 256 KiB).
+    /// Client-generated JPEG preview/cover thumbnail for image or video message attachments (bounded <= 256 KiB).
     public let clientPosterJPEG: Data?
 
     public init(operationID: MediaUploadOperationID, mediaID: MediaID, usage: ResourceUsage,
@@ -56,11 +56,13 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
         let isImage = contentType.hasPrefix("image/")
         let isVideo = contentType.hasPrefix("video/")
         let isAudio = contentType.hasPrefix("audio/")
+        let isMessageAttachment: Bool = if case .messageAttachment = usage { true } else { false }
         let validDuration = clientDurationMilliseconds.map {
             (isVideo || isAudio) && (1...Self.maximumClientDurationMilliseconds).contains($0)
         } ?? true
         let validPoster = clientPosterJPEG.map { poster in
-            isVideo
+            isMessageAttachment
+                && (isImage || isVideo)
                 && (4...Self.maximumClientPosterBytes).contains(poster.count)
                 && poster[poster.startIndex] == 0xFF
                 && poster[poster.index(after: poster.startIndex)] == 0xD8

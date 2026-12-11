@@ -61,7 +61,21 @@ actor DurableConversationSendService: DurableConversationSending {
         }
         try requireOpen()
         guard let asset = try await self.resources.localAsset(attachment.localAssetID), asset.availability == .local else { throw ResourceStorageError.unavailable }
-        let request = try ResourceUploadRequest(operationID: .init(attachment.id.uuidString), mediaID: .init(attachment.id.uuidString), usage: usage, contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum, clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions)
+        let isMessageAttachment: Bool
+        if case .messageAttachment = usage { isMessageAttachment = true } else { isMessageAttachment = false }
+        let request = try ResourceUploadRequest(
+            operationID: .init(attachment.id.uuidString),
+            mediaID: .init(attachment.id.uuidString),
+            usage: usage,
+            contentType: asset.contentType.value,
+            byteCount: asset.byteCount,
+            checksum: asset.checksum,
+            clientModes: [.httpPartPut, .httpPut],
+            displayName: asset.displayName,
+            clientImageDimensions: asset.imageDimensions,
+            clientDurationMilliseconds: asset.durationMilliseconds,
+            clientPosterJPEG: isMessageAttachment ? asset.posterJPEG : nil
+        )
         _ = try await engine.prepare(id: attachment.id, request: request, localAssetID: attachment.localAssetID)
         return attachment.id
     }

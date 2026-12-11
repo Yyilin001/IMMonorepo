@@ -29,10 +29,13 @@ public struct ResourceVariantProcessor: Sendable {
         case "user_avatar","group_avatar": recipe = .avatar
         case "message_attachment":
             if session.contentType.hasPrefix("video/") {
-                try await prepareClientVideoPoster(mediaID: mediaID, session: session, input: input)
+                _ = try await prepareClientPreview(mediaID: mediaID, session: session, input: input, persistImageDimensions: false)
                 return
             }
             guard session.contentType.hasPrefix("image/") else { return }
+            if try await prepareClientPreview(mediaID: mediaID, session: session, input: input, persistImageDimensions: true) {
+                return
+            }
             recipe = .preview
         default: throw ResourceProviderError.configurationInvalid
         }
@@ -78,12 +81,22 @@ public struct ResourceVariantProcessor: Sendable {
         }
     }
 
-    private func prepareClientVideoPoster(mediaID: UUID, session: VariantResourceRow, input: StoredObjectFacts) async throws {
+    @discardableResult
+    private func prepareClientPreview(
+        mediaID: UUID,
+        session: VariantResourceRow,
+        input: StoredObjectFacts,
+        persistImageDimensions: Bool
+    ) async throws -> Bool {
         let declaration = try session.uploadRequest.map { try ServerJSON.decode(ResourceUploadRequest.self, from: Data($0.utf8)) }
         guard let posterJPEG = declaration?.clientPosterJPEG,
               (4...ResourceUploadRequest.maximumClientPosterBytes).contains(posterJPEG.count),
               posterJPEG[posterJPEG.startIndex] == 0xFF,
-              posterJPEG[posterJPEG.index(after: posterJPEG.startIndex)] == 0xD8 else { return }
+              posterJPEG[posterJPEG.index(after: posterJPEG.startIndex)] == 0xD8 else { return false }
+        let clientDimensions = declaration?.clientImageDimensions
+        if persistImageDimensions, clientDimensions == nil {
+            return false
+        }
         let recipe = ResourceRecipe.preview
         let sizes = [320, 1280]
         let rows = try await database.transaction { transaction in
@@ -102,7 +115,7 @@ public struct ResourceVariantProcessor: Sendable {
             return try await sql.raw("SELECT size,reference_json::text AS reference,state FROM im.resource_variants WHERE media_id=\(bind: mediaID) AND generation=\(bind: session.generation) AND recipe=\(bind: recipe.rawValue) AND recipe_version=1").all(decoding: VariantOutputRow.self)
         }
         guard rows.count == sizes.count else { throw ResourceProviderError.configurationInvalid }
-        if rows.allSatisfy({ $0.state == "ready" }) { return }
+        if rows.allSatisfy({ $0.state == "ready" }) { return true }
         let outputs = try Dictionary(uniqueKeysWithValues: rows.map { ($0.size, try ServerJSON.decode(StoredObjectReference.self, from: Data($0.reference.utf8))) })
         let sha256 = Data(SHA256.hash(data: posterJPEG))
         let byteCount = Int64(posterJPEG.count)
@@ -125,10 +138,17 @@ public struct ResourceVariantProcessor: Sendable {
                   try await sql.raw("SELECT 1 FROM im.media_objects WHERE media_id=\(bind: mediaID) AND state='scanning' FOR UPDATE").first() != nil
             else { throw ResourceProviderError.preconditionFailed }
             guard try await sql.raw("SELECT 1 FROM im.resource_catalog WHERE media_id=\(bind: mediaID) AND generation=\(bind: session.generation)").first() != nil else { throw ResourceProviderError.preconditionFailed }
+            if persistImageDimensions, let dimensions = clientDimensions {
+                try await sql.raw("""
+                    UPDATE im.resource_catalog SET pixel_width=\(bind: dimensions.width),pixel_height=\(bind: dimensions.height)
+                    WHERE media_id=\(bind: mediaID) AND generation=\(bind: session.generation)
+                    """).run()
+            }
             for size in sizes {
                 try await sql.raw("UPDATE im.resource_variants SET state='ready',byte_count=\(bind: byteCount),sha256=\(bind: sha256) WHERE media_id=\(bind: mediaID) AND generation=\(bind: session.generation) AND recipe=\(bind: recipe.rawValue) AND size=\(bind: size)").run()
             }
         }
+        return true
     }
 }
 

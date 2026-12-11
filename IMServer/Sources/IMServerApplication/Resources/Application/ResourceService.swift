@@ -11,9 +11,11 @@ public struct ResourceService: Sendable {
     private let maximumBytes: Int64
     private let maximumImageBytes: Int64?
     private let supportsAvatars: Bool
+    private let onUploadPublished: (@Sendable () -> Void)?
     public init(resolve: @escaping ResourceStoreResolving, registry: ResourceStorageRegistry,
                 transports: [any UploadTransport], maximumBytes: Int64, supportsAvatars: Bool = false,
                 maximumImageBytes: Int64? = nil,
+                onUploadPublished: (@Sendable () -> Void)? = nil,
                 allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference) throws {
         guard maximumBytes > 0, maximumImageBytes.map({ $0 > 0 }) ?? true else { throw ResourceProviderError.configurationInvalid }
         var values: [StorageBinding: any UploadTransport] = [:]
@@ -30,6 +32,7 @@ public struct ResourceService: Sendable {
         self.resolve = resolve; self.registry = registry; self.transports = values
         self.maximumBytes = maximumBytes; self.allocate = allocate; self.supportsAvatars = supportsAvatars
         self.maximumImageBytes = maximumImageBytes
+        self.onUploadPublished = onUploadPublished
     }
     public func capabilities() throws -> ResourceCapabilities {
         let transport = transports[registry.defaultBinding]!
@@ -162,6 +165,7 @@ public struct ResourceService: Sendable {
         else { throw ResourceProviderError.integrityMismatch }
         let publisher = try await resolve(locator.home, request.usage, actor, device)
         try await publisher.publishUpload(claim, facts: facts, actor: uuid(actor), device: uuid(device), now: Date())
+        onUploadPublished?()
         // Publication atomically schedules durable staging cleanup. Its provider I/O
         // must not turn an already completed upload into a failed finalize response.
         return try await status(locator, actor: actor, device: device)

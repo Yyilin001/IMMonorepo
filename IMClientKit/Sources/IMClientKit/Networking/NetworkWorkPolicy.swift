@@ -38,10 +38,10 @@ public struct NetworkWorkPolicy: Sendable {
         return max(defaults[min(3, max(0, attempt))], serverDelay ?? 0)
     }
 
-    /// Image processing normally completes in seconds. Keep a short bounded
-    /// initial observation window, then back off; server cooldown always wins.
+    /// Image processing normally completes in sub-second to a few seconds. Keep
+    /// a fast initial observation window, then smoothly back off; server cooldown always wins.
     public static func resourceProcessingPollDelay(attempt: Int, serverDelay: TimeInterval? = nil) -> TimeInterval {
-        let delays: [TimeInterval] = [0.5, 0.5, 0.5, 0.5, 0.75, 1, 2, 5, 10, 30]
+        let delays: [TimeInterval] = [0.2, 0.3, 0.5, 0.5, 0.75, 1, 1.5, 2, 2, 3]
         return max(delays[min(delays.count - 1, max(0, attempt))], serverDelay ?? 0)
     }
 }
