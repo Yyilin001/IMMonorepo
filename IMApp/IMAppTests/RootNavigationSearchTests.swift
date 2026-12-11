@@ -257,7 +257,7 @@ struct RootNavigationSearchTests {
         // 内屏横屏展开（951×669）→ 两栏分栏 + 紧凑列宽 + 短高屏
         #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: true, containerWidth: 951, hasSystemVerticalBar: false) == .split)
         let duoWidths = DuoLayoutMetrics.splitSidebarWidths(for: 951)
-        #expect(duoWidths.ideal == 304)
+        #expect(duoWidths.ideal == 356)
         #expect(DuoLayoutMetrics.isCompactHeight(containerHeight: 669, isCompactVerticalSizeClass: false) == true)
 
         // 若系统激活垂直栏，避免与自定义 SplitNavigationRail 双栏叠加
@@ -266,7 +266,7 @@ struct RootNavigationSearchTests {
         // 大屏 iPad（1180×820）→ 标准宽分栏
         #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: true, containerWidth: 1180, hasSystemVerticalBar: false) == .split)
         let ipadWidths = DuoLayoutMetrics.splitSidebarWidths(for: 1180)
-        #expect(ipadWidths.ideal == 330)
+        #expect(ipadWidths.ideal == 356)
     }
 }
 #endif

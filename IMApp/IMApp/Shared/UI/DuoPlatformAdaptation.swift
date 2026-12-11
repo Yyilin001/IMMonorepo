@@ -28,9 +28,9 @@ enum DuoLayoutMetrics {
 
     static func splitSidebarWidths(for containerWidth: CGFloat) -> (min: CGFloat, ideal: CGFloat, max: CGFloat) {
         if containerWidth > 0 && containerWidth < 1000 {
-            return (min: 268, ideal: 304, max: 356)
+            return (min: 268, ideal: 356, max: 356)
         }
-        return (min: 280, ideal: 330, max: 400)
+        return (min: 280, ideal: 356, max: 400)
     }
 
     static func isCompactHeight(containerHeight: CGFloat, isCompactVerticalSizeClass: Bool) -> Bool {
