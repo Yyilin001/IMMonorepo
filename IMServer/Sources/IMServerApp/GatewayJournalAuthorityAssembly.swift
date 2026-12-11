@@ -21,6 +21,7 @@ enum GatewayJournalAuthorityAssembly {
                          registry: DeviceConnectionRegistry,
                          receiver: GatewayJournalProjectionReceiver) -> GatewayJournalRecoveryCoordinator {
         return GatewayJournalRecoveryCoordinator(maximumSources: 256,
+            coalesceDelay: .milliseconds(20),
             isCurrent: { work, _ in
                 if GatewayJournalDiagnostics.enabled {
                     switch receiver.assessedRecoveryCheckpoint(source: work.batch.source, fence: work.batch.fence,
@@ -172,13 +173,12 @@ enum GatewayJournalAuthorityAssembly {
                 let currentRevision = await registry.journalUserControlInterestRevision(partitionID: request.source.partitionID)
                 valid = valid && plan.through == target && plan.selectedUsers.isSubset(of: users)
                     && deadline > .now && coordinator.confirmsJournalCoverage(coverage)
-                    && currentRevision == selection.revision
                     && receiver.retainsConnectionBaseline(source: request.source, fence: request.fence, versions: retainedVersions)
                 if valid {
                     selected = requested.filter { newInterests.contains($0) || plan.selectedUsers.contains($0.userID) }
                     effectiveControls = plan.controls
                     incrementalCut = target
-                    if selected.isEmpty, baseline.interestRevision == selection.revision,
+                    if selected.isEmpty, currentRevision == selection.revision, baseline.interestRevision == selection.revision,
                        let liveCut = receiver.recoveryCheckpoint(source: request.source, fence: request.fence, minimumCut: 0),
                        receiver.renew(source: request.source, serviceID: serviceID, fence: request.fence,
                            deadline: deadline, current: { coordinator.confirmsJournalCoverage(coverage) }) {
@@ -199,19 +199,22 @@ enum GatewayJournalAuthorityAssembly {
             if incrementalCut == nil { GatewayJournalRecoveryCoordinator.record(.snapshotLoaded) }
             var versions: [UserID: UInt64] = incrementalCut == nil ? [:] : baseline?.versions ?? [:]
             var userCut: Int64? = incrementalCut
-            if !selected.isEmpty {
+            var coveredInterests = requested
+
+            func loadSnapshotBatch(_ batch: Set<GatewayJournalUserControlInterest>) async throws {
+                guard !batch.isEmpty else { return }
                 // Connection order has no authorization semantics. Raw UUID
                 // bytes give a stable order without formatting a String per comparison.
-                let tickets = Array(selected).sorted { lhs, rhs in
+                let tickets = Array(batch).sorted { lhs, rhs in
                     withUnsafeBytes(of: lhs.connectionID.uuid) { left in
                         withUnsafeBytes(of: rhs.connectionID.uuid) { right in left.lexicographicallyPrecedes(right) }
                     }
                 }
-                for offset in stride(from: 0, to: tickets.count, by: 128) {
-                    let selected = Set(tickets[offset..<min(offset + 128, tickets.count)])
-                    GatewayJournalRecoveryCoordinator.record(.selectedConnections, amount: UInt64(selected.count))
-                    let selectedUsers = Set(selected.map(\.userID))
-                    let selectedDevices = Set(selected.compactMap { ticket -> RealtimeJournalDeviceKey? in
+                for offset in stride(from: 0, to: tickets.count, by: 512) {
+                    let selectedChunk = Set(tickets[offset..<min(offset + 512, tickets.count)])
+                    GatewayJournalRecoveryCoordinator.record(.selectedConnections, amount: UInt64(selectedChunk.count))
+                    let selectedUsers = Set(selectedChunk.map(\.userID))
+                    let selectedDevices = Set(selectedChunk.compactMap { ticket -> RealtimeJournalDeviceKey? in
                         guard let user = ticket.userID.uuidValue, let device = ticket.deviceID.uuidValue else { return nil }
                         return .init(userID: user, deviceID: device)
                     })
@@ -233,13 +236,26 @@ enum GatewayJournalAuthorityAssembly {
                     minimumControlVersions: effectiveControls.versions.filter { selectedUsers.contains($0.key) },
                     credentialChangedDeviceKeys: effectiveControls.devices.intersection(selectedDevices),
                     membershipChangedRooms: effectiveControls.membershipRooms.filter { selectedUsers.contains($0.key) },
-                    membershipChangeVersions: effectiveControls.membershipVersions.filter { selectedUsers.contains($0.key) }, requested: selected,
+                    membershipChangeVersions: effectiveControls.membershipVersions.filter { selectedUsers.contains($0.key) }, requested: selectedChunk,
                     requestedAt: requestedAt, deadline: deadline,
                     isCurrent: { coordinator.confirmsJournalCoverage(coverage) })
                     GatewayJournalDiagnostics.end(applySpan, stage: .applyUsers)
                     guard let applied else { throw GatewayJournalAuthorityError.userFloorRejected }
                     versions.merge(applied.versions) { max($0, $1) }
                 }
+            }
+
+            try await loadSnapshotBatch(selected)
+            var current = await registry.journalUserControlInterests(partitionID: request.source.partitionID)
+            for _ in 0..<8 {
+                let missing = current.interests.subtracting(coveredInterests)
+                if missing.isEmpty { break }
+                guard deadline > .now, coordinator.confirmsJournalCoverage(coverage) else {
+                    throw GatewayJournalAuthorityError.coverageChanged
+                }
+                try await loadSnapshotBatch(missing)
+                coveredInterests.formUnion(missing)
+                current = await registry.journalUserControlInterests(partitionID: request.source.partitionID)
             }
             // Empty user selection still proves the source cut without any
             // room head, permission or membership-grant query.
@@ -250,10 +266,9 @@ enum GatewayJournalAuthorityAssembly {
             let snapshot = RealtimeJournalProjectionBatch(source: request.source, fence: request.fence,
                 payload: .snapshot(cut: userCut!, rooms: []))
             guard deadline > .now, coordinator.confirmsJournalCoverage(coverage) else { throw GatewayJournalAuthorityError.coverageChanged }
-            let current = await registry.journalUserControlInterests(partitionID: request.source.partitionID)
             // Revocations/removals are covered by this read. A new lifecycle is
             // not, even when the user topic's routing generation stayed unchanged.
-            guard current.interests.isSubset(of: requested) else { throw GatewayJournalAuthorityError.userSelectionChanged }
+            guard current.interests.isSubset(of: coveredInterests) else { throw GatewayJournalAuthorityError.userSelectionChanged }
             let currentUsers = Set(current.interests.map(\.userID))
             try Task.checkCancellation()
             let installSpan = GatewayJournalDiagnostics.begin()

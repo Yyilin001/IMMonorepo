@@ -159,7 +159,7 @@ public final class GatewayJournalProjectionReceiver: RealtimeJournalProjectionHa
         state.withLock { value in
             guard !value.closed, var binding = value.bindings[source],
                   binding.deadline > now(), binding.current(), binding.fence.sameGeneration(as: fence),
-                  versions.count <= 4096, versions.values.allSatisfy({ $0 <= UInt64(Int64.max) }),
+                  versions.count <= 65536, versions.values.allSatisfy({ $0 <= UInt64(Int64.max) }),
                   versions.allSatisfy({ user, version in version >= (binding.userControlFloors[user] ?? 0) }) else { return false }
             if isAuthenticationSource {
                 guard value.authenticationSources?.contains(source.sourceID) == true,

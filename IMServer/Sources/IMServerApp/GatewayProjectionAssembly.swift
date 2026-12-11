@@ -57,7 +57,8 @@ struct GatewayProjectionAssembly {
             controlDatabase: database,
             shardDatabases: configuration.fixedStorage.rooms.map {
                 ($0.shardID, $0.databaseURL, topology.roomDatabase(for: $0))
-            }
+            },
+            routeCacheTTL: .seconds(30)
         )
         return .init(
             userShardRouter: deploymentUserRouter,

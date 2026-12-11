@@ -19,17 +19,20 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
     private let shardDatabaseByID: [String: PhysicalShardDatabase]
     private let physicalDatabases: [PhysicalShardDatabase]
     private let cache: RoomShardCache
+    private let routeCacheTTL: Duration?
 
-    public init(database: any Database) {
-        self.init(controlDatabase: database, shardDatabases: [])
+    public init(database: any Database, routeCacheTTL: Duration? = nil) {
+        self.init(controlDatabase: database, shardDatabases: [], routeCacheTTL: routeCacheTTL)
     }
 
     public init(
         controlDatabase: any Database,
-        shardDatabases: [(shardID: String, databaseKey: String, database: any Database)]
+        shardDatabases: [(shardID: String, databaseKey: String, database: any Database)],
+        routeCacheTTL: Duration? = nil
     ) {
         self.controlDatabase = controlDatabase
         self.cache = RoomShardCache()
+        self.routeCacheTTL = routeCacheTTL
         if shardDatabases.isEmpty {
             self.shardDatabaseByID = [:]
             self.physicalDatabases = [PhysicalShardDatabase(databaseKey: "primary", database: controlDatabase)]
@@ -63,6 +66,13 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
         cache.removeAll()
     }
 
+    public func shardID(for roomID: RoomID) async throws -> String {
+        if let cached = cache.entry(for: roomID) {
+            return cached.shardID
+        }
+        return try await route(for: roomID).shardID
+    }
+
     public func route(for roomID: RoomID) async throws -> RoomShardRoute {
         guard let roomUUID = UUID(uuidString: roomID.rawValue) else {
             throw RoomShardRouteError.corruptPersistenceState
@@ -71,23 +81,28 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
         try VolatileBenchmarkFixture.requirePreparedRoute()
         #endif
 
-        if let cachedShardID = cache.shardID(for: roomID),
-           let targetDB = databaseForCachedShard(cachedShardID) {
-            guard let sql = targetDB as? any SQLDatabase else {
-                throw RoomShardRouteError.corruptPersistenceState
+        if let cached = cache.entry(for: roomID) {
+            if let ttl = routeCacheTTL, ContinuousClock.now - cached.cachedAt < ttl {
+                return try .init(shardID: cached.shardID, epoch: cached.epoch)
             }
-            if let row = try await sql.raw("""
-                SELECT room_shard_id, owner_epoch AS route_epoch
-                FROM im.rooms
-                WHERE room_id = \(bind: roomUUID)
-                """).first(decoding: RouteRow.self) {
-                guard row.roomShardID == cachedShardID else {
-                    cache.remove(roomID)
-                    throw RoomShardRouteError.routeConflict
+            if let targetDB = databaseForCachedShard(cached.shardID) {
+                guard let sql = targetDB as? any SQLDatabase else {
+                    throw RoomShardRouteError.corruptPersistenceState
                 }
-                return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
+                if let row = try await sql.raw("""
+                    SELECT room_shard_id, owner_epoch AS route_epoch
+                    FROM im.rooms
+                    WHERE room_id = \(bind: roomUUID)
+                    """).first(decoding: RouteRow.self) {
+                    guard row.roomShardID == cached.shardID else {
+                        cache.remove(roomID)
+                        throw RoomShardRouteError.routeConflict
+                    }
+                    cache.record(roomID: roomID, shardID: row.roomShardID, epoch: row.routeEpoch)
+                    return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
+                }
+                cache.remove(roomID)
             }
-            cache.remove(roomID)
         }
 
         if physicalDatabases.count == 1 {
@@ -102,7 +117,7 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
                 guard shardDatabaseByID.isEmpty || shardDatabaseByID[row.roomShardID] != nil else {
                     throw RoomShardRouteError.routeConflict
                 }
-                cache.record(roomID: roomID, shardID: row.roomShardID)
+                cache.record(roomID: roomID, shardID: row.roomShardID, epoch: row.routeEpoch)
                 return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
             }
             throw RoomShardRouteError.roomNotFound
@@ -135,7 +150,7 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
         else {
             throw RoomShardRouteError.routeConflict
         }
-        cache.record(roomID: roomID, shardID: row.roomShardID)
+        cache.record(roomID: roomID, shardID: row.roomShardID, epoch: row.routeEpoch)
         return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
     }
 
@@ -170,7 +185,7 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
                     throw RoomShardRouteError.routeConflict
                 }
                 let roomID = RoomID(uuid: row.roomID)
-                cache.record(roomID: roomID, shardID: row.roomShardID)
+                cache.record(roomID: roomID, shardID: row.roomShardID, epoch: row.routeEpoch)
                 results[roomID] = try RoomShardRoute(shardID: row.roomShardID, epoch: row.routeEpoch)
             }
             return results
@@ -180,7 +195,7 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
         var cachedIDsByKey: [String: [UUID]] = [:]
         var uncachedIDs: [UUID] = []
         for (roomID, uuid) in uuidByRoom {
-            if let cachedShard = cache.shardID(for: roomID),
+            if let cachedShard = cache.entry(for: roomID)?.shardID,
                let physical = shardDatabaseByID[cachedShard] {
                 cachedIDsByKey[physical.databaseKey, default: []].append(uuid)
             } else {
@@ -220,7 +235,7 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
                 guard results.updateValue(route, forKey: roomID) == nil else {
                     throw RoomShardRouteError.routeConflict
                 }
-                cache.record(roomID: roomID, shardID: row.roomShardID)
+                cache.record(roomID: roomID, shardID: row.roomShardID, epoch: row.routeEpoch)
             }
         }
         return results
@@ -268,14 +283,14 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
                 )
                 let route: RoomShardRoute
                 if let existing {
-                    cache.record(roomID: RoomID(uuid: existing.roomID), shardID: existing.roomShardID)
+                    cache.record(roomID: RoomID(uuid: existing.roomID), shardID: existing.roomShardID, epoch: existing.routeEpoch)
                     route = try .init(shardID: existing.roomShardID, epoch: existing.routeEpoch)
                 } else {
                     route = try .init(shardID: normalizedProposedShard, epoch: 0)
                 }
                 let outcome = try await operation(route)
                 if let roomID = outcome.roomID {
-                    cache.record(roomID: roomID, shardID: route.shardID)
+                    cache.record(roomID: roomID, shardID: route.shardID, epoch: route.epoch)
                 }
                 return .init(value: outcome.result)
             }
@@ -337,19 +352,26 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
 }
 
 private final class RoomShardCache: Sendable {
-    private static let maximumEntries = 262_144
-    private let storage = Mutex<[RoomID: String]>([:])
+    struct Entry: Sendable {
+        let shardID: String
+        let epoch: Int64
+        let cachedAt: ContinuousClock.Instant
+    }
 
-    func shardID(for roomID: RoomID) -> String? {
+    private static let maximumEntries = 262_144
+    private let storage = Mutex<[RoomID: Entry]>([:])
+
+    func entry(for roomID: RoomID) -> Entry? {
         storage.withLock { $0[roomID] }
     }
 
-    func record(roomID: RoomID, shardID: String) {
+    func record(roomID: RoomID, shardID: String, epoch: Int64) {
+        let now = ContinuousClock.now
         storage.withLock { entries in
             if entries[roomID] == nil && entries.count >= Self.maximumEntries {
                 entries.removeAll(keepingCapacity: true)
             }
-            entries[roomID] = shardID
+            entries[roomID] = Entry(shardID: shardID, epoch: epoch, cachedAt: now)
         }
     }
 

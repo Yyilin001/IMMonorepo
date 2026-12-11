@@ -181,7 +181,7 @@ struct GatewayComposition {
                 recoveryAdmission: prepared.frontdoor.databaseWorkAdmission,
                 localForwardExecutors: localForwards,
                 ownerRouter: roomShardRouter,
-                roomShardResolver: { try await roomShardRouter.route(for: $0).shardID }
+                roomShardResolver: { try await roomShardRouter.shardID(for: $0) }
             )
             // 从这里开始，后续任何抛错都必须先排空已启动的房间 Actor。
             roomActorApplication = actors

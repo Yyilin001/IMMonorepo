@@ -25,9 +25,9 @@ actor GatewayJournalRecoveryCoordinator {
             for (user, version) in other.controls.membershipVersions { controls.membershipVersions[user] = max(controls.membershipVersions[user] ?? 0, version) }
         }
         var isBounded: Bool {
-            controls.versions.count <= 4096 && controls.devices.count <= 4096
-                && controls.membershipRooms.values.reduce(0, { $0 + $1.count }) <= 4096
-                && controls.membershipVersions.count <= 4096
+            controls.versions.count <= 65536 && controls.devices.count <= 65536
+                && controls.membershipRooms.values.reduce(0, { $0 + $1.count }) <= 65536
+                && controls.membershipVersions.count <= 65536
         }
     }
     struct Key: Hashable, Sendable {
@@ -96,9 +96,11 @@ actor GatewayJournalRecoveryCoordinator {
         var waiters: [Waiter]
     }
     private let maximumSources: Int
+    private let coalesceDelay: Duration
     private let execute: @Sendable (Work) async throws -> Proof
     private let isCurrent: @Sendable (Work, Proof) -> Bool
     private var pending: [Key: Pending] = [:]
+    private var coalescing: [RealtimeJournalSource: (key: Key, task: Task<Void, Never>)] = [:]
     private var queue: [Key] = []
     private var queueOffset = 0
     private var actual: [Key: Task<Void, Never>] = [:]
@@ -119,9 +121,11 @@ actor GatewayJournalRecoveryCoordinator {
     }
 
     init(maximumSources: Int = 256,
+         coalesceDelay: Duration = .zero,
          isCurrent: @escaping @Sendable (Work, Proof) -> Bool,
          execute: @escaping @Sendable (Work) async throws -> Proof) {
-        self.maximumSources = maximumSources; self.isCurrent = isCurrent; self.execute = execute
+        self.maximumSources = maximumSources; self.coalesceDelay = coalesceDelay
+        self.isCurrent = isCurrent; self.execute = execute
     }
     func run(_ work: Work) async throws -> Proof {
         try Task.checkCancellation()
@@ -143,34 +147,81 @@ actor GatewayJournalRecoveryCoordinator {
             else if !proof.satisfies(work) { Self.record(.requirementsAdvanced) }
             else { Self.record(.bindingUnavailable) }
         } else { Self.record(.firstBaseline) }
-        guard waiting < 1024, pending[work.key] != nil || pending.count < maximumSources else {
-            throw RealtimePublicationBackpressure.receiverQueue
+        let source = work.batch.source
+        let coalescedSameAuthorityKey: Key? = coalescing[source].flatMap { entry in
+            entry.key.sameAuthority(as: work.key) && actual[entry.key] == nil ? entry.key : nil
         }
-        var merged = pending[work.key].flatMap { $0.waiters.isEmpty ? nil : $0.work } ?? work
-        merged.merge(work)
-        guard merged.isBounded else { throw RealtimePublicationBackpressure.receiverQueue }
+        let targetKey: Key
+        var merged: Work
+        if let existingKey = coalescedSameAuthorityKey, let existingPending = pending[existingKey], !existingPending.waiters.isEmpty {
+            if work.key.revision >= existingKey.revision {
+                targetKey = work.key
+                merged = work
+                merged.merge(existingPending.work)
+            } else {
+                targetKey = existingKey
+                merged = existingPending.work
+                merged.merge(work)
+            }
+        } else {
+            guard waiting < 4096, pending[work.key] != nil || pending.count < maximumSources else {
+                throw RealtimePublicationBackpressure.receiverQueue
+            }
+            targetKey = work.key
+            merged = pending[work.key].flatMap { $0.waiters.isEmpty ? nil : $0.work } ?? work
+            merged.merge(work)
+        }
+        guard waiting < 4096, merged.isBounded else { throw RealtimePublicationBackpressure.receiverQueue }
         nextWaiter &+= 1
         precondition(nextWaiter != 0)
         let ticket = nextWaiter
         return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
             waiting += 1
-            if var value = pending[work.key] {
+            if let existingKey = coalescedSameAuthorityKey, var value = pending.removeValue(forKey: existingKey) {
+                Self.record(.joined)
+                value.work = merged
+                value.waiters.append(.init(ticket: ticket, work: work, continuation: continuation))
+                pending[targetKey] = value
+                if var entry = coalescing[source] {
+                    entry.key = targetKey
+                    coalescing[source] = entry
+                }
+            } else if var value = pending[targetKey] {
                 Self.record(.joined)
                 value.work = merged; value.waiters.append(.init(ticket: ticket, work: work, continuation: continuation))
-                pending[work.key] = value
+                pending[targetKey] = value
             } else {
-                pending[work.key] = .init(work: merged, waiters: [.init(ticket: ticket, work: work, continuation: continuation)])
-                queue.append(work.key)
+                pending[targetKey] = .init(work: merged, waiters: [.init(ticket: ticket, work: work, continuation: continuation)])
+                if coalesceDelay > .zero && coalescing[source] == nil {
+                    let delay = coalesceDelay
+                    let timerTask = Task { [weak self] in
+                        do { try await Task.sleep(for: delay) } catch { return }
+                        await self?.flushCoalesced(source)
+                    }
+                    coalescing[source] = (key: targetKey, task: timerTask)
+                } else {
+                    queue.append(targetKey)
+                    admit()
+                }
             }
-            admit()
         }
         } onCancel: {
-            Task { await self.cancel(work.key, ticket: ticket) }
+            Task { await self.cancel(source, ticket: ticket) }
         }
     }
-    private func cancel(_ key: Key, ticket: UInt64) {
-        guard var value = pending[key], let index = value.waiters.firstIndex(where: { $0.ticket == ticket }) else { return }
+    private func flushCoalesced(_ source: RealtimeJournalSource) {
+        guard let entry = coalescing.removeValue(forKey: source) else { return }
+        guard !closed, let value = pending[entry.key], !value.waiters.isEmpty else { return }
+        if actual[entry.key] == nil {
+            queue.append(entry.key)
+            admit()
+        }
+    }
+    private func cancel(_ source: RealtimeJournalSource, ticket: UInt64) {
+        guard let key = pending.keys.first(where: { $0.source == source && (pending[$0]?.waiters.contains(where: { $0.ticket == ticket }) == true) }),
+              var value = pending[key],
+              let index = value.waiters.firstIndex(where: { $0.ticket == ticket }) else { return }
         let waiter = value.waiters.remove(at: index)
         waiting -= 1; Self.record(.cancelled)
         waiter.continuation.resume(throwing: CancellationError())
@@ -178,8 +229,14 @@ actor GatewayJournalRecoveryCoordinator {
             value.work = first.work
             for waiter in value.waiters.dropFirst() { value.work.merge(waiter.work) }
         }
-        if value.waiters.isEmpty, actual[key] == nil { pending.removeValue(forKey: key) }
-        else { pending[key] = value }
+        if value.waiters.isEmpty, actual[key] == nil {
+            if coalescing[source]?.key == key {
+                coalescing.removeValue(forKey: source)?.task.cancel()
+            }
+            pending.removeValue(forKey: key)
+        } else {
+            pending[key] = value
+        }
         if value.waiters.isEmpty, actual[key] != nil { actual[key]?.cancel() }
     }
     private func admit() {
@@ -192,12 +249,13 @@ actor GatewayJournalRecoveryCoordinator {
             if let (installedKey, proof) = completed[key.source], installedKey.sameAuthority(as: key) {
                 work.baseline = proof
             }
+            let workSnapshot = work
             Self.record(.executed)
             actual[key] = Task {
                 let result: Result<Proof, any Error>
                 do {
                     try Task.checkCancellation()
-                    let proof = try await execute(work)
+                    let proof = try await execute(workSnapshot)
                     try Task.checkCancellation()
                     result = .success(proof)
                 }
@@ -246,7 +304,9 @@ actor GatewayJournalRecoveryCoordinator {
     }
     func close() async {
         closed = true; completed.removeAll()
-        for key in queue.dropFirst(queueOffset) {
+        for (_, entry) in coalescing { entry.task.cancel() }
+        coalescing.removeAll()
+        for key in Array(pending.keys) where actual[key] == nil {
             if let value = pending.removeValue(forKey: key) {
                 waiting -= value.waiters.count
                 for waiter in value.waiters { waiter.continuation.resume(throwing: CancellationError()) }

@@ -195,6 +195,54 @@ struct GatewayJournalRecoveryCoordinatorTests {
         await owner.close()
     }
 
+    @Test("coalesce window merges ascending same-authority revisions by source into one pass")
+    func coalesceAcrossSameAuthorityRevisions() async throws {
+        let executedRevisions = Mutex<[Int64]>([])
+        let owner = GatewayJournalRecoveryCoordinator(
+            coalesceDelay: .milliseconds(30),
+            isCurrent: { _, _ in true },
+            execute: { work in
+                executedRevisions.withLock { $0.append(work.batch.fence.interestGeneration) }
+                return .init(
+                    cut: work.minimumCut,
+                    interestRevision: work.interestRevision,
+                    versions: work.controls.versions,
+                    controls: work.controls
+                )
+            }
+        )
+        let source = RealtimeJournalSource(sourceID: "source", incarnationID: UUID(), partitionID: 3)
+        let publisher = UUID()
+        let leaseToken = UUID()
+        let routingToken = UUID()
+        let session = UUID()
+        let gateway = UUID()
+        func makeWork(revision: Int64) -> GatewayJournalRecoveryCoordinator.Work {
+            let fence = RealtimeJournalProjectionFence(
+                publisherIncarnationID: publisher, sourceLeaseEpoch: 1,
+                sourceLeaseToken: leaseToken, sourceLeaseExpiresAt: .distantFuture,
+                routingPartitionEpoch: 1, routingLeaseToken: routingToken,
+                sessionID: session, interestGeneration: revision, gatewayIncarnationID: gateway
+            )
+            var controls = GatewayJournalRecoveryControls()
+            controls.versions[UserID(uuid: UUID())] = UInt64(revision)
+            return .init(
+                batch: .init(source: source, fence: fence, payload: .baseline(minimumCut: revision)),
+                service: "host",
+                minimumCut: revision,
+                interestRevision: UInt64(revision),
+                controls: controls
+            )
+        }
+        async let r1 = owner.run(makeWork(revision: 10))
+        async let r2 = owner.run(makeWork(revision: 11))
+        async let r3 = owner.run(makeWork(revision: 12))
+        let proofs = try await [r1, r2, r3]
+        #expect(proofs.allSatisfy { $0.cut == 12 && $0.interestRevision == 12 })
+        #expect(executedRevisions.withLock { $0 } == [12])
+        await owner.close()
+    }
+
     private func work(user: UserID, version: UInt64) -> GatewayJournalRecoveryCoordinator.Work {
         let source = RealtimeJournalSource(sourceID: "source", incarnationID: UUID(), partitionID: 1)
         let fence = RealtimeJournalProjectionFence(publisherIncarnationID: UUID(), sourceLeaseEpoch: 1,
