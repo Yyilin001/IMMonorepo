@@ -221,6 +221,7 @@ private struct ConversationObservedRowContent: View {
 
     var body: some View {
         let item = node.item
+        let isSelected = navigation.highlightedConversationRoomID == item.id
         Button {
             if openSwipe != nil { openSwipe = nil }
             else if let roomID = try? RoomID(item.id) {
@@ -230,13 +231,23 @@ private struct ConversationObservedRowContent: View {
         } label: {
             ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
                 .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(isSelected ? VisualStyle.accent.opacity(0.14) : Color.clear)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(ConversationRowButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("im.conversation.\(item.kind.accessibilityIdentifierComponent).\(item.id)")
         .contextMenu { conversationMenu(item) }
         .modifier(ConversationRowSwipe(item: item, selection: $openSwipe) { action in
             await store.applySwipe(action, to: item.id)
+            if case .archive = action {
+                navigation.clearConversationSelection(ifMatching: item.id)
+            }
         })
     }
 
@@ -248,7 +259,10 @@ private struct ConversationObservedRowContent: View {
         }
         Menu("隐藏聊天", systemImage: "eye.slash") {
             Button(item.isArchived ? "取消隐藏" : "隐藏聊天") {
-                Task { await store.updateConversationState(item, isArchived: !item.isArchived) }
+                Task {
+                    await store.updateConversationState(item, isArchived: !item.isArchived)
+                    navigation.clearConversationSelection(ifMatching: item.id)
+                }
             }
         }
         Menu("消息提醒", systemImage: "bell") {
@@ -275,6 +289,7 @@ private struct ConversationPendingRow: View {
 
     var body: some View {
         if case let .pending(request, status) = row {
+            let isSelected = navigation.highlightedLocalDirectOperationID == request.work.id
             Button {
                 navigation.pushConversation(.localDirect(.init(operationID: DirectRoomOperationID(uuid: request.work.id))))
             } label: {
@@ -286,9 +301,19 @@ private struct ConversationPendingRow: View {
                     }
                     Spacer()
                     Image(systemName: "clock").foregroundStyle(.orange)
-                }.padding(.vertical, 12).padding(.horizontal, 12).contentShape(Rectangle())
+                }
+                .padding(.vertical, 12)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(isSelected ? VisualStyle.accent.opacity(0.14) : Color.clear)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityIdentifier("im.conversation.local.\(request.work.id.uuidString)")
         }
     }

@@ -60,10 +60,12 @@ struct ConversationDetailView: View {
     @State private var showsMentionInput = false
     @State private var followsOwnSend = false
     @State private var latestScrollRequest = 0
+    private let initiallyFocusedMessageID: String?
     private let groupInvitationStore: GroupInvitationStore?
 
     init(store: ConversationDetailStore, initiallyFocusedMessageID: String? = nil, groupInvitationStore: GroupInvitationStore? = nil) {
         self.store = store
+        self.initiallyFocusedMessageID = initiallyFocusedMessageID
         _focusedMessageID = State(initialValue: initiallyFocusedMessageID)
         self.groupInvitationStore = groupInvitationStore
     }
@@ -431,6 +433,15 @@ struct ConversationDetailView: View {
         .task(id: focusedMessageID) {
             guard let focusedMessageID else { return }
             await store.loadTimeline(containing: focusedMessageID)
+        }
+        .onChange(of: initiallyFocusedMessageID) { _, next in
+            guard let next else { return }
+            if focusedMessageID == next {
+                focusedMessageID = nil
+                Task { @MainActor in focusedMessageID = next }
+            } else {
+                focusedMessageID = next
+            }
         }
     }
 

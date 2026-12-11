@@ -142,5 +142,55 @@ struct RootNavigationSearchTests {
         navigation.pop(2)
         #expect(navigation.path.count == 1)
     }
+
+    @Test("分栏模式各 Tab 独立保留选中项与详情子栈，且支持单栏↔分栏切换同步")
+    func splitModePreservesPerTabSelectionDetailStackAndLayoutTransitions() {
+        let navigation = RootNavigationStore(layoutMode: .split)
+        let roomA = RoomID(uuid: UUID())
+        let roomB = RoomID(uuid: UUID())
+        let contactID = UserID(uuid: UUID())
+
+        // 1. 消息 Tab 选中会话并压入二级详情栈（设置 -> 聊天记录搜索），pop(2) 回到会话根视图
+        navigation.pushConversation(.init(roomID: roomA))
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+        #expect(navigation.conversationDetailPath.count == 0)
+
+        navigation.push(ConversationDetailDestination.settings)
+        navigation.push(ConversationDetailDestination.chatSearch)
+        #expect(navigation.conversationDetailPath.count == 2)
+        navigation.pop(2)
+        #expect(navigation.conversationDetailPath.count == 0)
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+
+        // 2. 切去联系人 / 我的 Tab 各自独立选中，再切回消息仍保留 roomA
+        navigation.select(.contacts)
+        navigation.push(ContactsRoute.contact(contactID))
+        #expect(navigation.highlightedContactsRoute == .contact(contactID))
+
+        navigation.select(.account)
+        navigation.push(AccountRoute.favorites)
+        navigation.push(AccountRoute.favoriteDetail(UUID()))
+        #expect(navigation.highlightedAccountRoute == .favorites)
+        #expect(navigation.accountDetailPath.count == 1)
+
+        navigation.select(.conversations)
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+
+        // 3. 切换会话 B 清空子栈；归档/隐藏后自动清空右栏选中
+        navigation.pushConversation(.init(roomID: roomB))
+        #expect(navigation.highlightedConversationRoomID == roomB.rawValue)
+        navigation.clearConversationSelection(ifMatching: roomB.rawValue)
+        #expect(navigation.conversationSelection == nil)
+        #expect(navigation.highlightedConversationRoomID == nil)
+
+        // 4. 分栏 -> 单栏 -> 分栏：当前会话不丢失
+        navigation.pushConversation(.init(roomID: roomA))
+        navigation.setLayoutMode(.compact)
+        #expect(navigation.path.count == 1)
+        #expect(navigation.highlightedConversationRoomID == nil)
+        navigation.setLayoutMode(.split)
+        #expect(navigation.path.count == 0)
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+    }
 }
 #endif

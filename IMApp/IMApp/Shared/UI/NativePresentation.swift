@@ -147,6 +147,7 @@ struct AccountHomeView: View {
     var handle: String = ""
     var avatarKey: ProfileViewLookupKey? = nil
     var avatar: AvatarReference? = nil
+    var selectedRoute: AccountRoute? = nil
     let canOpenPublicIdentity: Bool
     let canOpenDevices: Bool
     let canOpenSecurity: Bool
@@ -196,30 +197,35 @@ struct AccountHomeView: View {
                     Button(action: openFavorites) {
                         SettingsLabel(title: "收藏", symbol: "star", tint: VisualStyle.AccountIcon.favorites)
                     }
-                        .accessibilityIdentifier("im.message.favorites")
+                    .listRowBackground(selectedRoute == .favorites ? VisualStyle.accent.opacity(0.14) : nil)
+                    .accessibilityIdentifier("im.message.favorites")
                 }
                 Section("账号与隐私") {
                     Button(action: openPrivacy) {
                         SettingsLabel(title: "消息与隐私", symbol: "hand.raised", tint: VisualStyle.AccountIcon.privacy)
                     }
-                        .accessibilityIdentifier("im.privacy.open")
+                    .listRowBackground(selectedRoute == .privacy ? VisualStyle.accent.opacity(0.14) : nil)
+                    .accessibilityIdentifier("im.privacy.open")
                     if canOpenDevices {
                         Button(action: openDevices) {
                             SettingsLabel(title: "登录设备", symbol: "iphone", tint: VisualStyle.AccountIcon.devices)
                         }
-                            .accessibilityIdentifier("im.device-sessions.open")
+                        .listRowBackground(selectedRoute == .deviceSessions ? VisualStyle.accent.opacity(0.14) : nil)
+                        .accessibilityIdentifier("im.device-sessions.open")
                     }
                     if canOpenSecurity {
                         Button(action: openSecurity) {
                             SettingsLabel(title: "账号安全", symbol: "lock", tint: VisualStyle.AccountIcon.security)
                         }
-                            .accessibilityIdentifier("im.security.open")
+                        .listRowBackground(selectedRoute == .accountSecurity ? VisualStyle.accent.opacity(0.14) : nil)
+                        .accessibilityIdentifier("im.security.open")
                     }
                 }
                 Section {
                     Button(action: openSettings) {
                         SettingsLabel(title: "设置", symbol: "gearshape", tint: VisualStyle.AccountIcon.settings)
                     }
+                    .listRowBackground(selectedRoute == .settings ? VisualStyle.accent.opacity(0.14) : nil)
                     .accessibilityIdentifier("im.settings.open")
                 }
             }

@@ -97,6 +97,7 @@ struct ContactsRootView: View {
                 .listRowSeparator(.hidden)
             } else {
                 ForEach(friends) { item in
+                    let isSelected = rootNavigation.highlightedContactsRoute == .contact(item.userID)
                     Button {
                         KeyboardDismissal.dismiss()
                         rootNavigation.push(ContactsRoute.contact(item.userID))
@@ -112,8 +113,10 @@ struct ContactsRootView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowBackground(isSelected ? VisualStyle.accent.opacity(0.14) : nil)
                     .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .listRowSeparatorTint(VisualStyle.separator)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("im.contacts.friend.\(item.id)")
                     .modifier(ListViewportRow(viewport: store.friendsViewport, itemID: item.id, coordinateSpace: "im.contacts.friends.viewport"))
                 }
@@ -146,7 +149,8 @@ struct ContactsRootView: View {
 
     private func shortcut(_ title: String, symbol: String, tint: Color,
                           route: ContactsRoute, count: Int = 0) -> some View {
-        Button { rootNavigation.push(route) } label: {
+        let isSelected = rootNavigation.highlightedContactsRoute == route
+        return Button { rootNavigation.push(route) } label: {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.system(size: 18, weight: .medium))
@@ -164,11 +168,20 @@ struct ContactsRootView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .background(PlatformSystemColors.secondarySystemBackground,
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(
+                isSelected ? VisualStyle.accent.opacity(0.14) : PlatformSystemColors.secondarySystemBackground,
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(VisualStyle.accent.opacity(0.45), lineWidth: 1)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityValue(count > 0 ? "\(count) 个待处理申请" : "")
     }
 }

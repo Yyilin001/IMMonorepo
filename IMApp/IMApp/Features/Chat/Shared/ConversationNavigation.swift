@@ -17,10 +17,10 @@ struct ConversationNavigationDependencies {
     var onConversationDisappear: (@MainActor (UUID) -> Void)? = nil
 }
 
-private struct HostedConversationDetailView: View {
+struct HostedConversationDetailView: View {
     let dependencies: ConversationNavigationDependencies
     let route: ConversationRoute
-    @State private var visibilityToken = UUID()
+    @State private var activeVisibility: (roomID: RoomID, token: UUID)?
     @State private var store: ConversationDetailStore?
 
     var body: some View {
@@ -30,6 +30,7 @@ private struct HostedConversationDetailView: View {
                     store: store,
                     initiallyFocusedMessageID: route.messageID?.rawValue,
                     groupInvitationStore: dependencies.groupInvitationStore)
+                    .id(store.roomID)
             } else {
                 ProgressView("正在加载消息…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -37,6 +38,15 @@ private struct HostedConversationDetailView: View {
             }
         }
         .task(id: route.roomID) {
+            if let previous = activeVisibility, previous.roomID != route.roomID {
+                dependencies.onConversationDisappear?(previous.token)
+                activeVisibility = nil
+            }
+            if activeVisibility == nil {
+                let token = UUID()
+                activeVisibility = (route.roomID, token)
+                dependencies.onConversationAppear?(route.roomID, token)
+            }
             if store?.roomID != route.roomID.rawValue {
                 store = dependencies.conversationStore.detailStore(
                     for: route.roomID.rawValue,
@@ -45,16 +55,16 @@ private struct HostedConversationDetailView: View {
                 )
             }
         }
-        .onAppear {
-            dependencies.onConversationAppear?(route.roomID, visibilityToken)
-        }
         .onDisappear {
-            dependencies.onConversationDisappear?(visibilityToken)
+            if let active = activeVisibility {
+                dependencies.onConversationDisappear?(active.token)
+                activeVisibility = nil
+            }
         }
     }
 }
 
-private struct HostedLocalDirectConversationView: View {
+struct HostedLocalDirectConversationView: View {
     let dependencies: ConversationNavigationDependencies
     let operationID: UUID
     let service: DirectConversationService
@@ -68,6 +78,7 @@ private struct HostedLocalDirectConversationView: View {
                     conversations: dependencies.conversationStore,
                     groupInvitations: dependencies.groupInvitationStore
                 )
+                .id(store.operationID)
             } else {
                 ProgressView("正在连接…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -85,10 +96,11 @@ private struct HostedLocalDirectConversationView: View {
     }
 }
 
-private struct HostedConversationRoomMessageSearchView: View {
+struct HostedConversationRoomMessageSearchView: View {
     let dependencies: ConversationNavigationDependencies
     let route: ConversationMessageSearchRoute
     @Environment(\.userInteractionContext) private var userContext
+    @State private var loadedRoute: ConversationMessageSearchRoute?
     @State private var searchStore: ConversationSearchStore?
 
     var body: some View {
@@ -103,6 +115,7 @@ private struct HostedConversationRoomMessageSearchView: View {
                     let nav = dependencies.navigation ?? userContext?.navigation
                     nav?.pushConversation(.init(roomID: hit.roomID, messageID: hit.messageID))
                 }
+                .id(route)
             } else {
                 ContentUnavailableView("暂不支持消息搜索", systemImage: "magnifyingglass")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -110,10 +123,11 @@ private struct HostedConversationRoomMessageSearchView: View {
             }
         }
         .task(id: route) {
-            if searchStore == nil,
+            if loadedRoute != route || searchStore == nil,
                let created = dependencies.conversationStore.messageSearchStore(scope: .room(route.roomID))
             {
                 created.query = route.initialQuery
+                loadedRoute = route
                 searchStore = created
             }
         }
