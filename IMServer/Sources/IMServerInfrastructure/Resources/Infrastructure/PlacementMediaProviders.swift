@@ -18,36 +18,62 @@ public struct PlacementMediaScanner: MediaScanProvider {
     public func scan(mediaID: MediaID) async throws -> MediaScanResult {
         guard let sql = database as? any SQLDatabase, let id = UUID(uuidString: mediaID.rawValue) else { throw ResourceProviderError.configurationInvalid }
         if let row = try await sql.raw("""
-            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,c.generation,m.content_type
+            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,c.generation,m.content_type,u.request_json::text AS upload_request
             FROM im.resource_blob_placements p JOIN im.resource_catalog c ON c.media_id=p.media_id AND c.generation=p.generation
             JOIN im.media_objects m ON m.media_id=c.media_id
+            LEFT JOIN im.resource_upload_sessions u ON u.media_id=c.media_id
             WHERE p.media_id=\(bind:id) AND p.state='active'
             """).first(decoding: PlacementRow.self) {
             let facts = try row.facts()
             let receipt = try await scanner.scan(facts, storage: registry.storage(for: facts.reference.binding))
             guard receipt.input == facts else { throw ResourceProviderError.integrityMismatch }
             if receipt.result == .passed, row.contentType.hasPrefix("audio/") || row.contentType.hasPrefix("video/") {
-                guard let mediaProbe else { throw ResourceProviderError.configurationInvalid }
-                do {
-                    let metadata = try await mediaProbe.probe(facts, contentType: row.contentType, storage: registry.storage(for: facts.reference.binding))
-                    guard metadata.kind == (row.contentType.hasPrefix("video/") ? .video : .audio) else { throw ResourceProviderError.integrityMismatch }
-                    try await database.transaction { transaction in
-                        guard let owner = transaction as? any SQLDatabase,
-                              try await owner.raw("""
-                                SELECT 1 FROM im.media_objects m
-                                JOIN im.resource_catalog c ON c.media_id=m.media_id
-                                JOIN im.resource_blob_placements p ON p.media_id=c.media_id AND p.generation=c.generation AND p.state='active'
-                                WHERE m.media_id=\(bind: id) AND m.state='scanning' AND c.generation=\(bind: row.generation)
-                                    AND p.byte_count=\(bind: facts.byteCount) AND p.sha256=\(bind: facts.sha256)
-                                FOR UPDATE OF m,c
-                                """).first() != nil else { throw ResourceProviderError.preconditionFailed }
-                        try await owner.raw("""
-                            UPDATE im.resource_catalog SET duration_ms=\(bind: metadata.durationMilliseconds),
-                                pixel_width=\(bind: metadata.dimensions?.width),pixel_height=\(bind: metadata.dimensions?.height)
-                            WHERE media_id=\(bind: id) AND generation=\(bind: row.generation)
-                            """).run()
-                    }
-                } catch ResourceTransformError.contentRejected { return .failed }
+                let isVideo = row.contentType.hasPrefix("video/")
+                let declaration = try row.uploadRequest.map { try ServerJSON.decode(ResourceUploadRequest.self, from: Data($0.utf8)) }
+                let resolvedMetadata: (durationMilliseconds: Int64, width: Int?, height: Int?)?
+                if isVideo,
+                   let durationMs = declaration?.clientDurationMilliseconds,
+                   let dims = declaration?.clientImageDimensions {
+                    resolvedMetadata = (durationMs, dims.width, dims.height)
+                } else if !isVideo, let durationMs = declaration?.clientDurationMilliseconds {
+                    resolvedMetadata = (durationMs, nil, nil)
+                } else {
+                    resolvedMetadata = nil
+                }
+
+                let durationToPersist: Int64
+                let widthToPersist: Int?
+                let heightToPersist: Int?
+                if let resolvedMetadata {
+                    durationToPersist = resolvedMetadata.durationMilliseconds
+                    widthToPersist = resolvedMetadata.width
+                    heightToPersist = resolvedMetadata.height
+                } else {
+                    guard let mediaProbe else { throw ResourceProviderError.configurationInvalid }
+                    do {
+                        let metadata = try await mediaProbe.probe(facts, contentType: row.contentType, storage: registry.storage(for: facts.reference.binding))
+                        guard metadata.kind == (isVideo ? .video : .audio) else { throw ResourceProviderError.integrityMismatch }
+                        durationToPersist = metadata.durationMilliseconds
+                        widthToPersist = metadata.dimensions?.width
+                        heightToPersist = metadata.dimensions?.height
+                    } catch ResourceTransformError.contentRejected { return .failed }
+                }
+                try await database.transaction { transaction in
+                    guard let owner = transaction as? any SQLDatabase,
+                          try await owner.raw("""
+                            SELECT 1 FROM im.media_objects m
+                            JOIN im.resource_catalog c ON c.media_id=m.media_id
+                            JOIN im.resource_blob_placements p ON p.media_id=c.media_id AND p.generation=c.generation AND p.state='active'
+                            WHERE m.media_id=\(bind: id) AND m.state='scanning' AND c.generation=\(bind: row.generation)
+                                AND p.byte_count=\(bind: facts.byteCount) AND p.sha256=\(bind: facts.sha256)
+                            FOR UPDATE OF m,c
+                            """).first() != nil else { throw ResourceProviderError.preconditionFailed }
+                    try await owner.raw("""
+                        UPDATE im.resource_catalog SET duration_ms=\(bind: durationToPersist),
+                            pixel_width=\(bind: widthToPersist),pixel_height=\(bind: heightToPersist)
+                        WHERE media_id=\(bind: id) AND generation=\(bind: row.generation)
+                        """).run()
+                }
             }
             if receipt.result == .passed, let variants {
                 do { try await variants.prepare(mediaID: id,input: facts) }
@@ -97,8 +123,8 @@ public struct PlacementMediaPurger: MediaPurgeProvider {
 }
 private struct PlacementReferenceRow: Decodable { let reference: String }
 private struct PlacementRow: Decodable {
-    let reference: String; let byteCount: Int64; let sha256: Data; let generation: Int64; let contentType: String
-    enum CodingKeys: String, CodingKey { case reference,byteCount="byte_count",sha256,generation,contentType="content_type" }
+    let reference: String; let byteCount: Int64; let sha256: Data; let generation: Int64; let contentType: String; let uploadRequest: String?
+    enum CodingKeys: String, CodingKey { case reference,byteCount="byte_count",sha256,generation,contentType="content_type",uploadRequest="upload_request" }
     func facts() throws -> StoredObjectFacts {
         try .init(reference: ServerJSON.decode(StoredObjectReference.self, from: Data(reference.utf8)), byteCount: byteCount, sha256: sha256)
     }

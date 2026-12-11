@@ -119,7 +119,7 @@ struct ComposerOptionsButton: UIViewRepresentable {
         let mentionsTitle: String?
     }
 
-    enum Action { case photos, file, mentions }
+    enum Action { case photos, camera, file, mentions }
     let display: Display
     let onSelect: (Action) -> Void
 
@@ -150,7 +150,7 @@ struct ComposerOptionsButton: UIViewRepresentable {
         guard coordinator.display != display else { return }
         coordinator.display = display
         button.configuration?.showsActivityIndicator = display.isImporting
-        button.accessibilityValue = display.isImporting ? "正在准备图片" : nil
+        button.accessibilityValue = display.isImporting ? "正在准备照片或视频" : nil
 
         func item(_ action: Action, _ title: String, _ symbol: String, _ id: String, enabled: Bool = true) -> UIAction {
             let item = UIAction(title: title, image: UIImage(systemName: symbol), attributes: enabled ? [] : .disabled) {
@@ -160,9 +160,12 @@ struct ComposerOptionsButton: UIViewRepresentable {
             return item
         }
         var items = [
-            item(.photos, "照片", "photo.on.rectangle", "im.message.photo.add", enabled: display.canAttach),
-            item(.file, "文件", "paperclip", "im.message.attachment.add", enabled: display.canAttach)
+            item(.photos, "照片与视频", "photo.on.rectangle", "im.message.photo.add", enabled: display.canAttach)
         ]
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            items.append(item(.camera, "拍摄", "camera", "im.message.camera.open", enabled: display.canAttach))
+        }
+        items.append(item(.file, "文件", "paperclip", "im.message.attachment.add", enabled: display.canAttach))
         if let title = display.mentionsTitle {
             items.append(item(.mentions, title, "at", "im.message.mentions.toggle"))
         }
@@ -182,13 +185,13 @@ struct ComposerOptionsButton: View {
         let mentionsTitle: String?
     }
 
-    enum Action { case photos, file, mentions }
+    enum Action { case photos, camera, file, mentions }
     let display: Display
     let onSelect: (Action) -> Void
 
     var body: some View {
         Menu {
-            Button("照片", systemImage: "photo.on.rectangle") { onSelect(.photos) }
+            Button("照片与视频", systemImage: "photo.on.rectangle") { onSelect(.photos) }
                 .disabled(!display.canAttach)
                 .accessibilityIdentifier("im.message.photo.add")
             Button("文件", systemImage: "paperclip") { onSelect(.file) }

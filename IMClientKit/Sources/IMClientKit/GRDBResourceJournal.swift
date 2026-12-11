@@ -311,7 +311,10 @@ extension GRDBLocalSyncStore {
             if !importDependencies.contains(oldID), let old=try Self.readResourceTransfer(oldID,db:db) {
                 let request=try ResourceUploadRequest(operationID:.init(uuid:UUID()),mediaID:.init(uuid:UUID()),
                     usage:old.request.usage,contentType:old.request.contentType,byteCount:old.request.byteCount,
-                    checksum:old.request.checksum,clientModes:old.request.clientModes,displayName:old.request.displayName,clientImageDimensions:old.request.clientImageDimensions)
+                    checksum:old.request.checksum,clientModes:old.request.clientModes,displayName:old.request.displayName,
+                    clientImageDimensions:old.request.clientImageDimensions,
+                    clientDurationMilliseconds:old.request.clientDurationMilliseconds,
+                    clientPosterJPEG:old.request.clientPosterJPEG)
                 guard try Bool.fetchOne(db,sql:"SELECT source_released=0 FROM resource_transfer_jobs WHERE job_id=?",arguments:[oldID.uuidString]) == true
                 else {throw ResourceJournalError.invalidRecord}
                 // Share the immutable local file; its release predicate includes every job using it.

@@ -299,6 +299,11 @@ private struct ConversationChatSearchContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            InlineSearchBar(
+                text: $searchStore.query,
+                prompt: searchPrompt,
+                identifier: "im.message.search.query"
+            )
             filterBar
             Divider()
             contentBody
@@ -306,9 +311,6 @@ private struct ConversationChatSearchContent: View {
         .pageSurface()
         .navigationTitle("搜索聊天记录")
         .platformInlineNavigationTitle()
-        .platformSearchable(text: $searchStore.query, prompt: searchPrompt, alwaysVisible: true)
-        .platformAutocapitalizationDisabled()
-        .autocorrectionDisabled()
         .authorPresentationPage(context: .list(profilePageID))
         .task {
             if let roomID {
@@ -385,7 +387,8 @@ private struct ConversationChatSearchContent: View {
                 senderFilterChip
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
         }
         .accessibilityIdentifier("im.message.search.content-filter")
     }
@@ -853,8 +856,12 @@ private struct ChatSearchMediaGridTile: View {
                     HStack(spacing: 4) {
                         Image(systemName: "video.fill")
                             .font(.caption2)
-                        Text(ChatSearchFormatting.formattedBytes(item.presentation.byteCount))
+                        Text(
+                            MediaDurationFormatting.formatted(item.presentation.resourceDescriptor?.durationMilliseconds)
+                                ?? ChatSearchFormatting.formattedBytes(item.presentation.byteCount)
+                        )
                             .font(.caption2.weight(.medium))
+                            .monospacedDigit()
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
@@ -874,7 +881,6 @@ private struct ChatSearchMediaGridTile: View {
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
             .task(id: item.presentation.mediaID) {
-                guard !isVideo else { return }
                 if let cached = thumbnailCache.image(for: item.presentation.mediaID) {
                     thumbnail = cached
                     return

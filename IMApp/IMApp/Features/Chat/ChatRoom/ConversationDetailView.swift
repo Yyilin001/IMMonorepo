@@ -53,6 +53,7 @@ struct ConversationDetailView: View {
     @State private var presentedDetailSheet: PresentedDetailSheet?
     @State private var isPresentingAttachmentImporter = false
     @State private var isPresentingPhotoPicker = false
+    @State private var isPresentingCamera = false
     @State private var isImportingPhotos = false
     @State private var photoSelectionLimit = 1
     @State private var focusedMessageID: String?
@@ -372,9 +373,12 @@ struct ConversationDetailView: View {
             guard case .success(let urls) = result, let url = urls.first else { return }
             Task { await store.composer.stageAttachment(from: url) }
         }
-        .photoLibraryPicker(isPresented: $isPresentingPhotoPicker, isImporting: $isImportingPhotos,
-                              maximumSelectionCount: photoSelectionLimit) { photo in
-            await store.composer.stageAttachment(photo: photo)
+        .photoAndVideoLibraryPicker(isPresented: $isPresentingPhotoPicker, isImporting: $isImportingPhotos,
+                                    maximumSelectionCount: photoSelectionLimit) { media in
+            await stageSelectedMedia(media)
+        }
+        .chatCameraPicker(isPresented: $isPresentingCamera, isImporting: $isImportingPhotos) { media in
+            await stageSelectedMedia(media)
         }
         .task { _ = await store.composer.restoreDraft() }
         .task { await store.observeProjectionChanges(skipInitialCatchUpGate: focusedMessageID != nil) }
@@ -733,6 +737,8 @@ struct ConversationDetailView: View {
             case .photos:
                 photoSelectionLimit = MessageCommandLimits.maxMediaAttachments - store.composer.attachments.count
                 isPresentingPhotoPicker = true
+            case .camera:
+                isPresentingCamera = true
             case .file:
                 isPresentingAttachmentImporter = true
             case .mentions:
@@ -740,6 +746,15 @@ struct ConversationDetailView: View {
             }
         }
         .frame(width: 44, height: 44)
+    }
+
+    private func stageSelectedMedia(_ media: PhotoLibraryMediaItem) async {
+        switch media {
+        case .photo(let photo):
+            await store.composer.stageAttachment(photo: photo)
+        case .video(let video):
+            await store.composer.stageAttachment(from: video.temporaryFileURL)
+        }
     }
 
     private func sendFromComposer() {

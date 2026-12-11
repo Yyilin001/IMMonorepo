@@ -12,6 +12,11 @@ extension GRDBLocalSyncStore {
         resourceQueryCheckpointSchemaSQL, resourceDownloadSchemaSQL
     ]
 
+    static let localVideoMetadataMigrationSQL = """
+        ALTER TABLE resource_local_assets ADD COLUMN duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms BETWEEN 1 AND 2678400000);
+        ALTER TABLE resource_local_assets ADD COLUMN poster_jpeg BLOB CHECK (poster_jpeg IS NULL OR length(poster_jpeg) BETWEEN 4 AND 262144);
+        """
+
     static func validateCurrentResourceSchema(_ db: Database) throws {
         let expected = try resourceSchemaReference.get()
         let names = Set(expected.map(\.name))
@@ -70,6 +75,7 @@ extension GRDBLocalSyncStore {
             try db.execute(sql: currentSchemaSQL)
             let accountObjects = Set(try resourceSchemaObjects(db).map(\.name))
             for statement in resourceSchemaStatements { try db.execute(sql: statement) }
+            try db.execute(sql: localVideoMetadataMigrationSQL)
             return try resourceSchemaObjects(db).filter { !accountObjects.contains($0.name) }
         }
     }

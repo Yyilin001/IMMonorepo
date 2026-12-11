@@ -525,14 +525,16 @@ public actor ResourceCenter {
     /// Security-scoped access remains the platform caller's responsibility.
     /// Only opaque asset identity and validated metadata enter the journal.
     public func importLocal(at source: URL, displayName: ResourceDisplayName, contentType: ResourceContentType,
-                            purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil, id: LocalResourceAssetID = .init(),
+                            purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil,
+                            durationMilliseconds: Int64? = nil, posterJPEG: Data? = nil, id: LocalResourceAssetID = .init(),
                             maximumBytes: Int64 = 50 * 1_024 * 1_024, maximumSelections: Int = 64) async throws -> LocalResourceAsset {
         guard !closed else { throw ResourceStorageError.closed }
         return try await operations.run(onCancelledValue: { asset in
             try? await self.files.discardSelection(asset.id)
         }) {
             try await self.files.importOriginal(source: source, id: id, displayName: displayName, contentType: contentType,
-                purpose: purpose, imageDimensions: imageDimensions, maximumBytes: maximumBytes, maximumSelections: maximumSelections)
+                purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
+                maximumBytes: maximumBytes, maximumSelections: maximumSelections)
         }
     }
 
@@ -543,14 +545,16 @@ public actor ResourceCenter {
     /// Publishes bounded caller-owned bytes directly. No normalization or
     /// provider staging file is created outside the account file owner.
     public func importLocal(data: Data, displayName: ResourceDisplayName, contentType: ResourceContentType,
-                            purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil, id: LocalResourceAssetID = .init(),
+                            purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil,
+                            durationMilliseconds: Int64? = nil, posterJPEG: Data? = nil, id: LocalResourceAssetID = .init(),
                             maximumBytes: Int64 = 50 * 1_024 * 1_024, maximumSelections: Int = 64) async throws -> LocalResourceAsset {
         guard !closed else { throw ResourceStorageError.closed }
         return try await operations.run(onCancelledValue: { asset in
             try? await self.files.discardSelection(asset.id)
         }) {
             try await self.files.importOriginal(data: data, id: id, displayName: displayName, contentType: contentType,
-                purpose: purpose, imageDimensions: imageDimensions, maximumBytes: maximumBytes, maximumSelections: maximumSelections)
+                purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
+                maximumBytes: maximumBytes, maximumSelections: maximumSelections)
         }
     }
 

@@ -22,6 +22,64 @@ struct ResourceContractTests {
             #expect(throws: (any Error).self) { try JSONDecoder().decode(ResourcePixelDimensions.self, from: Data(json.utf8)) }
         }
     }
+
+    @Test func clientVideoMetadataAndPosterAreValidatedAndRoundTrip() throws {
+        let size = try ResourcePixelDimensions(width: 1080, height: 1920)
+        let jpegPoster = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9])
+        let request = try ResourceUploadRequest(
+            operationID: .init("op-video"),
+            mediaID: .init("media-video"),
+            usage: .messageAttachment(.init("room")),
+            contentType: "video/mp4",
+            byteCount: 4096,
+            checksum: checksum,
+            clientImageDimensions: size,
+            clientDurationMilliseconds: 15_400,
+            clientPosterJPEG: jpegPoster
+        )
+        let encoded = try JSONEncoder().encode(request)
+        #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: encoded) == request)
+
+        // Poster only allowed on video/* and must start with JPEG SOI and fit within 256 KiB.
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try ResourceUploadRequest(
+                operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "image/jpeg",
+                byteCount: 128, checksum: checksum, clientPosterJPEG: jpegPoster
+            )
+        }
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try ResourceUploadRequest(
+                operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "video/mp4",
+                byteCount: 128, checksum: checksum, clientPosterJPEG: Data([0x89, 0x50, 0x4E, 0x47])
+            )
+        }
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            var oversized = Data([0xFF, 0xD8])
+            oversized.append(Data(repeating: 0, count: ResourceUploadRequest.maximumClientPosterBytes))
+            _ = try ResourceUploadRequest(
+                operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "video/mp4",
+                byteCount: 128, checksum: checksum, clientPosterJPEG: oversized
+            )
+        }
+        // Duration must be in bounds and only on video/* or audio/*.
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try ResourceUploadRequest(
+                operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "video/mp4",
+                byteCount: 128, checksum: checksum, clientDurationMilliseconds: 0
+            )
+        }
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try ResourceUploadRequest(
+                operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "image/jpeg",
+                byteCount: 128, checksum: checksum, clientDurationMilliseconds: 1000
+            )
+        }
+    }
     @Test func wholeBackgroundPutBindsExactBytesAndRejectsPartOrLegacyScope() throws {
         let issued = Date(), expiry = issued.addingTimeInterval(600)
         let hash = try ResourceChecksum(value: String(repeating: "a", count: 64))

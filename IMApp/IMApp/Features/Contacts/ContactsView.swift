@@ -23,7 +23,14 @@ struct ContactsRootView: View {
                     Button("重新加载") { Task { await store.refresh(revalidateProfiles: true) } }
                 }
             case .loaded:
-                contactList
+                VStack(spacing: 0) {
+                    InlineSearchBar(
+                        text: $store.searchQuery,
+                        prompt: "搜索好友",
+                        identifier: "im.contacts.search"
+                    )
+                    contactList
+                }
             }
         }
         .pageSurface()

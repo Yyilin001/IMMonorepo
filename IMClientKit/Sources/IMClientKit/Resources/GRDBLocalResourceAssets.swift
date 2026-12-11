@@ -97,22 +97,33 @@ extension ResourceFileJournal {
 
     func beginAssetImport(id: LocalResourceAssetID, plannedFile: LocalResourceFileID, name: ResourceDisplayName,
                           contentType: ResourceContentType, bytes: Int64, checksum: ResourceChecksum,
-                          purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil, maximumSelections: Int, now: Date) throws {
+                          purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil,
+                          durationMilliseconds: Int64? = nil, posterJPEG: Data? = nil, maximumSelections: Int, now: Date) throws {
         guard bytes > 0, (1...256).contains(maximumSelections), now.timeIntervalSince1970.isFinite, now.timeIntervalSince1970 >= 0 else { throw ResourceStorageError.invalidRecord }
+        if let durationMilliseconds {
+            guard (1...ResourceUploadRequest.maximumClientDurationMilliseconds).contains(durationMilliseconds) else { throw ResourceStorageError.invalidRecord }
+        }
+        if let posterJPEG {
+            guard posterJPEG.count >= 4, posterJPEG.count <= ResourceUploadRequest.maximumClientPosterBytes,
+                  posterJPEG[posterJPEG.startIndex] == 0xFF, posterJPEG[posterJPEG.index(after: posterJPEG.startIndex)] == 0xD8 else {
+                throw ResourceStorageError.invalidRecord
+            }
+        }
         let context = Self.assetContext(purpose)
         try databasePool.write { db in
             if let existing = try Self.readAsset(id, db: db) {
                 guard existing.displayName == name, existing.contentType == contentType, existing.byteCount == bytes,
-                      existing.checksum == checksum, existing.purpose == purpose, existing.imageDimensions == imageDimensions, existing.selectionActive,
+                      existing.checksum == checksum, existing.purpose == purpose, existing.imageDimensions == imageDimensions,
+                      existing.durationMilliseconds == durationMilliseconds, existing.posterJPEG == posterJPEG, existing.selectionActive,
                       existing.availability != .unavailable else { throw ResourceStorageError.conflict }
                 return
             }
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM resource_local_assets WHERE selection_active=1") ?? 0
             guard count < maximumSelections else { throw ResourceStorageError.capacityExceeded }
             try db.execute(sql: """
-                INSERT INTO resource_local_assets(asset_id,planned_file_id,display_name,content_type,byte_count,checksum,purpose,room_id,state,selection_active,created_at,pixel_width,pixel_height)
-                VALUES(?,?,?,?,?,?,?,?,'importing',1,?,?,?)
-                """, arguments: [id.value.uuidString,plannedFile.value.uuidString,name.value,contentType.value,bytes,checksum.value,context.kind,context.room,now.timeIntervalSince1970,imageDimensions?.width,imageDimensions?.height])
+                INSERT INTO resource_local_assets(asset_id,planned_file_id,display_name,content_type,byte_count,checksum,purpose,room_id,state,selection_active,created_at,pixel_width,pixel_height,duration_ms,poster_jpeg)
+                VALUES(?,?,?,?,?,?,?,?,'importing',1,?,?,?,?,?)
+                """, arguments: [id.value.uuidString,plannedFile.value.uuidString,name.value,contentType.value,bytes,checksum.value,context.kind,context.room,now.timeIntervalSince1970,imageDimensions?.width,imageDimensions?.height,durationMilliseconds,posterJPEG])
         }
     }
 
@@ -184,6 +195,7 @@ extension ResourceFileJournal {
             byteCount: row["byte_count"], checksum: try .init(value: row["checksum"]), purpose: purpose,
             availability: availability, selectionActive: row["selection_active"], createdAt: Date(timeIntervalSince1970: row["created_at"]),
             imageDimensions: try (row["pixel_width"] as Int?).map { try .init(width: $0, height: row["pixel_height"]) },
+            durationMilliseconds: row["duration_ms"], posterJPEG: row["poster_jpeg"],
             fileID: file, plannedFileID: .init(planned))
     }
 

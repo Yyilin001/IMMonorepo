@@ -66,8 +66,6 @@ struct SignedInRootView: View {
     }
     @State private var rootNavigation = RootNavigationStore()
     @State private var signedInProfilePageID = UUID()
-    @State private var conversationQuery = ""
-    @State private var isConversationSearchPresented = false
 
     @ViewBuilder
     private var conversationToolsMenu: some View {
@@ -130,9 +128,7 @@ struct SignedInRootView: View {
                 ConversationListView(
                     store: conversationStore,
                     localE2EConversationLaunchFixture: localE2EConversationLaunchFixture,
-                    rootNavigation: rootNavigation,
-                    conversationQuery: $conversationQuery,
-                    isSearchPresented: isConversationSearchPresented
+                    rootNavigation: rootNavigation
                 )
                 .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))
                 .tabItem { Label("消息", systemImage: "message") }
@@ -165,27 +161,6 @@ struct SignedInRootView: View {
             }
             .navigationTitle(rootNavigation.selectedTab == .conversations ? (conversationStore.isShowingArchived ? "隐藏的聊天" : "消息") : rootNavigation.selectedTab == .contacts ? "联系人" : "我的")
             .platformInlineNavigationTitle()
-            .background {
-                if rootNavigation.selectedTab == .conversations {
-                    Color.clear.platformSearchable(
-                        text: $conversationQuery,
-                        isPresented: $isConversationSearchPresented,
-                        prompt: "搜索会话或聊天记录",
-                        alwaysVisible: true
-                    )
-                } else if rootNavigation.selectedTab == .contacts {
-                    Color.clear.platformSearchable(
-                        text: $contactsStore.searchQuery,
-                        prompt: "搜索好友",
-                        alwaysVisible: true
-                    )
-                }
-            }
-            .onChange(of: rootNavigation.selectedTab) { _, tab in
-                if tab != .conversations && conversationQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    isConversationSearchPresented = false
-                }
-            }
             .toolbar {
                 #if DEBUG
                 if rootNavigation.selectedTab == .conversations {

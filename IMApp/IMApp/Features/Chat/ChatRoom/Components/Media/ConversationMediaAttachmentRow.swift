@@ -84,6 +84,8 @@ private struct ConversationMediaAttachmentRowContent: View {
         }
         if presentation.kind == .image || presentation.kind == .animatedImage {
             imageAttachment(mediaNode: mediaNode)
+        } else if presentation.kind == .video {
+            videoAttachment(mediaNode: mediaNode)
         } else {
         switch mediaNode.downloadState {
         case .notDownloaded:
@@ -106,6 +108,10 @@ private struct ConversationMediaAttachmentRowContent: View {
         .task(id: [message.id, String(message.revision), media.mediaID.rawValue].joined(separator: ":")) {
             if presentation.kind == .image || presentation.kind == .animatedImage {
                 await store.loadImagePreview(media, from: message)
+            } else if presentation.kind == .video {
+                async let cached: Void = store.restoreCachedMedia(media, from: message)
+                async let preview: Void = store.loadImagePreview(media, from: message)
+                _ = await (cached, preview)
             } else { await store.restoreCachedMedia(media, from: message) }
         }
         .onDisappear { previewRequested = false; Task { await model.dismissPreview() } }
@@ -123,7 +129,7 @@ private struct ConversationMediaAttachmentRowContent: View {
                     onUnavailable: { store.mediaFileUnavailable(downloaded) }
                 )
             }
-            if presentation.kind == .video || presentation.kind == .audio {
+            if presentation.kind == .audio {
                 Button(playbackTitle, systemImage: playbackSymbol) {
                     presentedSheet = .player
                 }
@@ -131,7 +137,6 @@ private struct ConversationMediaAttachmentRowContent: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityHint("播放已下载到此设备的\(kindLabel)")
                 .accessibilityIdentifier(identifier + ".play")
-
             }
             if presentation.kind == .file, let descriptor = presentation.resourceDescriptor {
                 Button("查看文件", systemImage: "doc.text.magnifyingglass") { previewRequested = true }
@@ -160,6 +165,7 @@ private struct ConversationMediaAttachmentRowContent: View {
                 LocalMediaPlayerSheet(
                     downloaded: downloaded,
                     kind: presentation.kind,
+                    contentType: presentation.contentType,
                     accessibilityIdentifier: identifier + ".player",
                     onUnavailable: { store.mediaFileUnavailable(downloaded) }
                 )
@@ -242,6 +248,60 @@ private struct ConversationMediaAttachmentRowContent: View {
             if let failure = model.fileActionFailure {
                 Text(failure).font(.caption).foregroundStyle(secondaryContentColor)
                     .accessibilityIdentifier(identifier + ".feedback")
+            }
+        }
+    }
+
+    private func videoAttachment(mediaNode: MediaStateNode) -> some View {
+        let downloadedMedia: DownloadedConversationMedia? = {
+            if case .downloaded(let downloaded) = mediaNode.downloadState { return downloaded }
+            return nil
+        }()
+        let downloadedPoster: DownloadedConversationMedia? = {
+            if case .downloaded(let file) = mediaNode.previewState { return file }
+            return nil
+        }()
+        let outgoingPoster = (message.isOutgoing && !message.isWithdrawn)
+            ? store.outgoingPreview(for: media.mediaID)
+            : nil
+        let durationText = MediaDurationFormatting.formatted(presentation.resourceDescriptor?.durationMilliseconds)
+
+        return VideoAttachmentBubble(
+            dimensions: imageDimensions,
+            downloadState: mediaNode.downloadState,
+            posterFile: downloadedPoster,
+            initialPoster: mediaNode.initialPreview?.image ?? outgoingPoster,
+            contentType: presentation.contentType,
+            durationText: durationText,
+            byteCountLabel: byteCountLabel,
+            identifier: identifier,
+            completionRevealProgress: completionRevealProgress,
+            showsCompletionBar: showsCompletionBar,
+            onDownload: { Task { await store.downloadMedia(media, from: message) } },
+            onPlay: { presentedSheet = .player },
+            onPosterUnavailable: { file in store.imagePreviewUnavailable(file) }
+        )
+        .task(id: media.mediaID) {
+            guard completionRevealProgress < 0.999 else { return }
+            UploadRevealProgressTracker.clear(for: media.mediaID)
+            withAnimation(.easeOut(duration: 0.55)) {
+                completionRevealProgress = 1.0
+            }
+            try? await Task.sleep(for: .milliseconds(560))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                showsCompletionBar = false
+            }
+        }
+        .sheet(item: $presentedSheet) { sheet in
+            if sheet == .player, let downloaded = downloadedMedia {
+                LocalMediaPlayerSheet(
+                    downloaded: downloaded,
+                    kind: presentation.kind,
+                    contentType: presentation.contentType,
+                    accessibilityIdentifier: identifier + ".player",
+                    onUnavailable: { store.mediaFileUnavailable(downloaded) }
+                )
             }
         }
     }
@@ -344,6 +404,202 @@ struct ResourceQuickLook: NSViewRepresentable {
     }
 }
 #endif
+
+enum MediaDurationFormatting {
+    static func formatted(_ milliseconds: Int64?) -> String? {
+        guard let milliseconds, milliseconds > 0 else { return nil }
+        let totalSeconds = max(1, Int((Double(milliseconds) / 1000.0).rounded()))
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+/// 固定宽高比的视频消息气泡：未下载 / 下载中 / 已下载 / 失败统一复用 `ConversationImageLayout`，
+/// 优先展示服务端封面（或发送中本地封面缓存），无服务端封面时在下载后自动提取视频首帧兜底。
+private struct VideoAttachmentBubble: View {
+    let dimensions: LocalResourceImageDimensions?
+    let downloadState: ConversationMediaDownloadState
+    let posterFile: DownloadedConversationMedia?
+    let initialPoster: PlatformImage?
+    let contentType: String
+    let durationText: String?
+    let byteCountLabel: String
+    let identifier: String
+    let completionRevealProgress: Double
+    let showsCompletionBar: Bool
+    let onDownload: () -> Void
+    let onPlay: () -> Void
+    let onPosterUnavailable: @MainActor (DownloadedConversationMedia) -> Void
+
+    @Environment(\.mediaThumbnailCache) private var thumbnailCache
+    @State private var posterModel: LocalMediaImagePreviewModel?
+    @State private var fallbackFrame: PlatformImage?
+
+    private var activePoster: PlatformImage? {
+        posterModel?.image ?? initialPoster ?? fallbackFrame
+    }
+
+    private var downloadedMedia: DownloadedConversationMedia? {
+        if case .downloaded(let downloaded) = downloadState { return downloaded }
+        return nil
+    }
+
+    private var badgeText: String {
+        if let durationText {
+            return "\(durationText) · \(byteCountLabel)"
+        }
+        return byteCountLabel
+    }
+
+    var body: some View {
+        bubbleActionContainer {
+            ConversationImageLayout(dimensions: dimensions) {
+                ZStack {
+                    if let poster = activePoster {
+                        Image(platformImage: poster)
+                            .resizable()
+                            .scaledToFill()
+                            .progressivePixelReveal(
+                                progress: completionRevealProgress,
+                                densityScale: 1.0,
+                                fillMode: .dissolve,
+                                colorStyle: .fullSpectrum
+                            )
+                    } else {
+                        Color.black.opacity(0.78)
+                    }
+
+                    centerOverlay
+                }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "video.fill")
+                            .font(.caption2)
+                        Text(badgeText)
+                            .font(.caption2.weight(.medium))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(8)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if showsCompletionBar {
+                    UploadProgressOverlayBar(progress: completionRevealProgress)
+                        .transition(.opacity)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .task(id: posterFile) {
+            guard let posterFile else { return }
+            let activeModel = posterModel ?? {
+                let created = LocalMediaImagePreviewModel(
+                    initialImage: initialPoster,
+                    downloaded: posterFile,
+                    maximumPixelSize: 1280
+                )
+                posterModel = created
+                return created
+            }()
+            if await activeModel.load(posterFile, cache: thumbnailCache) == .unavailable {
+                onPosterUnavailable(posterFile)
+            }
+        }
+        .task(id: downloadedMedia?.mediaID) {
+            guard let downloaded = downloadedMedia, activePoster == nil else { return }
+            do {
+                let original = try await downloaded.borrowFile()
+                let ext = UTType(mimeType: contentType)?.preferredFilenameExtension?.lowercased() ?? "mp4"
+                let loaded: SendableImage?
+                if let presented = try? await original.forPresentation(fileExtension: ext) {
+                    await original.release()
+                    loaded = await PhotoLibraryVideo.preview(at: presented.fileURL, maximumPixelSize: 640)
+                    await presented.release()
+                } else {
+                    loaded = await PhotoLibraryVideo.preview(at: original.fileURL, maximumPixelSize: 640)
+                    await original.release()
+                }
+                guard !Task.isCancelled else { return }
+                fallbackFrame = loaded?.image
+            } catch {
+                // Keep dark fallback with play button if thumbnail generation fails.
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleActionContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        switch downloadState {
+        case .notDownloaded:
+            Button(action: onDownload) { content() }
+                .buttonStyle(.plain)
+                .accessibilityLabel("下载视频")
+                .accessibilityValue(badgeText)
+                .accessibilityHint("重新验证权限后下载视频到此设备，\(byteCountLabel)")
+                .accessibilityIdentifier(identifier)
+        case .downloading:
+            content()
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("正在下载视频")
+                .accessibilityValue(badgeText)
+                .accessibilityIdentifier(identifier)
+        case .failed:
+            Button(action: onDownload) { content() }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重新下载视频")
+                .accessibilityValue(badgeText)
+                .accessibilityHint("重新验证权限后下载视频到此设备，\(byteCountLabel)")
+                .accessibilityIdentifier(identifier)
+        case .downloaded:
+            Button(action: onPlay) { content() }
+                .buttonStyle(.plain)
+                .accessibilityLabel("播放视频")
+                .accessibilityValue(badgeText)
+                .accessibilityHint("播放已下载到此设备的视频")
+                .accessibilityIdentifier(identifier + ".play")
+        }
+    }
+
+    @ViewBuilder
+    private var centerOverlay: some View {
+        switch downloadState {
+        case .notDownloaded:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 44))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .black.opacity(0.55))
+                .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+        case .downloading:
+            ProgressView()
+                .controlSize(.regular)
+                .tint(.white)
+                .padding(14)
+                .background(.black.opacity(0.55), in: Circle())
+        case .failed:
+            Image(systemName: "arrow.clockwise.circle.fill")
+                .font(.system(size: 44))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .black.opacity(0.6))
+                .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+        case .downloaded:
+            Image(systemName: "play.circle.fill")
+                .font(.system(size: 44))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .black.opacity(0.55))
+                .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+        }
+    }
+}
 
 /// 本地媒体图片预览。
 ///

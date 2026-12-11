@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ImageIO
 import IMClientKit
@@ -14,16 +15,20 @@ struct StagedConversationAttachment: Hashable, Identifiable, Sendable {
     let byteCount: Int64
     let availability: LocalResourceAsset.Availability
     let imageDimensions: LocalResourceImageDimensions?
+    let durationMilliseconds: Int64?
     init(asset: LocalResourceAsset) {
         id = asset.id.value; localAssetID = asset.id; displayName = asset.displayName.value
         contentType = asset.contentType.value; byteCount = asset.byteCount; availability = asset.availability
         imageDimensions = asset.imageDimensions
+        durationMilliseconds = asset.durationMilliseconds
     }
     init(id: UUID, localAssetID: LocalResourceAssetID, displayName: String, contentType: String, byteCount: Int64,
-         availability: LocalResourceAsset.Availability = .local, imageDimensions: LocalResourceImageDimensions? = nil) {
+         availability: LocalResourceAsset.Availability = .local, imageDimensions: LocalResourceImageDimensions? = nil,
+         durationMilliseconds: Int64? = nil) {
         self.id = id; self.localAssetID = localAssetID; self.displayName = displayName
         self.contentType = contentType; self.byteCount = byteCount; self.availability = availability
         self.imageDimensions = imageDimensions
+        self.durationMilliseconds = durationMilliseconds
     }
     init(id: UUID, displayName: String, contentType: String, byteCount: Int64) {
         self.init(id: id, localAssetID: .init(id), displayName: displayName, contentType: contentType, byteCount: byteCount)
@@ -118,25 +123,111 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         guard let size = values.fileSize, size > 0 else { throw ConversationAttachmentStagingError.invalidByteCount }
         guard Int64(size) <= policy.maximumFileBytes else { throw ConversationAttachmentStagingError.fileTooLarge }
         let type = values.contentType ?? UTType(filenameExtension: source.pathExtension.lowercased()) ?? .data
-        let dimensions: LocalResourceImageDimensions?
-        if type.conforms(to: .image),
+        let resolvedMIME = type.preferredMIMEType ?? "application/octet-stream"
+        var dimensions: LocalResourceImageDimensions? = nil
+        var durationMilliseconds: Int64? = nil
+        var posterJPEG: Data? = nil
+        if resolvedMIME.hasPrefix("image/"), type.conforms(to: .image),
            let source = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
            let width = properties[kCGImagePropertyPixelWidth] as? Int,
            let height = properties[kCGImagePropertyPixelHeight] as? Int {
             let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-            dimensions = try .init(width: (5...8).contains(orientation) ? height : width,
-                                   height: (5...8).contains(orientation) ? width : height)
-        } else { dimensions = nil }
+            dimensions = try? .init(width: (5...8).contains(orientation) ? height : width,
+                                    height: (5...8).contains(orientation) ? width : height)
+        } else if resolvedMIME.hasPrefix("video/") || type.conforms(to: .movie) || type.conforms(to: .video) {
+            let extracted = await Self.extractVideoMetadata(at: source)
+            if resolvedMIME.hasPrefix("video/") {
+                dimensions = extracted.dimensions
+                durationMilliseconds = extracted.durationMilliseconds
+                posterJPEG = extracted.posterJPEG
+            }
+        } else if resolvedMIME.hasPrefix("audio/") || type.conforms(to: .audio) {
+            if resolvedMIME.hasPrefix("audio/") {
+                durationMilliseconds = await Self.extractMediaDurationMilliseconds(at: source)
+            }
+        }
         let asset: LocalResourceAsset
         do {
             asset = try await resources.importLocal(at: source, displayName: .init(values.name ?? source.lastPathComponent),
-                contentType: .init(type.preferredMIMEType ?? "application/octet-stream"), purpose: purpose, imageDimensions: dimensions,
+                contentType: .init(resolvedMIME), purpose: purpose, imageDimensions: dimensions,
+                durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
                 maximumBytes: policy.maximumFileBytes, maximumSelections: policy.maximumFileCount)
         } catch ResourceStorageError.capacityExceeded { throw ConversationAttachmentStagingError.stagingQuotaExceeded }
         do { try requireOpen() }
         catch { try? await resources.discardLocalSelection(asset.id); throw error }
         return .init(asset: asset)
+    }
+
+    private struct ExtractedVideoMetadata: Sendable {
+        let dimensions: LocalResourceImageDimensions?
+        let durationMilliseconds: Int64?
+        let posterJPEG: Data?
+    }
+
+    private static func extractMediaDurationMilliseconds(at url: URL) async -> Int64? {
+        let asset = AVURLAsset(url: url)
+        guard let duration = try? await asset.load(.duration) else { return nil }
+        let seconds = CMTimeGetSeconds(duration)
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        let millis = Int64((seconds * 1000.0).rounded())
+        guard millis >= 1 else { return nil }
+        return min(millis, ResourceUploadRequest.maximumClientDurationMilliseconds)
+    }
+
+    private static func extractVideoMetadata(at url: URL) async -> ExtractedVideoMetadata {
+        let asset = AVURLAsset(url: url)
+        let durationMilliseconds = await extractMediaDurationMilliseconds(at: url)
+        var dimensions: LocalResourceImageDimensions? = nil
+        if let tracks = try? await asset.loadTracks(withMediaType: .video),
+           let track = tracks.first,
+           let (naturalSize, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+            let displaySize = naturalSize.applying(transform)
+            let width = Int(abs(displaySize.width).rounded())
+            let height = Int(abs(displaySize.height).rounded())
+            dimensions = try? LocalResourceImageDimensions(width: width, height: height)
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 640)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        var cgImage: CGImage?
+        if let frame = try? await generator.image(at: .zero) {
+            cgImage = frame.image
+        } else if let frame = try? await generator.image(at: CMTime(seconds: 0.1, preferredTimescale: 600)) {
+            cgImage = frame.image
+        }
+        if dimensions == nil, let cgImage {
+            dimensions = try? LocalResourceImageDimensions(width: cgImage.width, height: cgImage.height)
+        }
+        let posterJPEG = cgImage.flatMap { encodePosterJPEG($0) }
+        return ExtractedVideoMetadata(
+            dimensions: dimensions,
+            durationMilliseconds: durationMilliseconds,
+            posterJPEG: posterJPEG
+        )
+    }
+
+    private static func encodePosterJPEG(_ image: CGImage) -> Data? {
+        let preferredLimit = 200 * 1_024
+        for quality in [0.72, 0.50, 0.35] {
+            let buffer = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
+                return nil
+            }
+            let options: [CFString: Any] = [
+                kCGImageDestinationLossyCompressionQuality: quality
+            ]
+            CGImageDestinationAddImage(destination, image, options as CFDictionary)
+            guard CGImageDestinationFinalize(destination) else { continue }
+            let data = buffer as Data
+            guard data.count >= 4, data[data.startIndex] == 0xFF, data[data.index(after: data.startIndex)] == 0xD8 else { continue }
+            if data.count <= preferredLimit || quality == 0.35 {
+                return data.count <= ResourceUploadRequest.maximumClientPosterBytes ? data : nil
+            }
+        }
+        return nil
     }
     func selectedAttachments(purpose: LocalResourceAssetPurpose) async throws -> [StagedConversationAttachment] {
         try requireOpen()

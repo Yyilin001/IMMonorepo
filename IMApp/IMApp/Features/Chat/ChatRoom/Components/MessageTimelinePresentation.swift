@@ -347,16 +347,56 @@ private struct PendingImagePreview: View {
         let clampedTarget = min(0.90, max(0.30, targetProgress))
         VStack(spacing: 6) {
             ConversationImageLayout(dimensions: image.dimensions) {
-                if let thumbnail = model.thumbnail {
-                    ZoomableConversationImage(image: thumbnail)
-                        .progressivePixelReveal(
-                            progress: displayedProgress,
-                            densityScale: 1.0,
-                            fillMode: .dissolve,
-                            colorStyle: .fullSpectrum
-                        )
-                } else {
-                    ConversationMediaPlaceholder()
+                ZStack {
+                    if let thumbnail = model.thumbnail {
+                        if image.isVideo {
+                            Image(platformImage: thumbnail)
+                                .resizable()
+                                .scaledToFill()
+                                .progressivePixelReveal(
+                                    progress: displayedProgress,
+                                    densityScale: 1.0,
+                                    fillMode: .dissolve,
+                                    colorStyle: .fullSpectrum
+                                )
+                        } else {
+                            ZoomableConversationImage(image: thumbnail)
+                                .progressivePixelReveal(
+                                    progress: displayedProgress,
+                                    densityScale: 1.0,
+                                    fillMode: .dissolve,
+                                    colorStyle: .fullSpectrum
+                                )
+                        }
+                    } else if image.isVideo {
+                        Color.black.opacity(0.75)
+                    } else {
+                        ConversationMediaPlaceholder()
+                    }
+                    if image.isVideo {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 40))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white.opacity(0.85), .black.opacity(0.45))
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if image.isVideo {
+                        HStack(spacing: 4) {
+                            Image(systemName: "video.fill")
+                                .font(.caption2)
+                            if let durationText = MediaDurationFormatting.formatted(image.durationMilliseconds) {
+                                Text(durationText)
+                                    .font(.caption2.weight(.medium))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .padding(8)
+                    }
                 }
             }
             .overlay(alignment: .bottom) {
@@ -365,7 +405,7 @@ private struct PendingImagePreview: View {
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-        .accessibilityLabel("待发送图片")
+        .accessibilityLabel(image.isVideo ? "待发送视频" : "待发送图片")
         .accessibilityValue("已上传 \(Int((displayedProgress * 100).rounded()))%")
         .onAppear {
             UploadRevealProgressTracker.record(displayedProgress, for: image.mediaID)

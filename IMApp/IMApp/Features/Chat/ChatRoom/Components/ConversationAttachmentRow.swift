@@ -14,14 +14,23 @@ struct ConversationAttachmentRow: View {
     var body: some View {
         let removalLabel = "移除附件 " + attachment.displayName
         let removeIdentifier = "im.message.attachment.remove." + attachment.id.uuidString
+        let isVideo = attachment.attachment.contentType.hasPrefix("video/")
         HStack(spacing: 8) {
             if let preview = model.preview {
                 Image(platformImage: preview).resizable().scaledToFill()
                     .frame(width: 48, height: 48)
+                    .overlay {
+                        if isVideo {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .shadow(radius: 2)
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
             } else {
-                Image(systemName: attachmentIcon(for: attachment.state))
+                Image(systemName: isVideo ? "video.fill" : attachmentIcon(for: attachment.state))
                     .foregroundStyle(attachmentColor(for: attachment.state))
                     .accessibilityHidden(true)
             }

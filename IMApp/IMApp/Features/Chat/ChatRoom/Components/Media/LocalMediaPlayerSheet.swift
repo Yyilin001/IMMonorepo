@@ -11,6 +11,7 @@ struct LocalMediaPlayerSheet: View {
 
     let downloaded: DownloadedConversationMedia
     let kind: MediaPresentation.Kind
+    var contentType: String? = nil
     let accessibilityIdentifier: String
     let onUnavailable: @MainActor () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -50,10 +51,14 @@ struct LocalMediaPlayerSheet: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { model.stop(); return }
-            switch await model.prepare(downloaded) {
+            switch await model.prepare(downloaded, contentType: contentType) {
             case .unavailable:
                 onUnavailable(); dismiss()
-            case .ready, .cancelled, .failed:
+            case .ready:
+                if kind == .video {
+                    model.player?.play()
+                }
+            case .cancelled, .failed:
                 break
             }
         }

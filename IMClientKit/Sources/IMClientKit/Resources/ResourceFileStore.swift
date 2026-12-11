@@ -185,33 +185,40 @@ public actor ResourceFileStore {
     /// restore the draft's identity without persisting an external file URL.
     func importOriginal(source: URL, id: LocalResourceAssetID, displayName: ResourceDisplayName,
                         contentType: ResourceContentType, purpose: LocalResourceAssetPurpose,
-                        imageDimensions: LocalResourceImageDimensions? = nil, maximumBytes: Int64, maximumSelections: Int, now: Date = Date()) throws -> LocalResourceAsset {
+                        imageDimensions: LocalResourceImageDimensions? = nil, durationMilliseconds: Int64? = nil,
+                        posterJPEG: Data? = nil, maximumBytes: Int64, maximumSelections: Int, now: Date = Date()) throws -> LocalResourceAsset {
         try prepare(); try Task.checkCancellation()
         try Self.requireRegularFile(source)
         let facts = try source.resourceValues(forKeys: [.fileSizeKey])
         guard let size = facts.fileSize, size > 0, maximumBytes > 0, (1...256).contains(maximumSelections) else { throw ResourceStorageError.invalidRecord }
         let bytes = Int64(size)
         return try importOriginal(input: .file(source), bytes: bytes, id: id, displayName: displayName, contentType: contentType,
-            purpose: purpose, imageDimensions: imageDimensions, maximumBytes: maximumBytes, maximumSelections: maximumSelections, now: now)
+            purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
+            maximumBytes: maximumBytes, maximumSelections: maximumSelections, now: now)
     }
 
     func importOriginal(data: Data, id: LocalResourceAssetID, displayName: ResourceDisplayName,
                         contentType: ResourceContentType, purpose: LocalResourceAssetPurpose,
-                        imageDimensions: LocalResourceImageDimensions? = nil, maximumBytes: Int64, maximumSelections: Int, now: Date = Date()) throws -> LocalResourceAsset {
+                        imageDimensions: LocalResourceImageDimensions? = nil, durationMilliseconds: Int64? = nil,
+                        posterJPEG: Data? = nil, maximumBytes: Int64, maximumSelections: Int, now: Date = Date()) throws -> LocalResourceAsset {
         try prepare(); try Task.checkCancellation()
         return try importOriginal(input: .data(data), bytes: Int64(data.count), id: id, displayName: displayName, contentType: contentType,
-            purpose: purpose, imageDimensions: imageDimensions, maximumBytes: maximumBytes, maximumSelections: maximumSelections, now: now)
+            purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
+            maximumBytes: maximumBytes, maximumSelections: maximumSelections, now: now)
     }
 
     private func importOriginal(input: ResourcePublicationInput, bytes: Int64, id: LocalResourceAssetID,
                                 displayName: ResourceDisplayName, contentType: ResourceContentType, purpose: LocalResourceAssetPurpose,
-                                imageDimensions: LocalResourceImageDimensions? = nil, maximumBytes: Int64, maximumSelections: Int, now: Date) throws -> LocalResourceAsset {
+                                imageDimensions: LocalResourceImageDimensions? = nil, durationMilliseconds: Int64? = nil,
+                                posterJPEG: Data? = nil, maximumBytes: Int64, maximumSelections: Int, now: Date) throws -> LocalResourceAsset {
         guard bytes > 0, maximumBytes > 0, (1...256).contains(maximumSelections) else { throw ResourceStorageError.invalidRecord }
         guard bytes <= maximumBytes else { throw ResourceStorageError.capacityExceeded }
         let checksum = try ResourceChecksum(value: input.checksum(expectedBytes: bytes))
         if let existing = try journal.localAsset(id), existing.availability == .local {
             guard existing.selectionActive, existing.checksum == checksum, existing.byteCount == bytes,
-                  existing.displayName == displayName, existing.contentType == contentType, existing.purpose == purpose, existing.imageDimensions == imageDimensions,
+                  existing.displayName == displayName, existing.contentType == contentType, existing.purpose == purpose,
+                  existing.imageDimensions == imageDimensions, existing.durationMilliseconds == durationMilliseconds,
+                  existing.posterJPEG == posterJPEG,
                   let file = existing.fileID else { throw ResourceStorageError.conflict }
             _ = try verifiedFile(id: file, checksum: checksum, bytes: bytes)
             return existing
@@ -227,7 +234,8 @@ public actor ResourceFileStore {
         }
         let planned = try journal.localAsset(id)?.plannedFileID ?? LocalResourceFileID()
         try journal.beginAssetImport(id: id, plannedFile: planned, name: displayName, contentType: contentType,
-            bytes: bytes, checksum: checksum, purpose: purpose, imageDimensions: imageDimensions, maximumSelections: maximumSelections, now: now)
+            bytes: bytes, checksum: checksum, purpose: purpose, imageDimensions: imageDimensions,
+            durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG, maximumSelections: maximumSelections, now: now)
         do {
             // Asset ownership is installed by finishAssetImport, rather than a
             // second unconditional original claim on the same physical blob.

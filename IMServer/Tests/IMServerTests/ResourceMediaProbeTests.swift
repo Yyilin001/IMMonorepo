@@ -54,6 +54,21 @@ struct ResourceMediaProbeTests {
         let roundTrip = try ResourceTimedMediaMetadata(kind: .audio, durationMilliseconds: 1, dimensions: nil)
         #expect(try JSONDecoder().decode(ResourceTimedMediaMetadata.self, from: JSONEncoder().encode(roundTrip)) == roundTrip)
     }
+
+    @Test func decodeSwapsDimensionsForPortraitRotation() throws {
+        let rotatedMinus90 = Data("""
+            {"streams":[{"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],"format":{"duration":"12.5"}}
+            """.utf8)
+        let portrait = try LocalResourceMediaProbe.decode(rotatedMinus90, kind: .video)
+        #expect(portrait.dimensions == (try ResourceImageDimensions(width: 1080, height: 1920)))
+        #expect(portrait.durationMilliseconds == 12_500)
+
+        let rotated180 = Data("""
+            {"streams":[{"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":180}]}],"format":{"duration":"3.0"}}
+            """.utf8)
+        let landscape = try LocalResourceMediaProbe.decode(rotated180, kind: .video)
+        #expect(landscape.dimensions == (try ResourceImageDimensions(width: 1920, height: 1080)))
+    }
     @Test(arguments: [false, true]) func cancellationAndTimeoutDrainActualChild(timeout: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("media-stop-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

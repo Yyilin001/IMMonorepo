@@ -1246,7 +1246,7 @@ final class ConversationDetailStore {
             for media in message.media {
                 guard !Task.isCancelled, generation == refreshGeneration, inspected < 8 else { return }
                 guard message.mediaPresentations.contains(where: {
-                    $0.mediaID == media.mediaID && ($0.kind == .image || $0.kind == .animatedImage)
+                    $0.mediaID == media.mediaID && ($0.kind == .image || $0.kind == .animatedImage || $0.kind == .video)
                 }) else { continue }
                 inspected += 1
                 do {

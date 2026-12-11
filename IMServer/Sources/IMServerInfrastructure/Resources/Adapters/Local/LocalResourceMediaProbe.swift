@@ -65,7 +65,7 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
                 "-protocol_whitelist", "file", "-format_whitelist", format, "-f", format]
             // MOV aliases/data references must not open a different local object.
             if format == "mov" { arguments += ["-enable_drefs", "0", "-use_absolute_path", "0"] }
-            arguments += ["-show_entries", "stream=codec_type,width,height:stream_disposition=attached_pic:format=duration", "-of", "json", "-i", "/dev/fd/0"]
+            arguments += ["-show_entries", "stream=codec_type,width,height:stream_disposition=attached_pic:stream_side_data=rotation:format=duration", "-of", "json", "-i", "/dev/fd/0"]
             let bytes = try await BoundedMediaProbeProcess(executable: executable, arguments: arguments, input: fd, timeout: timeout).run()
             let result = try Self.decode(bytes, kind: kind)
             await remove(directory); return result
@@ -96,8 +96,9 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
     }
     static func decode(_ data: Data, kind: ResourceTimedMediaKind) throws -> ResourceTimedMediaMetadata {
         struct Stream: Decodable {
-            let codec_type: String; let width: Int?; let height: Int?; let disposition: Disposition?
+            let codec_type: String; let width: Int?; let height: Int?; let disposition: Disposition?; let side_data_list: [SideData]?
             struct Disposition: Decodable { let attached_pic: Int? }
+            struct SideData: Decodable { let rotation: Int? }
         }
         struct Probe: Decodable {
             let streams: [Stream]; let format: Format
@@ -113,7 +114,13 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
             switch kind {
             case .video:
                 guard let video, let width = video.width, let height = video.height else { throw ResourceTransformError.contentRejected }
-                dimensions = try .init(width: width, height: height)
+                let rotation = video.side_data_list?.compactMap(\.rotation).first ?? 0
+                let normalizedRotation = ((rotation % 360) + 360) % 360
+                if normalizedRotation == 90 || normalizedRotation == 270 {
+                    dimensions = try .init(width: height, height: width)
+                } else {
+                    dimensions = try .init(width: width, height: height)
+                }
             case .audio:
                 guard video == nil, result.streams.contains(where: { $0.codec_type == "audio" }) else { throw ResourceTransformError.contentRejected }
                 dimensions = nil

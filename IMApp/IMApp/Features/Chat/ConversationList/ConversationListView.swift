@@ -31,8 +31,9 @@ struct ConversationListView: View {
     @State private var directSubmissionTask: Task<Void, Never>?
     @State private var messageSearchStore: ConversationSearchStore?
     @State private var ownedConversationQuery = ""
+    @State private var ownedIsSearchPresented = false
     private let externalConversationQuery: Binding<String>?
-    private let isSearchPresented: Bool
+    private let externalIsSearchPresented: Binding<Bool>?
 
     init(
         store: ConversationListStore,
@@ -40,14 +41,14 @@ struct ConversationListView: View {
         accountMenu: ConversationAccountMenu? = nil,
         rootNavigation: RootNavigationStore? = nil,
         conversationQuery: Binding<String>? = nil,
-        isSearchPresented: Bool = false
+        isSearchPresented: Binding<Bool>? = nil
     ) {
         self.store = store
         self.localE2EConversationLaunchFixture = localE2EConversationLaunchFixture
         self.accountMenu = accountMenu
         self.rootNavigation = rootNavigation ?? RootNavigationStore()
         self.externalConversationQuery = conversationQuery
-        self.isSearchPresented = isSearchPresented
+        self.externalIsSearchPresented = isSearchPresented
         _directTargetUserID = State(
             initialValue: localE2EConversationLaunchFixture?.directTargetHandle ?? ""
         )
@@ -59,8 +60,16 @@ struct ConversationListView: View {
         )
     }
 
+    private var queryBinding: Binding<String> {
+        externalConversationQuery ?? $ownedConversationQuery
+    }
+
+    private var searchPresentedBinding: Binding<Bool> {
+        externalIsSearchPresented ?? $ownedIsSearchPresented
+    }
+
     private var activeConversationQuery: String {
-        externalConversationQuery?.wrappedValue ?? ownedConversationQuery
+        queryBinding.wrappedValue
     }
 
     private var trimmedConversationQuery: String {
@@ -69,6 +78,7 @@ struct ConversationListView: View {
 
     var body: some View {
         let hasQuery = !trimmedConversationQuery.isEmpty
+        let isSearchPresented = searchPresentedBinding.wrappedValue
         let isSearchActive = isSearchPresented || hasQuery
         Group {
             Group {
@@ -81,28 +91,36 @@ struct ConversationListView: View {
                         Button("重试") { Task { await store.refresh() } }
                     }
                 case .loaded:
-                    ConversationSnapshotList(store: store, query: "", navigation: rootNavigation)
-                        .id(ObjectIdentifier(store))
-                        .opacity(isSearchActive ? 0 : 1)
-                        .allowsHitTesting(!isSearchActive)
-                        .accessibilityHidden(isSearchActive)
-                        .overlay {
-                            if hasQuery {
-                                ConversationUnifiedSearchView(
-                                    store: store,
-                                    query: trimmedConversationQuery,
-                                    navigation: rootNavigation
-                                )
-                            } else if isSearchPresented {
-                                ContentUnavailableView(
-                                    "搜索会话或聊天记录",
-                                    systemImage: "magnifyingglass",
-                                    description: Text("输入昵称、群名称或聊天内容关键词")
-                                )
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .pageSurface()
+                    VStack(spacing: 0) {
+                        InlineSearchBar(
+                            text: queryBinding,
+                            isActive: searchPresentedBinding,
+                            prompt: "搜索会话或聊天记录",
+                            identifier: "im.conversation.search"
+                        )
+                        ConversationSnapshotList(store: store, query: "", navigation: rootNavigation)
+                            .id(ObjectIdentifier(store))
+                            .opacity(isSearchActive ? 0 : 1)
+                            .allowsHitTesting(!isSearchActive)
+                            .accessibilityHidden(isSearchActive)
+                            .overlay {
+                                if hasQuery {
+                                    ConversationUnifiedSearchView(
+                                        store: store,
+                                        query: trimmedConversationQuery,
+                                        navigation: rootNavigation
+                                    )
+                                } else if isSearchPresented {
+                                    ContentUnavailableView(
+                                        "搜索会话或聊天记录",
+                                        systemImage: "magnifyingglass",
+                                        description: Text("输入昵称、群名称或聊天内容关键词")
+                                    )
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .pageSurface()
+                                }
                             }
-                        }
+                    }
                 }
             }
             .navigationTitle(store.isShowingArchived ? "隐藏的聊天" : "消息")

@@ -90,6 +90,29 @@ struct PhotoLibraryImageTests {
         }
     }
 
+    @Test func preparesVideoCopyAndRejectsEmptyOrOversizedVideo() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let empty = root.appending(path: "empty.mov")
+        try Data().write(to: empty)
+        #expect(throws: PhotoLibraryVideo.ImportError.unreadable) {
+            try PhotoLibraryVideo.prepare(from: empty)
+        }
+
+        let valid = root.appending(path: "clip.mp4")
+        let payload = Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+        try payload.write(to: valid)
+        let prepared = try PhotoLibraryVideo.prepare(from: valid, maximumBytes: 64)
+        defer { prepared.cleanup() }
+        #expect(prepared.temporaryFileURL.pathExtension == "mp4")
+        #expect(try Data(contentsOf: prepared.temporaryFileURL) == payload)
+
+        #expect(throws: PhotoLibraryVideo.ImportError.tooLarge) {
+            try PhotoLibraryVideo.prepare(from: valid, maximumBytes: 4)
+        }
+    }
+
     @MainActor @Test func normalizationUsesNoTemporaryDiskCopyAndPublishesOneAccountOriginal() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

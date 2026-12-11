@@ -47,6 +47,27 @@ public struct PendingResourceSendSnapshot: Sendable {
         public let jobID: UUID
         public let mediaID: MediaID
         public let dimensions: LocalResourceImageDimensions
+        public let contentType: String
+        public let durationMilliseconds: Int64?
+        public let posterJPEG: Data?
+
+        public var isVideo: Bool { contentType.hasPrefix("video/") }
+
+        public init(
+            jobID: UUID,
+            mediaID: MediaID,
+            dimensions: LocalResourceImageDimensions,
+            contentType: String = "image/jpeg",
+            durationMilliseconds: Int64? = nil,
+            posterJPEG: Data? = nil
+        ) {
+            self.jobID = jobID
+            self.mediaID = mediaID
+            self.dimensions = dimensions
+            self.contentType = contentType
+            self.durationMilliseconds = durationMilliseconds
+            self.posterJPEG = posterJPEG
+        }
     }
     public let preparing: [PreparingResourceSendPresentation]
     public let submitted: [SubmittedSendIntent]
@@ -124,7 +145,7 @@ extension GRDBLocalSyncStore {
         if !ids.isEmpty {
             let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
             let rows = try Row.fetchAll(db, sql: """
-                SELECT d.intent_id,j.job_id,j.media_id,a.pixel_width,a.pixel_height
+                SELECT d.intent_id,j.job_id,j.media_id,a.pixel_width,a.pixel_height,a.content_type,a.duration_ms,a.poster_jpeg
                 FROM send_intent_dependencies d
                 JOIN resource_transfer_jobs j USING(job_id)
                 JOIN resource_local_assets a ON a.asset_id=j.local_asset_id
@@ -133,7 +154,14 @@ extension GRDBLocalSyncStore {
                 """, arguments: StatementArguments(ids.map(\.uuidString)))
             for row in rows {
                 guard let intent = UUID(uuidString: row["intent_id"]), let job = UUID(uuidString: row["job_id"]) else { throw ResourceJournalError.invalidRecord }
-                images[intent, default: []].append(.init(jobID: job, mediaID: try .init(row["media_id"]), dimensions: try .init(width: row["pixel_width"], height: row["pixel_height"])))
+                images[intent, default: []].append(.init(
+                    jobID: job,
+                    mediaID: try .init(row["media_id"]),
+                    dimensions: try .init(width: row["pixel_width"], height: row["pixel_height"]),
+                    contentType: row["content_type"],
+                    durationMilliseconds: row["duration_ms"],
+                    posterJPEG: row["poster_jpeg"]
+                ))
             }
         }
         return .init(preparing: preparing, submitted: Array(submitted.prefix(200)), hasNext: submitted.count > 200, localImages: images)

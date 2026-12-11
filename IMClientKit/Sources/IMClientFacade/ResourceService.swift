@@ -29,7 +29,8 @@ public final class ResourceService: Sendable {
             guard let asset = try await library.localAsset(localAssetID), asset.availability == .local else { throw ResourceStorageError.unavailable }
             let request = try ResourceUploadRequest(operationID: .init(uuid: id), mediaID: .init(uuid: id), usage: usage,
                 contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum,
-                clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions)
+                clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions,
+                clientDurationMilliseconds: asset.durationMilliseconds, clientPosterJPEG: asset.posterJPEG)
             _ = try await uploads.prepare(id: id, request: request, localAssetID: asset.id)
             return id
         }
@@ -43,7 +44,8 @@ public final class ResourceService: Sendable {
                 guard let asset = try await library.localAsset(localID), asset.availability == .local else { throw ResourceStorageError.unavailable }
                 let request = try ResourceUploadRequest(operationID: .init(uuid: id), mediaID: .init(uuid: id), usage: .messageAttachment(intent.roomID),
                     contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum,
-                    clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions)
+                    clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions,
+                    clientDurationMilliseconds: asset.durationMilliseconds, clientPosterJPEG: asset.posterJPEG)
                 prepared.append(try .init(id: id, request: request, localAssetID: localID))
             }
             try await messages.sendPreparedAttachments(intent, resources: prepared, using: uploads)
