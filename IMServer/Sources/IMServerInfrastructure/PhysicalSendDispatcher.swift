@@ -346,6 +346,7 @@ package final class PhysicalSendDispatcher: Sendable {
         var flushTask: SendDispatchRoot?
         var flushGeneration: UUID?
         var flushWake: ContinuousClock.Instant?
+        var lingerDeadline: ContinuousClock.Instant?
         var queueExpirations: UInt64 = 0
         var closed = false
         var drainWaiters: [CheckedContinuation<Void, Never>] = []
@@ -398,9 +399,38 @@ package final class PhysicalSendDispatcher: Sendable {
             }
             schedule()
         }
+        private func shouldHoldForLinger(now: ContinuousClock.Instant) -> Bool {
+            let lingerMs = configuration.crossRoomLingerMilliseconds
+            guard lingerMs > 0, executeGroup != nil, !readyRooms.isEmpty else {
+                lingerDeadline = nil
+                return false
+            }
+            if readyRooms.count >= configuration.maximumCrossRoomMessages {
+                lingerDeadline = nil
+                return false
+            }
+            let deadline = lingerDeadline ?? (now + .milliseconds(lingerMs))
+            lingerDeadline = deadline
+            if let nextQueuedDeadline, nextQueuedDeadline <= now + .milliseconds(10) {
+                lingerDeadline = nil
+                return false
+            }
+            if now >= deadline {
+                lingerDeadline = nil
+                return false
+            }
+            return true
+        }
         func take(_ id: UUID, prune: Bool = true) -> Read {
             guard !closed, let worker = workers[id], !worker.connectionClosed else { return .closed }
-            if prune { _ = pruneExpiredQueued(now: .now) }
+            if prune {
+                let now = ContinuousClock.now
+                _ = pruneExpiredQueued(now: now)
+                if shouldHoldForLinger(now: now) {
+                    armTimer(now: now)
+                    return .wait
+                }
+            }
             guard let room = nextReadyRoom(), let selection = claim(room, worker: worker) else { return .wait }
             // Claim the ready batch before waking the connection lane. Other
             // lanes cannot take its eligible rooms between these claims.
@@ -549,13 +579,18 @@ package final class PhysicalSendDispatcher: Sendable {
             schedule()
         }
         private func cancelTimer() { if let timer = flushTask { effects.append { timer.cancel() } } }
-        private func schedule() {
-            guard !closed else { return }
-            _ = pruneExpiredQueued(now: .now)
-            wakeReaders()
-            // A parked worker may have taken all queued turns synchronously.
-            // Only remaining queued work needs a deadline task.
-            guard let wake = pruneExpiredQueued(now: .now) else {
+        private func armTimer(now: ContinuousClock.Instant) {
+            let expiryWake = pruneExpiredQueued(now: now)
+            let activeLinger = readyRooms.isEmpty ? nil : lingerDeadline
+            if readyRooms.isEmpty { lingerDeadline = nil }
+            let wake: ContinuousClock.Instant?
+            switch (expiryWake, activeLinger) {
+            case (.some(let a), .some(let b)): wake = min(a, b)
+            case (.some(let a), .none): wake = a
+            case (.none, .some(let b)): wake = b
+            case (.none, .none): wake = nil
+            }
+            guard let wake else {
                 cancelTimer(); flushTask = nil; flushGeneration = nil; flushWake = nil
                 return
             }
@@ -569,6 +604,17 @@ package final class PhysicalSendDispatcher: Sendable {
                     dispatcher.flushIfCurrent(generation)
                 }
             }
+        }
+        private func schedule() {
+            guard !closed else { return }
+            let now = ContinuousClock.now
+            _ = pruneExpiredQueued(now: now)
+            if !shouldHoldForLinger(now: now) {
+                wakeReaders()
+            }
+            // A parked worker may have taken all queued turns synchronously.
+            // Only remaining queued work or an active linger window needs a timer.
+            armTimer(now: .now)
         }
         func flushIfCurrent(_ generation: UUID) {
             guard flushGeneration == generation else { return }

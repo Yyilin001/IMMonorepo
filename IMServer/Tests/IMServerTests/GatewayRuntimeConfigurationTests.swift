@@ -943,16 +943,30 @@ struct GatewayRuntimeConfigurationTests {
         let defaults = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(runtimeValues))
         #expect(defaults.messageWritePipelineDepth == 2)
         #expect(defaults.durableSendSchedulingConfiguration().maximumCrossRoomMessages == 32)
-        for limit in 1...32 {
+        #expect(defaults.durableSendSchedulingConfiguration().crossRoomLingerMilliseconds == 0)
+        for limit in [1, 16, 32, 64] {
             var values = runtimeValues
             values["IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT"] = String(limit)
             let config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
             #expect(config.durableSendSchedulingConfiguration().maximumCrossRoomMessages == limit)
         }
-        for raw in ["0", "33", "invalid"] {
+        for raw in ["0", "65", "invalid"] {
             var values = runtimeValues
             values["IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT"] = raw
             #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT")) {
+                _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+            }
+        }
+        for linger in [0, 3, 25] {
+            var values = runtimeValues
+            values["IM_MESSAGE_WRITE_CROSS_ROOM_LINGER_MS"] = String(linger)
+            let config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+            #expect(config.durableSendSchedulingConfiguration().crossRoomLingerMilliseconds == linger)
+        }
+        for raw in ["-1", "26", "invalid"] {
+            var values = runtimeValues
+            values["IM_MESSAGE_WRITE_CROSS_ROOM_LINGER_MS"] = raw
+            #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_MESSAGE_WRITE_CROSS_ROOM_LINGER_MS")) {
                 _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
             }
         }

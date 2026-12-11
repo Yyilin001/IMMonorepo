@@ -72,6 +72,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
     public let databasePoolUnixSocket: String?
     public let messageWriteUnixSockets: [String: String]
     public let messageWriteCrossRoomLimit: Int
+    public let messageWriteCrossRoomLingerMilliseconds: Int
     public let messageWritePipelineDepth: Int
     public let databasePolicy: PostgresRuntimePolicy
     package let databaseAllocatedConnectionLimit: Int
@@ -260,7 +261,8 @@ public struct GatewayRuntimeConfiguration: Sendable {
     /// Only bounds retained work; physical write connections determine concurrency.
     public func durableSendSchedulingConfiguration() -> SendOperationSchedulingConfiguration {
         .init(maximumPendingRequests: directRoomLogAppendMaximumPendingRequests, pipelineDepth: messageWritePipelineDepth,
-              maximumCrossRoomMessages: messageWriteCrossRoomLimit)
+              maximumCrossRoomMessages: messageWriteCrossRoomLimit,
+              crossRoomLingerMilliseconds: messageWriteCrossRoomLingerMilliseconds)
     }
 
     /// Persistent message workers require an exclusive message-write pool;
@@ -330,6 +332,9 @@ public struct GatewayRuntimeConfiguration: Sendable {
         messageWriteCrossRoomLimit = try Self.positiveWithDefault(
             "IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 32,
             maximum: SendOperationSchedulingConfiguration.supportedCrossRoomMessageLimit.upperBound, environment: environment)
+        messageWriteCrossRoomLingerMilliseconds = try Self.nonNegativeWithDefault(
+            "IM_MESSAGE_WRITE_CROSS_ROOM_LINGER_MS", defaultValue: 0,
+            maximum: SendOperationSchedulingConfiguration.supportedCrossRoomLingerMilliseconds.upperBound, environment: environment)
         if let raw = Self.optional("IM_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH", environment: environment) {
             guard let depth = Int(raw), (1...2).contains(depth) else {
                 throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH")

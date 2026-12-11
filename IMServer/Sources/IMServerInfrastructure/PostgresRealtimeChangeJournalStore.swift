@@ -256,9 +256,13 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
         let ids = String(decoding: try ServerJSON.encode(Array(Set(partitionIDs)).sorted()), as: UTF8.self)
         struct Pending: Decodable { let partition_id: Int }
         return try await sqlDatabase(database).raw("""
-            SELECT DISTINCT partition_id FROM \(unsafeRaw: schema).realtime_change_outbox
-            WHERE partition_id IN (SELECT value::integer FROM jsonb_array_elements_text(\(bind: ids)::jsonb))
-            ORDER BY partition_id LIMIT \(bind: limit)
+            SELECT p.partition_id
+            FROM (SELECT DISTINCT value::integer AS partition_id FROM jsonb_array_elements_text(\(bind: ids)::jsonb)) p
+            WHERE EXISTS (
+                SELECT 1 FROM \(unsafeRaw: schema).realtime_change_outbox o
+                WHERE o.partition_id = p.partition_id
+            )
+            ORDER BY p.partition_id LIMIT \(bind: limit)
             """).all(decoding: Pending.self).map(\.partition_id)
     }
 
