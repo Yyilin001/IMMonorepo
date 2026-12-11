@@ -302,6 +302,7 @@ struct ConversationDetailView: View {
                         }
                     }.buttonStyle(.plain).accessibilityLabel("查看对方资料").accessibilityValue(headerActivityText ?? "").accessibilityIdentifier("im.chat.peer-profile")
                 }
+                .duoHorizontalOnlyAxis()
             } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
@@ -312,6 +313,7 @@ struct ConversationDetailView: View {
                         }
                     }
                 }
+                .duoHorizontalOnlyAxis()
             }
         }
         .platformInlineNavigationTitle()
@@ -794,10 +796,21 @@ struct ConversationDetailView: View {
             }
         } else {
             ToolbarItem(placement: .platformTopBarTrailing) {
-                NavigationLink(value: ConversationDetailDestination.settings) { Image(systemName: "ellipsis") }
-                .accessibilityLabel("会话设置")
-                .accessibilityIdentifier("im.conversation.detail.tools")
+                if let navigation = userContext?.navigation {
+                    Button {
+                        navigation.push(ConversationDetailDestination.settings)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .accessibilityLabel("会话设置")
+                    .accessibilityIdentifier("im.conversation.detail.tools")
+                } else {
+                    NavigationLink(value: ConversationDetailDestination.settings) { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("会话设置")
+                        .accessibilityIdentifier("im.conversation.detail.tools")
+                }
             }
+            .duoVerticalPreferredAxis()
         }
     }
 }

@@ -15,12 +15,30 @@ struct SignedInRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     #if !os(macOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+        @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
-    private var desiredLayoutMode: RootNavigationStore.LayoutMode {
+    @State private var windowSize: CGSize = .zero
+
+    private func desiredLayoutMode(hasSystemVerticalBar: Bool) -> RootNavigationStore.LayoutMode {
         #if os(macOS)
             .split
         #else
-            horizontalSizeClass == .regular ? .split : .compact
+            DuoLayoutMetrics.layoutMode(
+                isRegularHorizontal: horizontalSizeClass == .regular,
+                containerWidth: windowSize.width,
+                hasSystemVerticalBar: hasSystemVerticalBar
+            )
+        #endif
+    }
+
+    private var isCompactHeightWindow: Bool {
+        #if os(macOS)
+            false
+        #else
+            DuoLayoutMetrics.isCompactHeight(
+                containerHeight: windowSize.height,
+                isCompactVerticalSizeClass: verticalSizeClass == .compact
+            )
         #endif
     }
 
@@ -103,25 +121,11 @@ struct SignedInRootView: View {
                     .accessibilityIdentifier("im.group-join.open")
                 }
             }
-            Section("查找内容") {
-                Button(conversationStore.isShowingArchived ? "返回消息列表" : "隐藏的聊天", systemImage: conversationStore.isShowingArchived ? "tray" : "eye.slash") {
-                    Task { await conversationStore.toggleArchivedConversations() }
-                }
-                .accessibilityIdentifier("im.conversation.archive-toggle")
-                Button("搜索消息", systemImage: "magnifyingglass") {
-                    rootNavigation.request(.search)
-                }
-                .accessibilityIdentifier("im.message.search")
-                Button("收藏", systemImage: "star") {
-                    rootNavigation.request(.favorites)
-                }
-                .accessibilityIdentifier("im.message.favorites")
-            }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("会话工具")
-        .accessibilityHint("打开隐藏的聊天、搜索和收藏")
+        .accessibilityHint("新建或加入群聊")
         .accessibilityIdentifier("im.conversation.tools")
     }
 
@@ -143,19 +147,25 @@ struct SignedInRootView: View {
     }
 
     var body: some View {
-        Group {
-            if desiredLayoutMode == .split {
-                splitShell
-            } else {
-                compactShell
+        DuoSystemVerticalBarScope { hasSystemVerticalBar in
+            let activeLayoutMode = desiredLayoutMode(hasSystemVerticalBar: hasSystemVerticalBar)
+            Group {
+                if activeLayoutMode == .split {
+                    splitShell
+                } else {
+                    compactShell
+                }
+            }
+            .onAppear {
+                rootNavigation.setLayoutMode(activeLayoutMode)
+            }
+            .onChange(of: activeLayoutMode) { _, nextMode in
+                rootNavigation.setLayoutMode(nextMode)
             }
         }
-        .onAppear {
-            rootNavigation.setLayoutMode(desiredLayoutMode)
-        }
-        .onChange(of: desiredLayoutMode) { _, nextMode in
-            rootNavigation.setLayoutMode(nextMode)
-        }
+        .observeIMWindowSize { windowSize = $0 }
+        .environment(\.imWindowSize, windowSize)
+        .environment(\.isCompactHeightWindow, isCompactHeightWindow)
         .task(id: InvitationPresentationKey(url: pendingGroupInvitationURL, isActive: scenePhase == .active)) {
             guard scenePhase == .active,
                   let url = pendingGroupInvitationURL, let invitations = groupInvitationStore else { return }
@@ -238,6 +248,7 @@ struct SignedInRootView: View {
             }
             .navigationTitle(currentSidebarTitle)
             .platformInlineNavigationTitle()
+            .duoRootVerticalBarCompression()
             .toolbar { primaryToolbarContent }
             .conversationDestinations(conversationNavigationDependencies)
             .navigationDestination(for: ContactsRoute.self) { contactsDestination($0) }
@@ -246,7 +257,8 @@ struct SignedInRootView: View {
     }
 
     private var splitShell: some View {
-        NavigationSplitView(columnVisibility: rootNavigation.splitColumnVisibilityBinding) {
+        let sidebarWidths = DuoLayoutMetrics.splitSidebarWidths(for: windowSize.width)
+        return NavigationSplitView(columnVisibility: rootNavigation.splitColumnVisibilityBinding) {
             HStack(spacing: 0) {
                 SplitNavigationRail(
                     selectedTab: rootNavigation.selectedTab,
@@ -270,7 +282,11 @@ struct SignedInRootView: View {
             .navigationTitle(currentSidebarTitle)
             .platformInlineNavigationTitle()
             .toolbar { primaryToolbarContent }
-            .navigationSplitViewColumnWidth(min: 280, ideal: 330, max: 400)
+            .navigationSplitViewColumnWidth(
+                min: sidebarWidths.min,
+                ideal: sidebarWidths.ideal,
+                max: sidebarWidths.max
+            )
         } detail: {
             splitDetailContent
         }
@@ -411,13 +427,11 @@ struct SignedInRootView: View {
                     onResume: { Task { await appStore.resumeAccountWork() } }
                 )
             }
-            ToolbarItemGroup(placement: .platformTopBarTrailing) {
+            .duoHorizontalOnlyAxis()
+            ToolbarItem(placement: .platformTopBarTrailing) {
                 conversationToolsMenu
-                Button("新建私聊", systemImage: "square.and.pencil") {
-                    rootNavigation.request(.newDirect)
-                }
-                .accessibilityIdentifier("im.conversation.new-direct")
             }
+            .duoVerticalPreferredAxis()
         } else if rootNavigation.selectedTab == .contacts {
             ToolbarItem(placement: .platformTopBarTrailing) {
                 Button {
@@ -427,6 +441,7 @@ struct SignedInRootView: View {
                 }
                 .accessibilityIdentifier("im.contacts.add")
             }
+            .duoVerticalPreferredAxis()
         }
     }
 

@@ -22,8 +22,12 @@ struct LocalMediaPlayerSheet: View {
         NavigationStack(path: $playerPath) {
             Group {
                 if kind == .video, let player = model.player {
-                    VideoPlayer(player: player)
-                        .accessibilityLabel("视频播放器")
+                    DuoTabletopMediaContainer {
+                        VideoPlayer(player: player)
+                            .accessibilityLabel("视频播放器")
+                    } secondary: {
+                        videoTabletopControls
+                    }
                 } else {
                     VStack(spacing: 20) {
                         Image(systemName: "waveform")
@@ -43,6 +47,7 @@ struct LocalMediaPlayerSheet: View {
             .accessibilityIdentifier(accessibilityIdentifier)
             .navigationTitle(kind == .video ? "视频" : "音频")
             .platformInlineNavigationTitle()
+            .duoDisableVerticalBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -56,13 +61,53 @@ struct LocalMediaPlayerSheet: View {
                 onUnavailable(); dismiss()
             case .ready:
                 if kind == .video {
-                    model.player?.play()
+                    model.play()
                 }
             case .cancelled, .failed:
                 break
             }
         }
         .onDisappear { model.stop() }
+    }
+
+    private var videoTabletopControls: some View {
+        VStack(spacing: 16) {
+            Text("悬停播放控制")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 28) {
+                Button {
+                    model.seek(by: -10)
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.title2)
+                        .frame(width: 48, height: 48)
+                }
+                .accessibilityLabel("快退 10 秒")
+
+                Button {
+                    model.togglePlayback()
+                } label: {
+                    Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 44))
+                        .frame(width: 56, height: 56)
+                }
+                .accessibilityLabel(model.isPlaying ? "暂停视频" : "播放视频")
+
+                Button {
+                    model.seek(by: 10)
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.title2)
+                        .frame(width: 48, height: 48)
+                }
+                .accessibilityLabel("快进 10 秒")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThinMaterial)
     }
 }
 

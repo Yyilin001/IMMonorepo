@@ -27,11 +27,16 @@ struct ZoomableConversationImage: View {
         #if os(iOS)
         .fullScreenCover(item: $selection) { selected in
             NavigationStack(path: $zoomPath) {
-                ConversationOriginalImageView(preview: selected.image, loadOriginal: loadOriginal)
+                ConversationOriginalImageView(
+                    preview: selected.image,
+                    loadOriginal: loadOriginal,
+                    onClose: { selection = nil }
+                )
                     .ignoresSafeArea()
                     .background(.black)
                     .navigationTitle("图片")
                     .platformInlineNavigationTitle()
+                    .duoDisableVerticalBar()
                     .toolbarColorScheme(.dark, for: .navigationBar)
                     .toolbarBackground(.hidden, for: .navigationBar)
                     .toolbar {
@@ -46,7 +51,11 @@ struct ZoomableConversationImage: View {
         #else
         .sheet(item: $selection) { selected in
             NavigationStack(path: $zoomPath) {
-                ConversationOriginalImageView(preview: selected.image, loadOriginal: loadOriginal)
+                ConversationOriginalImageView(
+                    preview: selected.image,
+                    loadOriginal: loadOriginal,
+                    onClose: { selection = nil }
+                )
                     .background(.black)
                     .navigationTitle("图片")
                     .toolbar {
@@ -67,14 +76,34 @@ struct ZoomableConversationImage: View {
 private struct ConversationOriginalImageView: View {
     let preview: PlatformImage
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
+    let onClose: () -> Void
     @State private var original: PlatformImage?
     @State private var failed = false
     @State private var retry = 0
     var body: some View {
-        ConversationImageZoomView(image: original ?? preview)
-            .overlay(alignment: .bottom) {
-                if failed { Button("重试加载原图") { retry += 1 }.padding().tint(.white) }
+        DuoTabletopMediaContainer {
+            ConversationImageZoomView(image: original ?? preview)
+                .overlay(alignment: .bottom) {
+                    if failed { Button("重试加载原图") { retry += 1 }.padding().tint(.white) }
+                }
+        } secondary: {
+            VStack(spacing: 14) {
+                Text(original != nil ? "已加载原图" : (failed ? "原图加载失败" : "正在预览图片"))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                HStack(spacing: 16) {
+                    if failed {
+                        Button("重试原图") { retry += 1 }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Button("关闭预览", action: onClose)
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.opacity(0.92))
+        }
             .task(id: retry) {
                 guard let loadOriginal else { return }
                 failed = false

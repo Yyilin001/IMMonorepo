@@ -39,10 +39,27 @@ struct ConversationSettingsView: View {
             identitySection
             if store.canSearchMessages {
                 Section("聊天内容") {
-                    NavigationLink(value: ConversationDetailDestination.chatSearch) {
-                        rowLabel("搜索聊天记录", symbol: "magnifyingglass", color: .indigo)
+                    if let navigation = context?.navigation {
+                        Button {
+                            navigation.push(ConversationDetailDestination.chatSearch)
+                        } label: {
+                            HStack {
+                                rowLabel("搜索聊天记录", symbol: "magnifyingglass", color: .indigo)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("im.message.search.current-room")
+                    } else {
+                        NavigationLink(value: ConversationDetailDestination.chatSearch) {
+                            rowLabel("搜索聊天记录", symbol: "magnifyingglass", color: .indigo)
+                        }
+                        .accessibilityIdentifier("im.message.search.current-room")
                     }
-                    .accessibilityIdentifier("im.message.search.current-room")
                 }
             }
             if let item {

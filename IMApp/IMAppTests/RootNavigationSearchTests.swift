@@ -192,5 +192,81 @@ struct RootNavigationSearchTests {
         #expect(navigation.path.count == 0)
         #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
     }
+
+    @Test("iPhone Duo 展开↔合盖双向无损保留深层导航栈（聊天室→设置→搜索、收藏→详情）")
+    func duoFoldUnfoldPreservesDeepNavigationStacksLosslessly() {
+        let navigation = RootNavigationStore(layoutMode: .compact)
+        let roomA = RoomID(uuid: UUID())
+        let favoriteID = UUID()
+
+        // 1. 外屏单栏深入：聊天室 -> 会话设置 -> 聊天记录搜索（深度 3）
+        navigation.pushConversation(.init(roomID: roomA))
+        navigation.push(ConversationDetailDestination.settings)
+        navigation.push(ConversationDetailDestination.chatSearch)
+        #expect(navigation.path.count == 3)
+
+        // 展开到内屏横屏分栏：左栏高亮 roomA，右栏详情子栈完整保留 2 层（设置 -> 聊天记录搜索）
+        navigation.setLayoutMode(.split)
+        #expect(navigation.path.count == 0)
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+        #expect(navigation.conversationDetailPath.count == 2)
+
+        // 再合盖/竖屏回单栏：单栏栈完整还原 3 层（聊天室 -> 设置 -> 聊天记录搜索）
+        navigation.setLayoutMode(.compact)
+        #expect(navigation.path.count == 3)
+        #expect(navigation.conversationDetailPath.count == 0)
+
+        // 单栏下点击搜索结果回退 2 层回到聊天室，再展开仍保持右栏在聊天室根页
+        navigation.pop(2)
+        #expect(navigation.path.count == 1)
+        navigation.setLayoutMode(.split)
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+        #expect(navigation.conversationDetailPath.count == 0)
+
+        // 2. 分栏下切到「我的 -> 收藏 -> 收藏详情」，合盖再展开不丢失收藏详情
+        navigation.select(.account)
+        navigation.push(AccountRoute.favorites)
+        navigation.push(AccountRoute.favoriteDetail(favoriteID))
+        #expect(navigation.highlightedAccountRoute == .favorites)
+        #expect(navigation.accountDetailPath.count == 1)
+
+        navigation.setLayoutMode(.compact)
+        #expect(navigation.path.count == 2)
+        navigation.setLayoutMode(.split)
+        #expect(navigation.highlightedAccountRoute == .favorites)
+        #expect(navigation.accountDetailPath.count == 1)
+        // 非活跃 Tab（消息）的原选中会话在往返过程中也不受影响
+        navigation.select(.conversations)
+        #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
+    }
+
+    @Test("iPhone Duo 屏幕尺寸策略：外屏与内屏竖屏单栏，内屏横屏分栏，短高屏收紧输入行与媒体气泡")
+    func duoLayoutMetricsMatchHardwareDimensions() {
+        // 外屏（466×678）→ 单栏 + 短高屏
+        #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: false, containerWidth: 466, hasSystemVerticalBar: false) == .compact)
+        #expect(DuoLayoutMetrics.isCompactHeight(containerHeight: 678, isCompactVerticalSizeClass: false) == true)
+        #expect(DuoLayoutMetrics.composerMaxLineLimit(isCompactHeight: true) == 3)
+        #expect(DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: 678) <= 240)
+
+        // 内屏竖屏展开（669×951）→ 按策略回退单栏
+        #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: true, containerWidth: 669, hasSystemVerticalBar: false) == .compact)
+        #expect(DuoLayoutMetrics.isCompactHeight(containerHeight: 951, isCompactVerticalSizeClass: false) == false)
+        #expect(DuoLayoutMetrics.composerMaxLineLimit(isCompactHeight: false) == 5)
+        #expect(DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: 951) == 320)
+
+        // 内屏横屏展开（951×669）→ 两栏分栏 + 紧凑列宽 + 短高屏
+        #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: true, containerWidth: 951, hasSystemVerticalBar: false) == .split)
+        let duoWidths = DuoLayoutMetrics.splitSidebarWidths(for: 951)
+        #expect(duoWidths.ideal == 304)
+        #expect(DuoLayoutMetrics.isCompactHeight(containerHeight: 669, isCompactVerticalSizeClass: false) == true)
+
+        // 若系统激活垂直栏，避免与自定义 SplitNavigationRail 双栏叠加
+        #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: true, containerWidth: 951, hasSystemVerticalBar: true) == .compact)
+
+        // 大屏 iPad（1180×820）→ 标准宽分栏
+        #expect(DuoLayoutMetrics.layoutMode(isRegularHorizontal: true, containerWidth: 1180, hasSystemVerticalBar: false) == .split)
+        let ipadWidths = DuoLayoutMetrics.splitSidebarWidths(for: 1180)
+        #expect(ipadWidths.ideal == 330)
+    }
 }
 #endif

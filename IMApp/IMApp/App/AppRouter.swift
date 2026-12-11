@@ -33,6 +33,46 @@ final class RootNavigationStore {
 
     enum ConversationAction { case newDirect, newGroup, search, favorites }
 
+    /// 镜像记录当前导航栈的类型化路由条目，确保折叠屏 `compact ↔ split` 切换时
+    /// 所有深层页面（如 聊天室 → 会话设置 → 聊天搜索、收藏 → 收藏详情）双向无损还原。
+    private enum NavRoute: Hashable {
+        case conversation(ConversationRoute)
+        case localDirect(LocalDirectConversationRoute)
+        case roomMessageSearch(ConversationMessageSearchRoute)
+        case conversationDetail(ConversationDetailDestination)
+        case contacts(ContactsRoute)
+        case account(AccountRoute)
+
+        init?(anyRoute route: Any) {
+            if let value = route as? ConversationRoute {
+                self = .conversation(value)
+            } else if let value = route as? LocalDirectConversationRoute {
+                self = .localDirect(value)
+            } else if let value = route as? ConversationMessageSearchRoute {
+                self = .roomMessageSearch(value)
+            } else if let value = route as? ConversationDetailDestination {
+                self = .conversationDetail(value)
+            } else if let value = route as? ContactsRoute {
+                self = .contacts(value)
+            } else if let value = route as? AccountRoute {
+                self = .account(value)
+            } else {
+                return nil
+            }
+        }
+
+        func append(to path: inout NavigationPath) {
+            switch self {
+            case .conversation(let route): path.append(route)
+            case .localDirect(let route): path.append(route)
+            case .roomMessageSearch(let route): path.append(route)
+            case .conversationDetail(let route): path.append(route)
+            case .contacts(let route): path.append(route)
+            case .account(let route): path.append(route)
+            }
+        }
+    }
+
     private(set) var layoutMode: LayoutMode
     private(set) var conversationAction: ConversationAction?
     private(set) var path = NavigationPath()
@@ -50,6 +90,11 @@ final class RootNavigationStore {
 
     private(set) var splitColumnVisibility: NavigationSplitViewVisibility = .all
 
+    private var compactMirror: [NavRoute] = []
+    private var conversationDetailMirror: [NavRoute] = []
+    private var contactsDetailMirror: [NavRoute] = []
+    private var accountDetailMirror: [NavRoute] = []
+
     init(layoutMode: LayoutMode = .compact) {
         self.layoutMode = layoutMode
     }
@@ -60,6 +105,9 @@ final class RootNavigationStore {
             get: { self.path },
             set: {
                 self.path = $0
+                if $0.count < self.compactMirror.count {
+                    self.compactMirror.removeLast(self.compactMirror.count - $0.count)
+                }
                 if $0.isEmpty, self.layoutMode == .compact {
                     self.clearSelection(for: self.selectedTab)
                 }
@@ -76,15 +124,39 @@ final class RootNavigationStore {
     }
 
     var conversationDetailPathBinding: Binding<NavigationPath> {
-        Binding(get: { self.conversationDetailPath }, set: { self.conversationDetailPath = $0 })
+        Binding(
+            get: { self.conversationDetailPath },
+            set: {
+                self.conversationDetailPath = $0
+                if $0.count < self.conversationDetailMirror.count {
+                    self.conversationDetailMirror.removeLast(self.conversationDetailMirror.count - $0.count)
+                }
+            }
+        )
     }
 
     var contactsDetailPathBinding: Binding<NavigationPath> {
-        Binding(get: { self.contactsDetailPath }, set: { self.contactsDetailPath = $0 })
+        Binding(
+            get: { self.contactsDetailPath },
+            set: {
+                self.contactsDetailPath = $0
+                if $0.count < self.contactsDetailMirror.count {
+                    self.contactsDetailMirror.removeLast(self.contactsDetailMirror.count - $0.count)
+                }
+            }
+        )
     }
 
     var accountDetailPathBinding: Binding<NavigationPath> {
-        Binding(get: { self.accountDetailPath }, set: { self.accountDetailPath = $0 })
+        Binding(
+            get: { self.accountDetailPath },
+            set: {
+                self.accountDetailPath = $0
+                if $0.count < self.accountDetailMirror.count {
+                    self.accountDetailMirror.removeLast(self.accountDetailMirror.count - $0.count)
+                }
+            }
+        )
     }
 
     /// 当前分栏模式下选中的会话房间 ID（单栏模式下返回 nil，不常驻高亮）。
@@ -122,29 +194,30 @@ final class RootNavigationStore {
         case .split:
             layoutMode = .split
             splitColumnVisibility = .all
-            // 单栏进入分栏时，当前栈顶一级目标已镜像至对应 Tab 的 selection，清空单栏栈避免重复。
+            // 单栏展开为分栏时，无损迁移单栏整条栈：首层映射为当前 Tab 主选中项，后续深层路由还原到对应详情子栈。
+            if !compactMirror.isEmpty {
+                let first = compactMirror[0]
+                let trailing: [NavRoute]
+                if promotePrimarySelection(first, for: selectedTab) {
+                    trailing = Array(compactMirror.dropFirst())
+                } else {
+                    trailing = compactMirror
+                }
+                setDetailRoutes(trailing, for: selectedTab)
+            }
+            compactMirror = []
             path = NavigationPath()
         case .compact:
             layoutMode = .compact
-            // 分栏切回单栏时，把当前 Tab 的一级 selection 还原到单栏栈中，不中断浏览。
-            var restored = NavigationPath()
-            switch selectedTab {
-            case .conversations:
-                switch conversationSelection {
-                case .room(let route): restored.append(route)
-                case .localDirect(let route): restored.append(route)
-                case .roomMessageSearch(let route): restored.append(route)
-                case nil: break
-                }
-            case .contacts:
-                if let route = contactsSelection { restored.append(route) }
-            case .account:
-                if let route = accountSelection { restored.append(route) }
+            // 分栏折叠/收窄回单栏时，把当前 Tab 的主选中项 + 深层详情子栈完整拼回单栏栈，不中断浏览。
+            var restoredRoutes: [NavRoute] = []
+            if let primary = primaryRoute(for: selectedTab) {
+                restoredRoutes.append(primary)
             }
-            path = restored
-            conversationDetailPath = NavigationPath()
-            contactsDetailPath = NavigationPath()
-            accountDetailPath = NavigationPath()
+            restoredRoutes.append(contentsOf: detailMirror(for: selectedTab))
+            compactMirror = restoredRoutes
+            path = buildPath(from: restoredRoutes)
+            setDetailRoutes([], for: selectedTab)
         }
     }
 
@@ -175,6 +248,7 @@ final class RootNavigationStore {
         }
         guard path.count > 0 else { return }
         path.removeLast()
+        if !compactMirror.isEmpty { compactMirror.removeLast() }
         if path.isEmpty {
             clearSelection(for: selectedTab)
         }
@@ -186,19 +260,29 @@ final class RootNavigationStore {
             switch selectedTab {
             case .conversations:
                 let clamped = min(count, conversationDetailPath.count)
-                if clamped > 0 { conversationDetailPath.removeLast(clamped) }
+                if clamped > 0 {
+                    conversationDetailPath.removeLast(clamped)
+                    conversationDetailMirror.removeLast(min(clamped, conversationDetailMirror.count))
+                }
             case .contacts:
                 let clamped = min(count, contactsDetailPath.count)
-                if clamped > 0 { contactsDetailPath.removeLast(clamped) }
+                if clamped > 0 {
+                    contactsDetailPath.removeLast(clamped)
+                    contactsDetailMirror.removeLast(min(clamped, contactsDetailMirror.count))
+                }
             case .account:
                 let clamped = min(count, accountDetailPath.count)
-                if clamped > 0 { accountDetailPath.removeLast(clamped) }
+                if clamped > 0 {
+                    accountDetailPath.removeLast(clamped)
+                    accountDetailMirror.removeLast(min(clamped, accountDetailMirror.count))
+                }
             }
             return
         }
         let clamped = min(count, path.count)
         guard clamped > 0 else { return }
         path.removeLast(clamped)
+        compactMirror.removeLast(min(clamped, compactMirror.count))
         if path.isEmpty {
             clearSelection(for: selectedTab)
         }
@@ -206,12 +290,16 @@ final class RootNavigationStore {
 
     func reset() {
         path = NavigationPath()
+        compactMirror = []
         conversationSelection = nil
         conversationDetailPath = NavigationPath()
+        conversationDetailMirror = []
         contactsSelection = nil
         contactsDetailPath = NavigationPath()
+        contactsDetailMirror = []
         accountSelection = nil
         accountDetailPath = NavigationPath()
+        accountDetailMirror = []
         conversationAction = nil
     }
 
@@ -219,6 +307,7 @@ final class RootNavigationStore {
         if conversationSelection?.roomID?.rawValue == roomID {
             conversationSelection = nil
             conversationDetailPath = NavigationPath()
+            conversationDetailMirror = []
         }
     }
 
@@ -231,20 +320,24 @@ final class RootNavigationStore {
             if let contactsRoute = route as? ContactsRoute, selectedTab == .contacts {
                 contactsSelection = contactsRoute
                 contactsDetailPath = NavigationPath()
+                contactsDetailMirror = []
                 return
             }
             if let accountRoute = route as? AccountRoute, selectedTab == .account {
                 if case .favoriteDetail = accountRoute {
                     accountDetailPath.append(accountRoute)
+                    accountDetailMirror.append(.account(accountRoute))
                 } else {
                     accountSelection = accountRoute
                     accountDetailPath = NavigationPath()
+                    accountDetailMirror = []
                 }
                 return
             }
             if let searchRoute = route as? ConversationMessageSearchRoute, selectedTab == .conversations {
                 conversationSelection = .roomMessageSearch(searchRoute)
                 conversationDetailPath = NavigationPath()
+                conversationDetailMirror = []
                 return
             }
             appendToActiveDetailPath(route)
@@ -255,6 +348,9 @@ final class RootNavigationStore {
             mirrorCompactSelection(for: route)
         }
         path.append(route)
+        if let mirrored = NavRoute(anyRoute: route) {
+            compactMirror.append(mirrored)
+        }
     }
 
     /// In-context navigation keeps the originating tab and every back-stack entry.
@@ -265,10 +361,11 @@ final class RootNavigationStore {
                 // 在“房间内搜索命中列表”里点某条消息时压入详情栈，方便返回继续看其他命中；
                 // 从会话列表直接点选会话则切换右栏主会话并清空子栈。
                 if case .roomMessageSearch = conversationSelection {
-                    appendConversation(target, to: &conversationDetailPath)
+                    appendConversation(target, to: &conversationDetailPath, mirror: &conversationDetailMirror)
                 } else {
                     conversationSelection = selection(from: target)
                     conversationDetailPath = NavigationPath()
+                    conversationDetailMirror = []
                 }
             } else {
                 appendConversationToActiveDetailPath(target)
@@ -279,7 +376,7 @@ final class RootNavigationStore {
         if path.isEmpty, selectedTab == .conversations {
             conversationSelection = selection(from: target)
         }
-        appendConversation(target, to: &path)
+        appendConversation(target, to: &path, mirror: &compactMirror)
     }
 
     func showConversation(_ target: ConversationDestination) {
@@ -287,11 +384,14 @@ final class RootNavigationStore {
         conversationSelection = selection(from: target)
         if layoutMode == .split {
             conversationDetailPath = NavigationPath()
+            conversationDetailMirror = []
             return
         }
         var destination = NavigationPath()
-        appendConversation(target, to: &destination)
+        var mirrored: [NavRoute] = []
+        appendConversation(target, to: &destination, mirror: &mirrored)
         path = destination
+        compactMirror = mirrored
     }
 
     func showConversation(roomID: RoomID, messageID: MessageID? = nil) {
@@ -315,26 +415,111 @@ final class RootNavigationStore {
         }
     }
 
-    private func appendConversation(_ target: ConversationDestination, to path: inout NavigationPath) {
+    private func appendConversation(
+        _ target: ConversationDestination,
+        to path: inout NavigationPath,
+        mirror: inout [NavRoute]
+    ) {
         switch target {
-        case .room(let route): path.append(route)
-        case .localDirect(let route): path.append(route)
+        case .room(let route):
+            path.append(route)
+            mirror.append(.conversation(route))
+        case .localDirect(let route):
+            path.append(route)
+            mirror.append(.localDirect(route))
         }
     }
 
     private func appendToActiveDetailPath<Route: Hashable>(_ route: Route) {
+        let mirrored = NavRoute(anyRoute: route)
         switch selectedTab {
-        case .conversations: conversationDetailPath.append(route)
-        case .contacts: contactsDetailPath.append(route)
-        case .account: accountDetailPath.append(route)
+        case .conversations:
+            conversationDetailPath.append(route)
+            if let mirrored { conversationDetailMirror.append(mirrored) }
+        case .contacts:
+            contactsDetailPath.append(route)
+            if let mirrored { contactsDetailMirror.append(mirrored) }
+        case .account:
+            accountDetailPath.append(route)
+            if let mirrored { accountDetailMirror.append(mirrored) }
         }
     }
 
     private func appendConversationToActiveDetailPath(_ target: ConversationDestination) {
         switch selectedTab {
-        case .conversations: appendConversation(target, to: &conversationDetailPath)
-        case .contacts: appendConversation(target, to: &contactsDetailPath)
-        case .account: appendConversation(target, to: &accountDetailPath)
+        case .conversations: appendConversation(target, to: &conversationDetailPath, mirror: &conversationDetailMirror)
+        case .contacts: appendConversation(target, to: &contactsDetailPath, mirror: &contactsDetailMirror)
+        case .account: appendConversation(target, to: &accountDetailPath, mirror: &accountDetailMirror)
+        }
+    }
+
+    private func buildPath(from routes: [NavRoute]) -> NavigationPath {
+        var built = NavigationPath()
+        for route in routes {
+            route.append(to: &built)
+        }
+        return built
+    }
+
+    private func primaryRoute(for tab: Tab) -> NavRoute? {
+        switch tab {
+        case .conversations:
+            switch conversationSelection {
+            case .room(let route): .conversation(route)
+            case .localDirect(let route): .localDirect(route)
+            case .roomMessageSearch(let route): .roomMessageSearch(route)
+            case nil: nil
+            }
+        case .contacts:
+            contactsSelection.map(NavRoute.contacts)
+        case .account:
+            accountSelection.map(NavRoute.account)
+        }
+    }
+
+    private func promotePrimarySelection(_ route: NavRoute, for tab: Tab) -> Bool {
+        switch (tab, route) {
+        case (.conversations, .conversation(let value)):
+            conversationSelection = .room(value)
+            return true
+        case (.conversations, .localDirect(let value)):
+            conversationSelection = .localDirect(value)
+            return true
+        case (.conversations, .roomMessageSearch(let value)):
+            conversationSelection = .roomMessageSearch(value)
+            return true
+        case (.contacts, .contacts(let value)):
+            contactsSelection = value
+            return true
+        case (.account, .account(let value)):
+            if case .favoriteDetail = value { return false }
+            accountSelection = value
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func detailMirror(for tab: Tab) -> [NavRoute] {
+        switch tab {
+        case .conversations: conversationDetailMirror
+        case .contacts: contactsDetailMirror
+        case .account: accountDetailMirror
+        }
+    }
+
+    private func setDetailRoutes(_ routes: [NavRoute], for tab: Tab) {
+        let built = buildPath(from: routes)
+        switch tab {
+        case .conversations:
+            conversationDetailMirror = routes
+            conversationDetailPath = built
+        case .contacts:
+            contactsDetailMirror = routes
+            contactsDetailPath = built
+        case .account:
+            accountDetailMirror = routes
+            accountDetailPath = built
         }
     }
 
@@ -353,9 +538,18 @@ final class RootNavigationStore {
 
     private func clearSelection(for tab: Tab) {
         switch tab {
-        case .conversations: conversationSelection = nil
-        case .contacts: contactsSelection = nil
-        case .account: accountSelection = nil
+        case .conversations:
+            conversationSelection = nil
+            conversationDetailMirror = []
+            conversationDetailPath = NavigationPath()
+        case .contacts:
+            contactsSelection = nil
+            contactsDetailMirror = []
+            contactsDetailPath = NavigationPath()
+        case .account:
+            accountSelection = nil
+            accountDetailMirror = []
+            accountDetailPath = NavigationPath()
         }
     }
 }

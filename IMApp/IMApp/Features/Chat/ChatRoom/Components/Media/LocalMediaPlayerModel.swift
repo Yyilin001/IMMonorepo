@@ -51,14 +51,30 @@ final class LocalMediaPlayerModel {
         }
     }
 
+    func play() {
+        guard let player else { return }
+        player.play()
+        isPlaying = true
+    }
+
     func togglePlayback() {
         guard let player else { return }
-        if isPlaying {
+        if player.timeControlStatus == .playing || isPlaying {
             player.pause()
+            isPlaying = false
         } else {
             player.play()
+            isPlaying = true
         }
-        isPlaying.toggle()
+    }
+
+    func seek(by deltaSeconds: Double) {
+        guard let player else { return }
+        let current = CMTimeGetSeconds(player.currentTime())
+        guard current.isFinite else { return }
+        let targetSeconds = max(0, current + deltaSeconds)
+        let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func stop() {

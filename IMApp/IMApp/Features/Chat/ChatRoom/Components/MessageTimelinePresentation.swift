@@ -320,6 +320,7 @@ private struct PendingImagePreview: View {
     let isActivelyUploading: Bool
     let remember: (@MainActor (PlatformImage, MediaID) -> Void)?
     let borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
+    @Environment(\.imWindowSize) private var imWindowSize
     @Environment(\.mediaThumbnailCache) private var cache
     @State private var model = PendingImagePreviewModel()
     @State private var displayedProgress: Double
@@ -346,7 +347,10 @@ private struct PendingImagePreview: View {
     var body: some View {
         let clampedTarget = min(0.90, max(0.30, targetProgress))
         VStack(spacing: 6) {
-            ConversationImageLayout(dimensions: image.dimensions) {
+            ConversationImageLayout(
+                dimensions: image.dimensions,
+                maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
+            ) {
                 ZStack {
                     if let thumbnail = model.thumbnail {
                         if image.isVideo {

@@ -143,6 +143,7 @@ private struct ChatCameraPickerModifier: ViewModifier {
                     handleCapture(result)
                 }
                 .ignoresSafeArea()
+                .duoDisableVerticalBar()
             }
             .alert("无法使用相机", isPresented: $isShowingPermissionAlert) {
                 Button("打开设置") {

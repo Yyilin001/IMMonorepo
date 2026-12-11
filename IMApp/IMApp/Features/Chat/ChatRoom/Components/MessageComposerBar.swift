@@ -91,6 +91,7 @@ struct MessageComposerBar<Content: View>: View {
 }
 
 struct ComposerTextInput: View {
+    @Environment(\.isCompactHeightWindow) private var isCompactHeightWindow
     @Binding var text: String
     let placeholder: String
     let accessibilityLabel: String
@@ -101,7 +102,7 @@ struct ComposerTextInput: View {
             .textFieldStyle(.plain)
             .scrollContentBackground(.hidden)
             .font(.body)
-            .lineLimit(1...5)
+            .lineLimit(1...DuoLayoutMetrics.composerMaxLineLimit(isCompactHeight: isCompactHeightWindow))
             .padding(.vertical, 11)
             .padding(.horizontal, 4)
             .frame(maxWidth: .infinity, alignment: .leading)

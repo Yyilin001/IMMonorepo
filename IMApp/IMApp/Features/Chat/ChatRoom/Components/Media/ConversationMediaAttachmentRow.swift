@@ -41,6 +41,7 @@ private struct ConversationMediaAttachmentRowContent: View {
         var id: String { switch self { case .player: "player"; case .preview: "preview" } }
     }
 
+    @Environment(\.imWindowSize) private var imWindowSize
     @State private var quickLookPath = NavigationPath()
 
     @Bindable var store: ConversationDetailStore
@@ -195,7 +196,10 @@ private struct ConversationMediaAttachmentRowContent: View {
 
     private func imageAttachment(mediaNode: MediaStateNode) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            ConversationImageLayout(dimensions: imageDimensions) {
+            ConversationImageLayout(
+                dimensions: imageDimensions,
+                maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
+            ) {
                 if case .downloaded(let file) = mediaNode.previewState {
                     LocalMediaImagePreview(downloaded: file, accessibilityLabel: kindLabel,
                         accessibilityValue: byteCountLabel, accessibilityIdentifier: identifier + ".preview",
@@ -436,6 +440,7 @@ private struct VideoAttachmentBubble: View {
     let onPlay: () -> Void
     let onPosterUnavailable: @MainActor (DownloadedConversationMedia) -> Void
 
+    @Environment(\.imWindowSize) private var imWindowSize
     @Environment(\.mediaThumbnailCache) private var thumbnailCache
     @State private var posterModel: LocalMediaImagePreviewModel?
     @State private var fallbackFrame: PlatformImage?
@@ -458,7 +463,10 @@ private struct VideoAttachmentBubble: View {
 
     var body: some View {
         bubbleActionContainer {
-            ConversationImageLayout(dimensions: dimensions) {
+            ConversationImageLayout(
+                dimensions: dimensions,
+                maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
+            ) {
                 ZStack {
                     if let poster = activePoster {
                         Image(platformImage: poster)
