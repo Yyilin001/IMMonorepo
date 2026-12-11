@@ -119,7 +119,7 @@ struct GatewayByteStreamTests {
         let rejected = try #require(await recorder.all().first)
         let busy = try ServerProtobufFrameCodec.decode(rejected)
         #expect(busy.requestID == 5 && busy.error.code == "SERVER_BUSY")
-        #expect(busy.error.retryable && busy.error.retryAfterSeconds == 2)
+        #expect(busy.error.retryable && busy.error.retryAfterSeconds == 1)
         let rejectedMetrics = budget.metricsSnapshot()
         for classification in GatewayMessageSendRejectionReason.allCases {
             #expect(rejectedMetrics.rejections[classification] == (classification == reason ? 1 : 0))

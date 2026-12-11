@@ -136,7 +136,7 @@ actor RoomClusterPeer {
     private var pendingMessageBatches: [ActorHostIdentity: [PendingMessageBatch]] = [:]
     // Bounded independently of in-flight wire credits. The usual batch wait and all
     // caller deadlines still apply. Multiple rooms can continue filling the next frame.
-    private static let maximumPendingBatchesPerHost = 8
+    private static let maximumPendingBatchesPerHost = 64
     private var dispatchedMessages: [UUID: RoomRPCCompletion<RoomResponse>] = [:]
     private var windowControls: [UUID: Task<Void, Error>] = [:]
     private struct WindowWaiter {
@@ -405,7 +405,7 @@ actor RoomClusterPeer {
 
     private func enqueueMessage(_ operation: MessageSendOperationCommand, host: ActorHostIdentity,
         deadline: ContinuousClock.Instant) async throws -> RoomResponse {
-        let id = UUID()
+        let id = FastClusterUUID.shared.next()
         let completion = RoomRPCCompletion<RoomResponse>()
         let trace = SendPathTrace.current
         trace?.mark("rpc_message_batch_queued")
@@ -433,7 +433,7 @@ actor RoomClusterPeer {
                         continuation.resume(throwing: RoomCallFailure.notAccepted(.overloaded))
                         return
                     }
-                    let batchID = UUID()
+                    let batchID = FastClusterUUID.shared.next()
                     let collectUntil = min(deadline, .now + .milliseconds(2))
                     let timer = Task { [weak self] in
                         do { try await Task.sleep(until: collectUntil) } catch { return }
@@ -675,7 +675,7 @@ actor RoomClusterPeer {
         let call = ActorAuthenticatedCall(
             serviceID: signer.serviceID, callerIncarnation: callerIncarnation,
             recipient: host, sessionID: live.grant.sessionID, sequence: live.nextSequence,
-            attemptID: UUID(), traceID: UUID(), remainingBudget: budget,
+            attemptID: FastClusterUUID.shared.next(), traceID: FastClusterUUID.shared.next(), remainingBudget: budget,
             principal: principal, sendClaim: claim, request: request
         )
         if case .policySnapshots = request {
@@ -945,7 +945,7 @@ actor RoomClusterPeer {
         live.nextSequence += 1
         sessions[host] = live
         let call = ActorAuthenticatedCall(serviceID: signer.serviceID, callerIncarnation: callerIncarnation,
-            recipient: host, sessionID: id, sequence: live.nextSequence, attemptID: UUID(), traceID: UUID(),
+            recipient: host, sessionID: id, sequence: live.nextSequence, attemptID: FastClusterUUID.shared.next(), traceID: FastClusterUUID.shared.next(),
             remainingBudget: try remainingBudget(deadline), principal: .service,
             request: .sendWindow(demand: try live.sendWindow.spent.adding(live.sendWindow.returned).adding(demand),
                                  returned: live.sendWindow.returned))
@@ -1130,7 +1130,7 @@ actor RoomClusterPeer {
             }
         }
         let recoveryPermit = recoveryBatch ? try budget.acquire(.recovery) : nil
-        let id = UUID()
+        let id = FastClusterUUID.shared.next()
         let failure = transportFailure(for: request)
         let completion = RoomRPCCompletion<TransportReply>()
         return try await withTaskCancellationHandler {
@@ -1229,7 +1229,7 @@ actor RoomClusterPeer {
     private func recoveryBatchSession(for descriptor: RoomClusterHostDescriptor,
                                       deadline: ContinuousClock.Instant,
                                       request: ActorRPCRequest) async throws -> Session {
-        let id = UUID()
+        let id = FastClusterUUID.shared.next()
         startRecoveryStage(.sessionCallerWait, id: id, items: Self.batchItemCount(request))
         defer { finishRecoveryStage(.sessionCallerWait, id: id) }
         return try await session(for: descriptor, deadline: deadline)
@@ -1541,5 +1541,35 @@ private extension RoomClientPrincipal {
         case .user(let id): .user(id)
         case .service: .service
         }
+    }
+}
+
+/// 跨节点 RPC 批次与跟踪用的无系统调用原子 UUID 生成器。
+private final class FastClusterUUID: Sendable {
+    static let shared = FastClusterUUID()
+
+    private let prefix: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+    private let counter = Atomic<UInt64>(0)
+
+    private init() {
+        let seed = UUID().uuid
+        self.prefix = (seed.0, seed.1, seed.2, seed.3, seed.4, seed.5, (seed.6 & 0x0F) | 0x40, seed.7)
+    }
+
+    @inline(__always)
+    func next() -> UUID {
+        let seq = counter.wrappingAdd(1, ordering: .relaxed).newValue
+        return UUID(uuid: (
+            prefix.0, prefix.1, prefix.2, prefix.3,
+            prefix.4, prefix.5, prefix.6, prefix.7,
+            UInt8((seq >> 56) & 0x3F) | 0x80,
+            UInt8((seq >> 48) & 0xFF),
+            UInt8((seq >> 40) & 0xFF),
+            UInt8((seq >> 32) & 0xFF),
+            UInt8((seq >> 24) & 0xFF),
+            UInt8((seq >> 16) & 0xFF),
+            UInt8((seq >> 8) & 0xFF),
+            UInt8(seq & 0xFF)
+        ))
     }
 }

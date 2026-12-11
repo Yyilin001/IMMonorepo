@@ -3,6 +3,7 @@ import IMServerContracts
 import Foundation
 import IMActorContracts
 import IMCore
+import Synchronization
 
 /// 网关 `GroupEventPage` 信封的精确 protobuf 载荷字节数。
 ///
@@ -144,7 +145,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
         identity: AuthenticatedConnection,
         originatingConnectionID: UUID?
     ) async throws -> IMEnvelope {
-        let traceID = SecureProcessUUIDGenerator.shared.makeOne()
+        let traceID = FastTraceUUIDGenerator.shared.next()
         let command = telemetryCommand(for: envelope)
         let startedAt = monotonicNow()
         do {
@@ -608,5 +609,37 @@ private func messageFailureReason(_ reason: RoomFailureReason) -> MessageSendFai
     case .invalidRequest: .invalidRequest
     case .unsupportedVersion: .unsupportedVersion
     case .idempotencyConflict: .idempotencyConflict
+    }
+}
+
+/// 无系统调用的高频跟踪 UUID 生成器：启动时从 CSPRNG 取 64 位进程随机前缀，
+/// 每条命令仅做一次 relaxed 原子自增，避免每条消息调用 `getrandom()`。
+private final class FastTraceUUIDGenerator: Sendable {
+    static let shared = FastTraceUUIDGenerator()
+
+    private let prefix: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+    private let counter = Atomic<UInt64>(0)
+
+    private init() {
+        let seed = SecureProcessUUIDGenerator.shared.makeOne().uuid
+        self.prefix = (seed.0, seed.1, seed.2, seed.3, seed.4, seed.5, (seed.6 & 0x0F) | 0x40, seed.7)
+    }
+
+    @inline(__always)
+    func next() -> UUID {
+        let seq = counter.wrappingAdd(1, ordering: .relaxed).newValue
+        let b8 = UInt8((seq >> 56) & 0x3F) | 0x80
+        let b9 = UInt8((seq >> 48) & 0xFF)
+        let b10 = UInt8((seq >> 40) & 0xFF)
+        let b11 = UInt8((seq >> 32) & 0xFF)
+        let b12 = UInt8((seq >> 24) & 0xFF)
+        let b13 = UInt8((seq >> 16) & 0xFF)
+        let b14 = UInt8((seq >> 8) & 0xFF)
+        let b15 = UInt8(seq & 0xFF)
+        return UUID(uuid: (
+            prefix.0, prefix.1, prefix.2, prefix.3,
+            prefix.4, prefix.5, prefix.6, prefix.7,
+            b8, b9, b10, b11, b12, b13, b14, b15
+        ))
     }
 }

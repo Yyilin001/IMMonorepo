@@ -59,12 +59,14 @@ public actor DeviceConnectionRegistry {
     private let livePresenceRenewalConfiguration: LivePresenceRenewalBatcher.Configuration
     private var directory = ConnectionDirectory()
     private var crossGatewayPresenceChecker: (@Sendable (UserID, Date) async throws -> Bool)?
-    private nonisolated let onlineRoomStreams = Mutex<[UUID: GatewayByteStream]>([:])
+    private nonisolated let onlineRoomStreams = StripedConnectionMap<GatewayByteStream>()
+    private nonisolated let heartbeatPresenceIndex = StripedConnectionMap<UInt64>()
+    private nonisolated let heartbeatLeaseState = Mutex<(closed: Bool, controller: ConnectionLeaseController?)>((false, nil))
     private var subscriptions = ConnectionSubscriptionState()
     private var hasStartedRegistrations = false
     private var accountChangeService: AccountRoomChangeService?
     private var directoryGenerations: [UUID: UInt64] = [:]
-    private nonisolated let directoryDeliveryFences = Mutex<[UUID: UInt64]>([:])
+    private nonisolated let directoryDeliveryFences = StripedConnectionMap<UInt64>()
     private var accountCoverageInstallations: [UUID: UInt64] = [:]
     private var accountChangeTickets: [UUID: AccountRoomChangeService.Ticket] = [:]
     /// 每次注册都会获得一个新令牌。
@@ -385,16 +387,7 @@ public actor DeviceConnectionRegistry {
         permits: [GatewayRoomSubscriptionAuthority.Permit], authority: GatewayRoomSubscriptionAuthority,
         hints: AuthorPresentationHints? = nil) {
         guard !permits.isEmpty else { return }
-        let resolvedTargets: [(GatewayRoomSubscriptionAuthority.Permit, GatewayByteStream)] = onlineRoomStreams.withLock { streams in
-            var targets: [(GatewayRoomSubscriptionAuthority.Permit, GatewayByteStream)] = []
-            targets.reserveCapacity(permits.count)
-            for authorization in permits {
-                if let stream = streams[authorization.connectionID] {
-                    targets.append((authorization, stream))
-                }
-            }
-            return targets
-        }
+        let resolvedTargets = onlineRoomStreams.resolveTargets(permits: permits)
         guard !resolvedTargets.isEmpty else { return }
         var submissions: [NIOGatewayForegroundWriteSubmission] = []
         submissions.reserveCapacity(resolvedTargets.count)
@@ -421,7 +414,7 @@ public actor DeviceConnectionRegistry {
     }
     @discardableResult
     private func removeRoomSubscriptionConnection(_ connectionID: UUID) -> UUID? {
-        _ = onlineRoomStreams.withLock { $0.removeValue(forKey: connectionID) }
+        onlineRoomStreams.remove(connectionID)
         guard let connection = roomSubscriptionConnections.removeValue(forKey: connectionID) else { return nil }
         roomSubscriptionAuthority.withLock { $0 }?.removeConnection(connectionID, lifecycle: connection.lifecycle)
         return connection.reference
@@ -437,6 +430,7 @@ public actor DeviceConnectionRegistry {
               directory.reserve(stream, connectionID: connectionID, identity: identity,
                 lifecycle: lifecycle, maximumConnections: maximumConnections,
                 policy: connectionAdmissionPolicy) else { return false }
+        heartbeatPresenceIndex.set(lifecycle, for: connectionID)
         defer { directory.endOperation(connectionID) }
         if let authority = roomSubscriptionAuthority.withLock({ $0 }) {
             let localLifecycle = UUID()
@@ -452,7 +446,7 @@ public actor DeviceConnectionRegistry {
                 return false
             }
             roomSubscriptionConnections[connectionID] = .init(lifecycle: localLifecycle)
-            onlineRoomStreams.withLock { $0[connectionID] = stream }
+            onlineRoomStreams.set(stream, for: connectionID)
             stream.configureRoomSubscriptionConnectionRevocation {
                 authority.removeConnection(connectionID, lifecycle: localLifecycle)
             }
@@ -517,6 +511,7 @@ public actor DeviceConnectionRegistry {
     private func removeDirectoryConnection(_ connectionID: UUID, lifecycle: UInt64? = nil) -> ConnectionDirectory.Handle? {
         let entry = directory.journalInterests.entry(connectionID)
         guard let removed = directory.remove(connectionID, lifecycle: lifecycle) else { return nil }
+        heartbeatPresenceIndex.removeIfMatching(connectionID, expected: removed.lifecycle)
         if let entry, let user = entry.user {
             let sources = journalSourcesByUser[user] ?? []
             if !directory.journalInterests.contains(user: user) {
@@ -559,7 +554,7 @@ public actor DeviceConnectionRegistry {
         if let roomReference { await roomSubscriptionCoordinator?.release(reference: roomReference) }
         let revokedScopes = recoveryCoordinator.revokeConnection(connectionID, lifecycle: revokedLifecycle)
         directoryGenerations.removeValue(forKey: connectionID)
-        directoryDeliveryFences.withLock { $0.removeValue(forKey: connectionID) }
+        directoryDeliveryFences.remove(connectionID)
         await presenceRefreshCoordinator?.revoke(connection: connectionID, lifecycle: revokedLifecycle)
         await recoveryCoordinator.detachConnection(connectionID, revokedScopes: revokedScopes)
         if let scope = syncScope {
@@ -569,7 +564,7 @@ public actor DeviceConnectionRegistry {
             await accountChangeService.stop(ticket)
         }
         guard directory.lifecycleByConnection[connectionID] == nil else { return }
-        do {
+        if subscriptions.foregroundGroupByConnection[connectionID] != nil {
             let mutation = makeGeneration()
             subscriptions.foregroundMutationByConnection[connectionID] = mutation
             defer {
@@ -580,7 +575,7 @@ public actor DeviceConnectionRegistry {
             await removeForegroundGroupSubscription(connectionID: connectionID)
         }
         guard directory.lifecycleByConnection[connectionID] == nil else { return }
-        do {
+        if subscriptions.presenceByConnection[connectionID] != nil {
             let mutation = makeGeneration()
             subscriptions.presenceMutationByConnection[connectionID] = mutation
             defer {
@@ -591,7 +586,7 @@ public actor DeviceConnectionRegistry {
             await removePresenceSubscription(connectionID: connectionID)
         }
         guard directory.lifecycleByConnection[connectionID] == nil else { return }
-        do {
+        if subscriptions.typingRoomByConnection[connectionID] != nil {
             let mutation = makeGeneration()
             subscriptions.typingMutationByConnection[connectionID] = mutation
             defer {
@@ -725,10 +720,7 @@ public actor DeviceConnectionRegistry {
     private nonisolated func directoryWritePermit(_ connection: UUID, generation: UInt64)
         -> @Sendable (@Sendable () -> Void) -> Bool {
         return { enqueue in
-            self.directoryDeliveryFences.withLock { current in
-                guard current[connection] == generation else { return false }
-                enqueue(); return true
-            }
+            self.directoryDeliveryFences.runIfMatching(connection, expected: generation, enqueue)
         }
     }
 
@@ -758,7 +750,7 @@ public actor DeviceConnectionRegistry {
         recoveryCoordinator.revokeAllWrites()
         await roomSubscriptionAuthority.withLock { $0 }?.shutdown()
         onDrained("room_authority")
-        onlineRoomStreams.withLock { $0.removeAll() }
+        onlineRoomStreams.removeAll()
         let localHeads = roomSubscriptionHeadWorker.withLock { $0 }
         let localSubscriptions = roomSubscriptionCoordinator
         roomSubscriptionConnections.removeAll()
@@ -830,7 +822,7 @@ public actor DeviceConnectionRegistry {
         }
         let tickets = Array(accountChangeTickets.values)
         userSyncScopes.removeAll()
-        accountChangeTickets.removeAll(); directoryGenerations.removeAll(); directoryDeliveryFences.withLock { $0.removeAll() }
+        accountChangeTickets.removeAll(); directoryGenerations.removeAll(); directoryDeliveryFences.removeAll()
         for (user, scope) in scopes { await deactivateUserSyncInterest(userID: user, scope: scope) }
         if let service = accountChangeService { for ticket in tickets { await service.stop(ticket) } }
     }
@@ -1246,11 +1238,13 @@ public actor DeviceConnectionRegistry {
     public func configureLivePresenceLeases(_ leases: any LivePresenceLeaseManaging) {
         precondition(!hasStartedRegistrations, "lease controller must be installed before connections")
         livePresenceLeases = leases
-        leaseController = .init(leases: leases, configuration: livePresenceRenewalConfiguration,
+        let controller = ConnectionLeaseController(leases: leases, configuration: livePresenceRenewalConfiguration,
             maximumConnections: maximumConnections, onRemoved: { [weak self] connection, identity, remainsOnline in
                 await self?.presenceLeaseCleanupCompleted(connectionID: connection, identity: identity,
                     remainsOnline: remainsOnline)
             })
+        leaseController = controller
+        heartbeatLeaseState.withLock { $0.controller = controller }
     }
 
     /// 配置跨网关在线检查器：当本地连接全部断开后，在广播全局离线状态前先咨询其他网关节点，
@@ -1267,11 +1261,13 @@ public actor DeviceConnectionRegistry {
 
     public func finishLivePresenceRenewals() async {
         leaseRenewalsClosed = true
+        heartbeatLeaseState.withLock { $0.closed = true }
         await leaseController?.finish()
     }
 
     public func stopLivePresenceRenewals() async {
         leaseRenewalsClosed = true
+        heartbeatLeaseState.withLock { $0.closed = true }
         await leaseController?.stopRenewals()
     }
 
@@ -1294,17 +1290,17 @@ public actor DeviceConnectionRegistry {
 
     /// Local heartbeats only update liveness; the controller owns SQL renewal.
     @discardableResult
-    public func refreshLivePresence(connectionID: UUID) async -> Bool {
+    public nonisolated func refreshLivePresence(connectionID: UUID) async -> Bool {
         let probe = GatewayHeartbeatDiagnostics.current
         probe?.mark(.registryEntered)
         defer { probe?.mark(.registryCompleted) }
-        guard !leaseRenewalsClosed, directory.identityByConnection[connectionID] != nil,
-              let lifecycle = directory.lifecycleByConnection[connectionID] else { return false }
-        guard let leaseController else { return true }
+        let (closed, controller) = heartbeatLeaseState.withLock { ($0.closed, $0.controller) }
+        guard !closed, let lifecycle = heartbeatPresenceIndex.value(for: connectionID) else { return false }
+        guard let controller else { return true }
         probe?.mark(.leaseSubmitted)
-        let accepted = await leaseController.heartbeat(connectionID: connectionID, lifecycle: lifecycle)
+        let accepted = await controller.heartbeat(connectionID: connectionID, lifecycle: lifecycle)
         probe?.mark(.leaseReturned)
-        return accepted && directory.lifecycleByConnection[connectionID] == lifecycle
+        return accepted && heartbeatPresenceIndex.value(for: connectionID) == lifecycle
     }
 
     private func presenceLeaseCleanupCompleted(connectionID: UUID, identity: AuthenticatedConnection,
@@ -1733,8 +1729,8 @@ private final class ForegroundConnectionRoutes: Sendable {
 
     private let shards: [Shard]
 
-    init(shardCount: Int = 16) {
-        precondition(shardCount > 0)
+    init(shardCount: Int = 64) {
+        precondition(shardCount > 0 && (shardCount & (shardCount - 1)) == 0)
         shards = (0..<shardCount).map { _ in Shard() }
     }
 
@@ -1769,13 +1765,86 @@ private final class ForegroundConnectionRoutes: Sendable {
         }
     }
 
+    @inline(__always)
     private func shard(for roomID: RoomID) -> Shard {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in roomID.rawValue.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
+        shards[roomID.hashValue & (shards.count - 1)]
+    }
+}
+
+/// 64 分片连接索引，消除高频事件扇出和心跳续期在单全局锁或单 Actor 上的争用。
+private final class StripedConnectionMap<Value: Sendable>: Sendable {
+    private static var stripeCount: Int { 64 }
+    private static var stripeMask: Int { 63 }
+
+    private final class Stripe: Sendable {
+        let map = Mutex<[UUID: Value]>([:])
+    }
+
+    private let stripes: [Stripe]
+
+    init() {
+        self.stripes = (0 ..< Self.stripeCount).map { _ in Stripe() }
+    }
+
+    @inline(__always)
+    private func stripeIndex(for id: UUID) -> Int {
+        id.hashValue & Self.stripeMask
+    }
+
+    @inline(__always)
+    func value(for id: UUID) -> Value? {
+        stripes[stripeIndex(for: id)].map.withLock { $0[id] }
+    }
+
+    @inline(__always)
+    func set(_ value: Value, for id: UUID) {
+        stripes[stripeIndex(for: id)].map.withLock { $0[id] = value }
+    }
+
+    @inline(__always)
+    func remove(_ id: UUID) {
+        _ = stripes[stripeIndex(for: id)].map.withLock { $0.removeValue(forKey: id) }
+    }
+
+    func removeAll() {
+        for stripe in stripes {
+            stripe.map.withLock { $0.removeAll() }
         }
-        return shards[Int(hash % UInt64(shards.count))]
+    }
+}
+
+private extension StripedConnectionMap where Value: Equatable {
+    @inline(__always)
+    func removeIfMatching(_ id: UUID, expected: Value) {
+        stripes[stripeIndex(for: id)].map.withLock { map in
+            if map[id] == expected {
+                map.removeValue(forKey: id)
+            }
+        }
+    }
+
+    @inline(__always)
+    func runIfMatching(_ id: UUID, expected: Value, _ body: () -> Void) -> Bool {
+        stripes[stripeIndex(for: id)].map.withLock { map in
+            guard map[id] == expected else { return false }
+            body()
+            return true
+        }
+    }
+}
+
+private extension StripedConnectionMap where Value == GatewayByteStream {
+    func resolveTargets(
+        permits: [GatewayRoomSubscriptionAuthority.Permit]
+    ) -> [(GatewayRoomSubscriptionAuthority.Permit, GatewayByteStream)] {
+        var targets: [(GatewayRoomSubscriptionAuthority.Permit, GatewayByteStream)] = []
+        targets.reserveCapacity(permits.count)
+        for authorization in permits {
+            if let stream = value(for: authorization.connectionID) {
+                targets.append((authorization, stream))
+            }
+        }
+        return targets
     }
 }
 
@@ -1834,7 +1903,7 @@ extension DeviceConnectionRegistry: AccountRoomChangesStarting {
         }
         let directoryGeneration = makeGeneration()
         directoryGenerations[connectionID] = directoryGeneration
-        directoryDeliveryFences.withLock { $0[connectionID] = directoryGeneration }
+        directoryDeliveryFences.set(directoryGeneration, for: connectionID)
         await stream.sendRealtimeCoverage(scope: .directory, scopeID: userID.rawValue,
             scopeGeneration: directoryGeneration, ready: false, reason: .installing,
             scopePermit: directoryWritePermit(connectionID, generation: directoryGeneration))
@@ -1905,7 +1974,7 @@ extension DeviceConnectionRegistry: AccountRoomChangesStarting {
               let stream = directory.streamsByUser[identity.userID]?[connectionID] else { return }
         accountChangeTickets.removeValue(forKey: connectionID)
         let next = makeGeneration(); directoryGenerations[connectionID] = next
-        directoryDeliveryFences.withLock { $0[connectionID] = next }
+        directoryDeliveryFences.set(next, for: connectionID)
         await stream.sendRealtimeCoverage(scope: .directory, scopeID: identity.userID.rawValue,
             scopeGeneration: next, ready: false, reason: .coverageLost,
             scopePermit: directoryWritePermit(connectionID, generation: next))

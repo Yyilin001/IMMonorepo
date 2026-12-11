@@ -60,7 +60,11 @@ struct GatewayDomainCommandHandlerTests {
                     #expect(hint.validates(identity: try operation.identity, fingerprint: try operation.fingerprint))
                     let overloaded = reason == "overloaded" || reason == "room_capacity_exhausted"
                     #expect(hint.reason == .admissionUnavailable)
-                    #expect(hint.retryAfterMilliseconds == (!recovering && overloaded ? 2_000 : nil))
+                    if !recovering && overloaded {
+                        #expect((300...800).contains(hint.retryAfterMilliseconds ?? 0))
+                    } else {
+                        #expect(hint.retryAfterMilliseconds == nil)
+                    }
                 } else {
                     #expect(response.error.code == "UNAVAILABLE" && response.error.retryable)
                     #expect(response.error.retryAfterSeconds == 0)

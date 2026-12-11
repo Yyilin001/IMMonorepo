@@ -534,7 +534,7 @@ public actor GatewayByteStream {
         busy.protocolVersion = UInt32(frame.version)
         busy.error.code = "SERVER_BUSY"
         busy.error.retryable = true
-        busy.error.retryAfterSeconds = frame.command == .messageSendOperation ? 2 : 1
+        busy.error.retryAfterSeconds = 1
         return try ServerProtobufFrameCodec.encodeBuffered(busy, frameVersion: frame.version)
     }
     private struct ControlBatch: Sendable {
@@ -730,6 +730,15 @@ public actor GatewayByteStream {
             }
             try Task.checkCancellation()
             guard !transportClosed else { throw ConnectionStateError.unexpectedCommand }
+            // 快路径：单个已认证心跳且 session 控制队列空闲时直接内联处理，
+            // 避免每秒数千次心跳分配 ControlBatch 并派生新的 startControlWorker Task。
+            if inbound.count - index == 1,
+               inbound[index].command == .heartbeat,
+               controlQueues[.session].task == nil,
+               controlQueues[.session].batches.isEmpty {
+                try await receiveInboundFrames([inbound[index]], respond: respond)
+                return
+            }
             var controls: [GatewayInboundFrame] = []
             var sync: [GatewayInboundFrame] = []
             var sends: [GatewayInboundFrame] = []

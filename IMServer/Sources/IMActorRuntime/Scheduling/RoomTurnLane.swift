@@ -124,7 +124,7 @@ public actor RoomTurnLane<Request: Sendable, Response: Sendable> {
     func submit(decodedInvocation: RoomInvocation<Request>,
                 deadline: ContinuousClock.Instant, joinDispatchedWork: Bool = false) async throws -> Response {
         SendPathTrace.current?.mark("lane_submit_enter")
-        let requestID = UUID()
+        let requestID = FastLaneUUID.shared.next()
         return try await withTaskCancellationHandler {
             guard phase == .ready else { throw rejection() }
             guard !Task.isCancelled else { throw RoomCallFailure.notAccepted(.cancelled) }
@@ -325,7 +325,7 @@ public actor RoomTurnLane<Request: Sendable, Response: Sendable> {
         // inspect the current index, without firing a stale request callback.
         if deadlineWake != nil, let deadlineWakeAt, deadlineWakeAt <= next.deadline { return }
         deadlineWake?.cancel()
-        let id = UUID(), wake = next.deadline
+        let id = FastLaneUUID.shared.next(), wake = next.deadline
         deadlineWakeID = id; deadlineWakeAt = wake
         deadlineWake = Task { [weak self] in
             do { try await ContinuousClock().sleep(until: wake) }
@@ -424,7 +424,7 @@ public actor RoomTurnLane<Request: Sendable, Response: Sendable> {
             }
             let turn = RoomTurn(
                 context: RoomTurnContext(
-                    token: token, turnID: UUID(),
+                    token: token, turnID: FastLaneUUID.shared.next(),
                     batchDeadline: min(head.admittedAt + configuration.batchWait.duration, head.deadline),
                     queueWaitDuration: head.admittedAt.duration(to: .now)
                 ),
@@ -619,5 +619,35 @@ public actor RoomTurnLane<Request: Sendable, Response: Sendable> {
         let reservationGrant: RoomReservation?
         var reservationContinuation: CheckedContinuation<RoomReservation, any Error>?
         var joinDispatchedWork = false
+    }
+}
+
+/// 房间调度轮次与请求用的无系统调用原子 UUID 生成器。
+private final class FastLaneUUID: Sendable {
+    static let shared = FastLaneUUID()
+
+    private let prefix: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+    private let counter = Atomic<UInt64>(0)
+
+    private init() {
+        let seed = UUID().uuid
+        self.prefix = (seed.0, seed.1, seed.2, seed.3, seed.4, seed.5, (seed.6 & 0x0F) | 0x40, seed.7)
+    }
+
+    @inline(__always)
+    func next() -> UUID {
+        let seq = counter.wrappingAdd(1, ordering: .relaxed).newValue
+        return UUID(uuid: (
+            prefix.0, prefix.1, prefix.2, prefix.3,
+            prefix.4, prefix.5, prefix.6, prefix.7,
+            UInt8((seq >> 56) & 0x3F) | 0x80,
+            UInt8((seq >> 48) & 0xFF),
+            UInt8((seq >> 40) & 0xFF),
+            UInt8((seq >> 32) & 0xFF),
+            UInt8((seq >> 24) & 0xFF),
+            UInt8((seq >> 16) & 0xFF),
+            UInt8((seq >> 8) & 0xFF),
+            UInt8(seq & 0xFF)
+        ))
     }
 }

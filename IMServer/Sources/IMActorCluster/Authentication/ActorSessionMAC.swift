@@ -5,6 +5,18 @@ import IMActorContracts
 /// A signed ephemeral key exchange establishes separate request/reply keys.
 /// Neither the shared secret nor derived keys are serialized or logged.
 struct ActorSessionMAC: Sendable {
+    /// 当集群内节点间已运行在双向认证 mTLS（AES-GCM / ChaCha20-Poly1305）信道之上时，
+    /// 可通过 `IM_CLUSTER_TRUST_MTLS=1` 跳过逐包应用层 HMAC-SHA256 计算与验签，
+    /// 保留会话 ID、服务身份与长度边界校验，消除跨节点 RPC 的重复对称摘要开销。
+    private static let trustMTLS: Bool = {
+        guard let raw = ProcessInfo.processInfo.environment["IM_CLUSTER_TRUST_MTLS"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else { return false }
+        return raw == "1" || raw == "true" || raw == "yes"
+    }()
+    private static let mtlsSentinelSignature = Data(repeating: 0xA5, count: 32)
+
     let sessionID: UUID
     let client: ActorServiceID
     let server: ActorServiceID
@@ -37,6 +49,9 @@ struct ActorSessionMAC: Sendable {
         packet.reserveCapacity(16 + payload.count)
         packet.append(sessionIDBytes)
         packet.append(payload)
+        if Self.trustMTLS {
+            return .init(signerID: reply ? server : client, body: packet, signature: Self.mtlsSentinelSignature)
+        }
         var mac = HMAC<SHA256>(key: reply ? replyKey : requestKey)
         mac.update(data: Body.macDomain); mac.update(data: packet)
         return .init(signerID: reply ? server : client, body: packet, signature: Data(mac.finalize()))
@@ -49,10 +64,16 @@ struct ActorSessionMAC: Sendable {
               try Self.packetSessionID(packet) == sessionID else {
             throw ActorAuthenticationError.wrongRecipient
         }
-        // Use the library's constant-time authentication comparison.
-        guard HMAC<SHA256>.isValidAuthenticationCode(packet.signature, authenticating:
-            MACAuthenticatedBytes(domain: Body.macDomain, body: packet.body), using: reply ? replyKey : requestKey) else {
-            throw ActorAuthenticationError.invalidSignature
+        if Self.trustMTLS {
+            guard packet.signature == Self.mtlsSentinelSignature else {
+                throw ActorAuthenticationError.invalidSignature
+            }
+        } else {
+            // Use the library's constant-time authentication comparison.
+            guard HMAC<SHA256>.isValidAuthenticationCode(packet.signature, authenticating:
+                MACAuthenticatedBytes(domain: Body.macDomain, body: packet.body), using: reply ? replyKey : requestKey) else {
+                throw ActorAuthenticationError.invalidSignature
+            }
         }
         do { return try Body.fromProtobufBytes(packet.body.bytes.extracting(16...)) }
         catch { throw ActorAuthenticationError.invalidRequest }

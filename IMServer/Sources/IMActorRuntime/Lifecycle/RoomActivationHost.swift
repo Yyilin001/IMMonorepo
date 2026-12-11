@@ -19,7 +19,7 @@ public struct RoomActivationDrainResult: Sendable {
 /// 每个回调在修改房间条目前，都要与本地代次和完整激活令牌核对。
 public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
     private nonisolated let hostAdmission = RoomHostAdmission()
-    private nonisolated let executionHandles = Mutex<[RoomID: RoomExecutionHandle<Request, Response>]>([:])
+    private nonisolated let executionHandles = StripedRoomExecutionHandles<Request, Response>()
     private let identity: ActorHostIdentity
     private let placement: any RoomActorPlacementRouting
     private var activationCounter: UInt32 = 0
@@ -260,13 +260,13 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
     /// Local dispatch uses the authoritative ready index, which retirement also removes.
     package nonisolated func localReadyToken(for room: RoomID) -> RoomActivationToken? {
         guard hostAdmission.isAccepting else { return nil }
-        let handle = executionHandles.withLock { $0[room] }
+        let handle = executionHandles.handle(for: room)
         return handle?.readyToken
     }
 
     /// Ready room calls do not rendezvous with the node-wide lifecycle actor.
     public nonisolated func executionHandle(token: RoomActivationToken) throws -> RoomExecutionHandle<Request, Response> {
-        guard hostAdmission.isAccepting, let handle = executionHandles.withLock({ $0[token.roomID] }), handle.token == token else {
+        guard hostAdmission.isAccepting, let handle = executionHandles.handle(for: token.roomID), handle.token == token else {
             throw RoomCallFailure.notAccepted(.staleActivation)
         }
         return handle
@@ -587,7 +587,7 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
                 scheduleIdleProbe(entry, at: entry.lane!.idleDeadline(timeout: configuration.idleTimeout.duration))
                 authority.setPhase(.ready)
                 let handle = RoomExecutionHandle(token: token, lane: entry.lane!, authority: authority)
-                executionHandles.withLock { $0[roomID] = handle }
+                executionHandles.set(handle, for: roomID)
                 clearPending(entry)
                 completeWaiters(entry, result: .success(.ready(token)))
             } catch {
@@ -696,9 +696,7 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
         // Keep a closed handle until retirement completes so exact callers retain
         // the existing retired result; process drain removes public admission immediately.
         if !accepting {
-            executionHandles.withLock { handles in
-                if handles[entry.roomID]?.token == entry.token { handles.removeValue(forKey: entry.roomID) }
-            }
+            executionHandles.removeIfMatching(roomID: entry.roomID, token: entry.token)
         }
         completeWaiters(entry, result: .failure(RoomCallFailure.notAccepted(
             uncertain ? .authorityLost : .retired
@@ -752,9 +750,7 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
         retiringRooms -= 1
         entry.phase = .stopped
         entry.executionAuthority?.setPhase(.stopped)
-        executionHandles.withLock { handles in
-            if handles[entry.roomID]?.token == entry.token { handles.removeValue(forKey: entry.roomID) }
-        }
+        executionHandles.removeIfMatching(roomID: entry.roomID, token: entry.token)
         entries.removeValue(forKey: entry.roomID)
         if idleRetirementsInFlight.remove(entry.generation) != nil,
            let next = idleDeadlines.first, next.deadline <= clock.now {
@@ -1046,4 +1042,44 @@ public extension RoomActivationHost where Request == RoomRequest, Response == Ro
     }
 
     private struct RecoveryPair: Hashable { let room: RoomID; let viewer: UserID }
+}
+
+/// 64 分片互斥路由表，消除热路径房间句柄查询在单锁上的竞争。
+private final class StripedRoomExecutionHandles<Request: Sendable, Response: Sendable>: Sendable {
+    private static var stripeCount: Int { 64 }
+    private static var stripeMask: Int { 63 }
+
+    private final class Stripe: Sendable {
+        let handles = Mutex<[RoomID: RoomExecutionHandle<Request, Response>]>([:])
+    }
+
+    private let stripes: [Stripe]
+
+    init() {
+        self.stripes = (0 ..< Self.stripeCount).map { _ in Stripe() }
+    }
+
+    @inline(__always)
+    private func stripeIndex(for roomID: RoomID) -> Int {
+        roomID.hashValue & Self.stripeMask
+    }
+
+    @inline(__always)
+    func handle(for roomID: RoomID) -> RoomExecutionHandle<Request, Response>? {
+        stripes[stripeIndex(for: roomID)].handles.withLock { $0[roomID] }
+    }
+
+    @inline(__always)
+    func set(_ handle: RoomExecutionHandle<Request, Response>, for roomID: RoomID) {
+        stripes[stripeIndex(for: roomID)].handles.withLock { $0[roomID] = handle }
+    }
+
+    @inline(__always)
+    func removeIfMatching(roomID: RoomID, token: RoomActivationToken?) {
+        stripes[stripeIndex(for: roomID)].handles.withLock { handles in
+            if handles[roomID]?.token == token {
+                handles.removeValue(forKey: roomID)
+            }
+        }
+    }
 }

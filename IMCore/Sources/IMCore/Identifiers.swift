@@ -17,12 +17,34 @@ public protocol IdentifierTag: Sendable {}
 /// UUID 形式统一为 Foundation 规范表示，其他标识保留原拼写。
 /// 标识有效不等于调用者有权限使用它，授权由业务边界负责。
 public struct Identifier<Tag: IdentifierTag>: Hashable, Codable, Sendable, Comparable, CustomStringConvertible {
-    /// 验证并规范化后的标识文本；也是编码与相等比较使用的身份。
-    public let rawValue: String
-    /// 输入为 UUID 时缓存其强类型表示；其他不透明标识为 nil。
+    private enum Storage: Sendable {
+        case uuid(UUID)
+        case opaque(String)
+    }
+
+    private let storage: Storage
+
+    /// 验证并规范化后的标识文本；也是编码与文本展示使用的身份。
+    public var rawValue: String {
+        switch storage {
+        case .uuid(let uuid):
+            IdentifierUUID.format(uuid)
+        case .opaque(let text):
+            text
+        }
+    }
+
+    /// 输入为 UUID 时返回其强类型表示；其他不透明标识为 nil。
     ///
-    /// 持久化适配器可直接使用此值绑定 UUID 列，避免重复解析。
-    public let uuidValue: UUID?
+    /// 持久化适配器可直接使用此值绑定 UUID 列，避免重复解析或临时字符串分配。
+    public var uuidValue: UUID? {
+        switch storage {
+        case .uuid(let uuid):
+            uuid
+        case .opaque:
+            nil
+        }
+    }
 
     /// 原始标识允许的最大 UTF-8 字节数。
     public static var maximumUTF8Bytes: Int { 128 }
@@ -32,9 +54,8 @@ public struct Identifier<Tag: IdentifierTag>: Hashable, Codable, Sendable, Compa
     /// - Parameter rawValue: 非空、至多 128 字节的 URL 路径安全文本。
     /// - Throws: 格式或长度不合规时抛出 ``CoreError/invalidIdentifier``。
     public init(_ rawValue: String) throws {
-        if let canonical = IdentifierUUID.parse(rawValue) {
-            self.rawValue = canonical.text
-            self.uuidValue = canonical.uuid
+        if let uuid = IdentifierUUID.parse(rawValue) {
+            self.storage = .uuid(uuid)
             return
         }
         guard !rawValue.isEmpty,
@@ -45,27 +66,21 @@ public struct Identifier<Tag: IdentifierTag>: Hashable, Codable, Sendable, Compa
         }
         // UUID-backed IDs are emitted by PostgreSQL, HTTP, and protobuf
         // boundaries. Those boundaries are allowed to differ only in UUID
-        // letter casing, never in identity. Persist one canonical spelling so
-        // projections from independent endpoints still join on the same local
-        // SQLite key. Foundation's UUID spelling is also the one used by the
-        // server's room-event payloads, so every layer shares one lexical key.
-        // Non-UUID opaque identifiers deliberately retain their exact
-        // URL-safe spelling.
+        // letter casing, never in identity. Store them directly as 16-byte
+        // UUID values so dictionary lookups, equality, and hashing avoid heap
+        // allocations while preserving canonical uppercase spelling on demand.
         if let uuid = UUID(uuidString: rawValue) {
-            self.rawValue = uuid.uuidString
-            self.uuidValue = uuid
+            self.storage = .uuid(uuid)
         } else {
-            self.rawValue = rawValue
-            self.uuidValue = nil
+            self.storage = .opaque(rawValue)
         }
     }
 
-    /// 由已解析的 UUID 构造标识，无需再次扫描字符或解析文本。
+    /// 由已解析的 UUID 构造标识，无需再次扫描字符、解析文本或分配堆字符串。
     ///
-    /// - Parameter uuid: 由可信类型边界提供的 UUID；输出使用其规范字符串。
+    /// - Parameter uuid: 由可信类型边界提供的 UUID。
     public init(uuid: UUID) {
-        self.rawValue = IdentifierUUID.format(uuid)
-        self.uuidValue = uuid
+        self.storage = .uuid(uuid)
     }
 
     /// 由线协议 16 字节大端 RFC 4122 二进制 UUID 构造标识。
@@ -112,26 +127,55 @@ public struct Identifier<Tag: IdentifierTag>: Hashable, Codable, Sendable, Compa
 
     /// 按规范文本的字典序排序，不表示事件发生顺序或业务优先级。
     public static func < (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawValue < rhs.rawValue
-    }
-
-    /// 按规范标识文本比较身份；缓存的 UUID 不构成另一条相等条件。
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawValue == rhs.rawValue
-    }
-
-    /// 将与规范身份一致的表示加入哈希；UUID 标识复用已解析字节。
-    public func hash(into hasher: inout Hasher) {
-        if let uuidValue {
-            // UUID-backed identifiers dominate server routing dictionaries.
-            // Hash their already-parsed 16 bytes instead of rescanning the
-            // canonical 36-byte spelling on every lookup. Equality remains
-            // the canonical opaque string above, so public identity semantics
-            // and Codable output are unchanged.
-            hasher.combine(uuidValue)
-        } else {
-            hasher.combine(rawValue)
+        switch (lhs.storage, rhs.storage) {
+        case (.uuid(let a), .uuid(let b)):
+            return compareUUIDBytes(a, b)
+        default:
+            return lhs.rawValue < rhs.rawValue
         }
+    }
+
+    /// 比较标识身份；UUID 标识直接按 16 字节值比较，零堆分配。
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs.storage, rhs.storage) {
+        case (.uuid(let a), .uuid(let b)):
+            return a == b
+        case (.opaque(let a), .opaque(let b)):
+            return a == b
+        default:
+            return false
+        }
+    }
+
+    /// 将与规范身份一致的表示加入哈希；UUID 标识直接哈希 16 字节值。
+    public func hash(into hasher: inout Hasher) {
+        switch storage {
+        case .uuid(let uuid):
+            hasher.combine(uuid)
+        case .opaque(let text):
+            hasher.combine(text)
+        }
+    }
+
+    private static func compareUUIDBytes(_ lhs: UUID, _ rhs: UUID) -> Bool {
+        let a = lhs.uuid
+        let b = rhs.uuid
+        if a.0 != b.0 { return a.0 < b.0 }
+        if a.1 != b.1 { return a.1 < b.1 }
+        if a.2 != b.2 { return a.2 < b.2 }
+        if a.3 != b.3 { return a.3 < b.3 }
+        if a.4 != b.4 { return a.4 < b.4 }
+        if a.5 != b.5 { return a.5 < b.5 }
+        if a.6 != b.6 { return a.6 < b.6 }
+        if a.7 != b.7 { return a.7 < b.7 }
+        if a.8 != b.8 { return a.8 < b.8 }
+        if a.9 != b.9 { return a.9 < b.9 }
+        if a.10 != b.10 { return a.10 < b.10 }
+        if a.11 != b.11 { return a.11 < b.11 }
+        if a.12 != b.12 { return a.12 < b.12 }
+        if a.13 != b.13 { return a.13 < b.13 }
+        if a.14 != b.14 { return a.14 < b.14 }
+        return a.15 < b.15
     }
 
     private static func isUnreservedASCII(_ byte: UInt8) -> Bool {
@@ -152,12 +196,11 @@ public struct Identifier<Tag: IdentifierTag>: Hashable, Codable, Sendable, Compa
 /// fixed ASCII layout without Foundation's locale-aware scanf/snprintf path.
 /// Other spellings still pass through the existing validation and fallback.
 private enum IdentifierUUID {
-    static func parse(_ text: String) -> (uuid: UUID, text: String)? {
+    static func parse(_ text: String) -> UUID? {
         guard text.utf8.count == 36 else { return nil }
         var source = text
         return source.withUTF8 { bytes in
             var tuple: uuid_t = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
-            var hasLowercase = false
             let valid = withUnsafeMutableBytes(of: &tuple) { output -> Bool in
                 var input = 0
                 for index in 0..<16 {
@@ -167,21 +210,13 @@ private enum IdentifierUUID {
                     }
                     let high = bytes[input], low = bytes[input + 1]
                     guard let a = hex(high), let b = hex(low) else { return false }
-                    hasLowercase = hasLowercase || (97...102).contains(high) || (97...102).contains(low)
                     output[index] = a << 4 | b
                     input += 2
                 }
                 return true
             }
             guard valid else { return nil }
-            let canonical = hasLowercase ? String(unsafeUninitializedCapacity: 36) { output in
-                for index in 0..<36 {
-                    let byte = bytes[index]
-                    output[index] = (97...102).contains(byte) ? byte - 32 : byte
-                }
-                return 36
-            } : text
-            return (UUID(uuid: tuple), canonical)
+            return UUID(uuid: tuple)
         }
     }
 
