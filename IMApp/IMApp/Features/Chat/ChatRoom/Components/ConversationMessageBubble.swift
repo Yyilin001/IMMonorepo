@@ -12,7 +12,6 @@ struct ConversationMessageBubble: View {
     let beginEditing: () -> Void
     let showReadReceipts: () -> Void
     let beginForward: () -> Void
-    let beginCopyAttachments: () -> Void
 
     private var textOnly: Bool {
         !message.text.isEmpty && message.replyTo == nil && message.mentions.isEmpty &&
@@ -118,9 +117,6 @@ struct ConversationMessageBubble: View {
         if !message.isWithdrawn {
             Button("转发", systemImage: "arrowshape.turn.up.right") { beginForward() }
                 .accessibilityIdentifier("im.message.forward.\(message.id)")
-            if !message.media.isEmpty {
-                Button("复制附件到会话", systemImage: "doc.on.doc", action: beginCopyAttachments)
-            }
         }
         if store.canEditMessage(message) {
             Button("编辑", systemImage: "pencil") { beginEditing() }

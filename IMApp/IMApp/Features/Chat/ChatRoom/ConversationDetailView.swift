@@ -13,7 +13,6 @@ struct ConversationDetailView: View {
         case groupReadReceipts(ConversationMessageItem)
         case edit(ConversationMessageItem)
         case forward
-        case copyAttachments(ConversationMessageItem)
         case groupAnnouncement
 
         var id: String {
@@ -24,8 +23,6 @@ struct ConversationDetailView: View {
                 "edit-\(message.id)"
             case .forward:
                 "forward"
-            case .copyAttachments(let message):
-                "copyAttachments-\(message.id)"
             case .groupAnnouncement:
                 "groupAnnouncement"
             }
@@ -329,8 +326,6 @@ struct ConversationDetailView: View {
                     MessageEditSheet(store: store, message: message)
                 case .forward:
                     ForwardMessagesSheet(store: store)
-                case .copyAttachments(let message):
-                    CopyAttachmentsSheet(store: store, message: message)
                 case .groupAnnouncement:
                     GroupAnnouncementSheet(store: store.groupManagement)
                 }
@@ -547,8 +542,7 @@ struct ConversationDetailView: View {
                         beginForward: {
                             store.beginForwardSelection(with: message)
                             presentedDetailSheet = .forward
-                        },
-                        beginCopyAttachments: { presentedDetailSheet = .copyAttachments(message) }
+                        }
                     )
                 case .committed(.activity(let activity)):
                     ConversationTimelineActivityRow(activity: activity)

@@ -29,7 +29,7 @@ public struct ResourceDownloadNetworkPreferences: Equatable, Sendable {
     public var allowsCellular: Bool
     public var allowsConstrained: Bool
     public var automaticDownloads: ResourceAutomaticDownloadPolicy
-    public init(allowsCellular: Bool = true, allowsConstrained: Bool = false, automaticDownloads: ResourceAutomaticDownloadPolicy = .standard) {
+    public init(allowsCellular: Bool = true, allowsConstrained: Bool = true, automaticDownloads: ResourceAutomaticDownloadPolicy = .standard) {
         self.allowsCellular = allowsCellular; self.allowsConstrained = allowsConstrained; self.automaticDownloads = automaticDownloads
     }
     public func constraints(automatic: Bool) -> ResourceDownloadNetworkConstraints {

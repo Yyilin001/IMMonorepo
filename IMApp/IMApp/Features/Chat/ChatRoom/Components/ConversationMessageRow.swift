@@ -13,7 +13,6 @@ struct ConversationMessageRow: View {
     let beginEditing: () -> Void
     let showReadReceipts: () -> Void
     let beginForward: () -> Void
-    let beginCopyAttachments: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -33,7 +32,7 @@ struct ConversationMessageRow: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.leading, 12)
                 }
-                ConversationMessageBubble(store: store, message: message, beginEditing: beginEditing, showReadReceipts: showReadReceipts, beginForward: beginForward, beginCopyAttachments: beginCopyAttachments)
+                ConversationMessageBubble(store: store, message: message, beginEditing: beginEditing, showReadReceipts: showReadReceipts, beginForward: beginForward)
             }
             if message.isOutgoing {
                 OwnMessageAvatar(key: store.ownAvatarKey)
