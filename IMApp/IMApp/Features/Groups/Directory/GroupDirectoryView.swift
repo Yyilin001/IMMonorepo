@@ -138,10 +138,10 @@ struct GroupDirectoryView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .platformGroupedListStyle()
         .groupedPageSurface()
         .navigationTitle("我的群组")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .accessibilityIdentifier("im.groups.list")
         .safeAreaInset(edge: .top) {
             SearchField(title: "搜索群名称", text: $store.query, identifier: "im.groups.search")

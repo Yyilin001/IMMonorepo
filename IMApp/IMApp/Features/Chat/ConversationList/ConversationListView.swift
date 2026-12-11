@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 struct ConversationListView: View {
     @State private var newDirectPath = NavigationPath()
@@ -71,7 +70,7 @@ struct ConversationListView: View {
                 }
             }
             .navigationTitle(store.isShowingArchived ? "隐藏的聊天" : "消息")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .pageSurface()
             .safeAreaInset(edge: .top) {
                 SearchField(title: "搜索会话", text: $conversationQuery,
@@ -121,7 +120,7 @@ struct ConversationListView: View {
                         Form {
                             Section("对方公开 ID") {
                                 TextField("@handle", text: $directTargetUserID)
-                                    .textInputAutocapitalization(.never)
+                                    .platformAutocapitalizationDisabled()
                                     .autocorrectionDisabled()
                                     .disabled(store.isOpeningDirectConversation)
                                     .accessibilityIdentifier("im.conversation.direct-target")
@@ -133,7 +132,7 @@ struct ConversationListView: View {
                         }
                         .groupedPageSurface()
                         .navigationTitle("新建私聊")
-                        .navigationBarTitleDisplayMode(.inline)
+                        .platformInlineNavigationTitle()
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button("取消") { presentedSheet = nil }

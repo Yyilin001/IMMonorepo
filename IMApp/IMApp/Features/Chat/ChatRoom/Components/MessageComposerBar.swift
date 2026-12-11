@@ -1,6 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
+@available(iOS 18, macOS 15, *)
 extension ScrollGeometry {
     /// The visible rect includes the safe areas through which the timeline can now scroll.
     var chatPointsFromBottom: CGFloat {
@@ -11,7 +14,7 @@ extension ScrollGeometry {
 extension View {
     /// Leave the bottom scroll edge unshaded behind the glass. Navigation keeps its own top edge.
     @ViewBuilder func floatingComposerScrollEdge() -> some View {
-        if #available(iOS 26, *) {
+        if #available(iOS 26, macOS 26, *) {
             scrollEdgeEffectHidden(true, for: .bottom)
         } else {
             self
@@ -79,7 +82,7 @@ struct MessageComposerBar<Content: View>: View {
         }
         .padding(4)
         let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-        if #available(iOS 26, *) {
+        if #available(iOS 26, macOS 26, *) {
             controls.glassEffect(.regular, in: shape)
         } else {
             controls.background(.regularMaterial, in: shape)
@@ -108,6 +111,7 @@ struct ComposerTextInput: View {
 }
 
 /// A native menu anchor keeps its hit target and accessibility frame while the field grows.
+#if canImport(UIKit)
 struct ComposerOptionsButton: UIViewRepresentable {
     struct Display: Equatable {
         let canAttach: Bool
@@ -170,3 +174,43 @@ struct ComposerOptionsButton: UIViewRepresentable {
         button.menu = nil
     }
 }
+#else
+struct ComposerOptionsButton: View {
+    struct Display: Equatable {
+        let canAttach: Bool
+        let isImporting: Bool
+        let mentionsTitle: String?
+    }
+
+    enum Action { case photos, file, mentions }
+    let display: Display
+    let onSelect: (Action) -> Void
+
+    var body: some View {
+        Menu {
+            Button("照片", systemImage: "photo.on.rectangle") { onSelect(.photos) }
+                .disabled(!display.canAttach)
+                .accessibilityIdentifier("im.message.photo.add")
+            Button("文件", systemImage: "paperclip") { onSelect(.file) }
+                .disabled(!display.canAttach)
+                .accessibilityIdentifier("im.message.attachment.add")
+            if let title = display.mentionsTitle {
+                Button(title, systemImage: "at") { onSelect(.mentions) }
+                    .accessibilityIdentifier("im.message.mentions.toggle")
+            }
+        } label: {
+            if display.isImporting {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.primary)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .accessibilityIdentifier("im.message.composer.options")
+        .accessibilityLabel("消息附件与提及")
+    }
+}
+#endif

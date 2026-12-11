@@ -2,7 +2,6 @@ import IMCore
 import IMClientKit
 import OSLog
 import SwiftUI
-import UIKit
 
 struct RootView: View {
     @State private var revocationPath = NavigationPath()
@@ -50,7 +49,7 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemGroupedBackground))
+        .background(PlatformSystemColors.systemGroupedBackground)
         .onDisappear { protectedDataRetryTask?.cancel() }
         .task { await store.restore() }
         .task(id: scenePhase) {
@@ -109,7 +108,7 @@ struct RootView: View {
     @ViewBuilder private func signInStatus(_ interruption: AppStore.SignInInterruption) -> some View {
         switch interruption {
         case .launching:
-            Color(uiColor: .systemBackground).ignoresSafeArea()
+            PlatformSystemColors.systemBackground.ignoresSafeArea()
                 .accessibilityIdentifier("im.launch.local-bootstrap")
         case .retry(let retry):
             accountAccessNotice(retry)
@@ -167,7 +166,7 @@ struct RootView: View {
                 initialDisplayName: configuration.initialLocalE2ETestDisplayName)
                 .toolbar {
                     if revocationPresentation != .hidden {
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItem(placement: .platformTopBarTrailing) {
                             Button("上次退出") { showsPreviousSignOut = true }
                                 .accessibilityIdentifier("im.revocation.open")
                         }
@@ -190,7 +189,7 @@ struct RootView: View {
                 }
                 .padding()
                 .navigationTitle("上次退出")
-                .navigationBarTitleDisplayMode(.inline)
+                .platformInlineNavigationTitle()
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") { showsPreviousSignOut = false }

@@ -1,14 +1,13 @@
 import Foundation
 import IMClientKit
 import Observation
-import UIKit
 
 /// Loads the 48pt preview for a staged composer attachment. The View supplies
 /// the already-injected lease accessor; decoding and release stay here.
 @MainActor
 @Observable
 final class ConversationAttachmentRowModel {
-    private(set) var preview: UIImage?
+    private(set) var preview: PlatformImage?
 
     func load(
         attachment: ConversationAttachmentItem,

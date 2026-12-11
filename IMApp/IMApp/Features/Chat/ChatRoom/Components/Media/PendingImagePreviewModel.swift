@@ -2,20 +2,19 @@ import Foundation
 import IMClientKit
 import IMCore
 import Observation
-import UIKit
 
 /// Loads the bounded thumbnail for a pending outgoing image. The View only
 /// supplies its already-injected lease closure and renders `thumbnail`.
 @MainActor
 @Observable
 final class PendingImagePreviewModel {
-    private(set) var thumbnail: UIImage?
+    private(set) var thumbnail: PlatformImage?
 
     func load(
         image: PendingResourceSendSnapshot.LocalImage,
         borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?,
         cache: LocalMediaThumbnailCache?,
-        remember: (@MainActor (UIImage, MediaID) -> Void)?
+        remember: (@MainActor (PlatformImage, MediaID) -> Void)?
     ) async {
         guard let borrow else { return }
         do {

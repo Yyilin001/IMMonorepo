@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
@@ -51,7 +50,7 @@ struct ConversationDetailView: View {
     @Environment(\.userInteractionContext) private var userContext
     @State private var userProfile: UserProfileTarget?
     @State private var peerActions: UserProfileActionStore?
-    @State private var store: ConversationDetailStore
+    @Bindable var store: ConversationDetailStore
     @State private var presentedDetailSheet: PresentedDetailSheet?
     @State private var isPresentingAttachmentImporter = false
     @State private var isPresentingPhotoPicker = false
@@ -64,7 +63,7 @@ struct ConversationDetailView: View {
     private let groupInvitationStore: GroupInvitationStore?
 
     init(store: ConversationDetailStore, initiallyFocusedMessageID: String? = nil, groupInvitationStore: GroupInvitationStore? = nil) {
-        _store = State(initialValue: store)
+        self.store = store
         _focusedMessageID = State(initialValue: initiallyFocusedMessageID)
         self.groupInvitationStore = groupInvitationStore
     }
@@ -278,7 +277,7 @@ struct ConversationDetailView: View {
         }
         .pageSurface()
         .navigationTitle(store.isGroupConversation ? store.title : "会话")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .navigationDestination(for: Destination.self) { destination in
             switch destination {
             case .settings:
@@ -313,8 +312,10 @@ struct ConversationDetailView: View {
                 }
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
+        #if os(iOS)
         .toolbar(.hidden, for: .tabBar)
+        #endif
         .toolbar { conversationToolbar }
         .sheet(item: presentedSheetBinding) { presented in
             switch presented {
@@ -674,7 +675,7 @@ struct ConversationDetailView: View {
                     accessibilityLabel: "提及成员",
                     accessibilityHint: "输入 @all 或成员公开 ID，用逗号或换行分隔；最多 20 个"
                 )
-                .textInputAutocapitalization(.never)
+                .platformAutocapitalizationDisabled()
                 .autocorrectionDisabled()
                 .disabled(composer.isSending || composer.canSendInDirectConversation == false)
                 .accessibilityIdentifier("im.message.mentions")
@@ -763,7 +764,7 @@ struct ConversationDetailView: View {
                     .accessibilityIdentifier("im.message.forward.selected")
             }
         } else {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .platformTopBarTrailing) {
                 NavigationLink(value: Destination.settings) { Image(systemName: "ellipsis") }
                 .accessibilityLabel("会话设置")
                 .accessibilityIdentifier("im.conversation.detail.tools")

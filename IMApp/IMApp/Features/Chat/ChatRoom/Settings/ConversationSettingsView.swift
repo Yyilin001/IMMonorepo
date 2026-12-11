@@ -86,9 +86,11 @@ struct ConversationSettingsView: View {
             }
         }
         .groupedPageSurface()
+        #if os(iOS)
         .listRowSpacing(0)
+        #endif
         .navigationTitle(store.isGroupConversation ? "群聊设置" : "会话设置")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .accessibilityIdentifier("im.chat-settings")
         .userProfileSheet(item: $profile)
         .sheet(item: $presentedSheet, onDismiss: {

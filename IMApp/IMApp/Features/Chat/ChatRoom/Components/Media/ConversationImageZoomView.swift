@@ -1,6 +1,7 @@
 import IMClientKit
 import IMCore
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
 
 struct ConversationImageZoomView: UIViewRepresentable {
@@ -94,3 +95,23 @@ struct ConversationImageZoomView: UIViewRepresentable {
         }
     }
 }
+#else
+struct ConversationImageZoomView: View {
+    let image: PlatformImage
+    @State private var scale: CGFloat = 1
+
+    var body: some View {
+        ScrollView([.horizontal, .vertical]) {
+            Image(platformImage: image)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onTapGesture(count: 2) {
+                    withAnimation { scale = scale > 1.05 ? 1 : 2.5 }
+                }
+        }
+        .background(.black)
+    }
+}
+#endif

@@ -3,7 +3,11 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// 会话详情内的群公告横幅。
 ///
@@ -78,7 +82,7 @@ struct GroupAnnouncementSheet: View {
                 }
             }
             .navigationTitle("群公告")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .confirmationDialog("清除群公告？", isPresented: $confirmsClear, titleVisibility: .visible) {
                 Button("清除群公告", role: .destructive) {
                     Task { if await store.clearGroupAnnouncement() { dismiss() } }
@@ -162,7 +166,7 @@ struct GroupPermissionsSheet: View {
                 }
             }
             .navigationTitle("群权限")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -321,7 +325,7 @@ struct GroupReadReceiptsSheet: View {
                 }
             }
             .navigationTitle("已读详情")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -517,7 +521,7 @@ struct GroupMembersSheet: View {
                 }
             }
             .navigationTitle("群成员")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .onDisappear {
                 membershipChangeTask?.cancel()
                 moderationTask?.cancel()
@@ -573,7 +577,7 @@ struct GroupMembersSheet: View {
                             Button("取消", role: .cancel) { store.groupLifecycleProposal = nil }
                         }
                         .navigationTitle(proposal.isDissolution ? "解散群聊" : "转让群主")
-                        .navigationBarTitleDisplayMode(.inline)
+                        .platformInlineNavigationTitle()
                     }
             case .addMember:
                     NavigationStack(path: $addMemberPath) {
@@ -588,7 +592,7 @@ struct GroupMembersSheet: View {
                                     }
                             }
                             TextField("成员公开 ID（@handle）", text: $newMemberUserID)
-                                .textInputAutocapitalization(.never)
+                                .platformAutocapitalizationDisabled()
                                 .autocorrectionDisabled()
                                 .disabled(
                                     store.isLoadingGroupMembers
@@ -614,7 +618,7 @@ struct GroupMembersSheet: View {
                             .accessibilityIdentifier("im.group.members.add")
                         }
                         }
-                        .navigationTitle("添加群成员").navigationBarTitleDisplayMode(.inline)
+                        .navigationTitle("添加群成员").platformInlineNavigationTitle()
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { addingMember = false } } }
                     }
             case .moderatedRemoval(let member):
@@ -709,7 +713,7 @@ private struct GroupMemberRemovalConfirmation: View {
                 }
             }
             .navigationTitle("确认移除成员")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
         .authorPresentationPage(context: .list(profilePageID))
@@ -724,6 +728,14 @@ private struct GroupMemberRemovalConfirmation: View {
 /// - Parameter message: 待播报的文案。
 @MainActor
 func announceAccessibilityAnnouncement(_ message: String) {
+    #if canImport(UIKit)
     guard UIAccessibility.isVoiceOverRunning else { return }
     UIAccessibility.post(notification: .announcement, argument: message)
+    #elseif canImport(AppKit)
+    NSAccessibility.post(
+        element: NSApp as Any,
+        notification: .announcementRequested,
+        userInfo: [.announcement: message]
+    )
+    #endif
 }

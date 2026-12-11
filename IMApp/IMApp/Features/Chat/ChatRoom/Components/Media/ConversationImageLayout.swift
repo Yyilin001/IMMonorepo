@@ -1,7 +1,6 @@
 import IMClientKit
 import IMCore
 import SwiftUI
-import UIKit
 
 struct ConversationImageLayout: Layout {
     let dimensions: LocalResourceImageDimensions?

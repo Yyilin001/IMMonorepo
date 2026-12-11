@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
@@ -17,7 +16,7 @@ struct ConversationAttachmentRow: View {
         let removeIdentifier = "im.message.attachment.remove." + attachment.id.uuidString
         HStack(spacing: 8) {
             if let preview = model.preview {
-                Image(uiImage: preview).resizable().scaledToFill()
+                Image(platformImage: preview).resizable().scaledToFill()
                     .frame(width: 48, height: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)

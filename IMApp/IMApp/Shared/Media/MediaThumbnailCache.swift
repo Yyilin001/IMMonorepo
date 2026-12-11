@@ -4,11 +4,10 @@ import ImageIO
 import IMClientKit
 import IMCore
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
 
 struct SendableImage: @unchecked Sendable {
-    let image: UIImage
+    let image: PlatformImage
 }
 
 private struct MediaThumbnailCacheKey: EnvironmentKey {
@@ -145,7 +144,7 @@ actor LocalMediaThumbnailCache {
         for waiter in decodeWaiters.values { waiter.yield(()) }
         guard !isClosed else { return nil }
         if let result {
-            let cost = result.image.cgImage.map { $0.bytesPerRow * $0.height } ?? reservation
+            let cost = result.image.cgImageCompat.map { $0.bytesPerRow * $0.height } ?? reservation
             guard cost <= reservation else { return nil }
             images[key] = result
             costs[key] = cost
@@ -172,7 +171,7 @@ actor LocalMediaThumbnailCache {
         ] as CFDictionary
         guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else { return nil }
         guard !Task.isCancelled else { return nil }
-        return SendableImage(image: UIImage(cgImage: thumbnail))
+        return SendableImage(image: PlatformImage.from(cgImage: thumbnail))
     }
 
     nonisolated private static func canonicalFileURL(_ input: URL) -> URL {
@@ -195,7 +194,7 @@ actor LocalMediaThumbnailCache {
         generator.maximumSize = CGSize(width: maximumPixelSize, height: maximumPixelSize)
         generator.appliesPreferredTrackTransform = true
         guard let frame = try? await generator.image(at: .zero), !Task.isCancelled else { return nil }
-        return .init(image: UIImage(cgImage: frame.image))
+        return .init(image: PlatformImage.from(cgImage: frame.image))
     }
 
     private func touch(_ key: Key) {

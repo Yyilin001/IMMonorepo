@@ -44,7 +44,7 @@ struct MediaFileUsageUITestView: View {
                 }
             }
             .navigationTitle("文件使用测试")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .sheet(item: $sheet) { value in
                 if let fixture {
                     Group {
@@ -117,6 +117,7 @@ struct MediaFileUsageUITestView: View {
 
 /// Diagnostic control: the same real lease reaches DocumentManager directly,
 /// without the share extension or NSItemProvider. No destination is selected.
+#if canImport(UIKit)
 private struct FileUsageUIDocumentExport: UIViewControllerRepresentable {
     let lease: ConversationMediaFileLease
     func makeUIViewController(context: Context) -> Controller {
@@ -142,6 +143,17 @@ private struct FileUsageUIURLShare: UIViewControllerRepresentable {
         var lease: ConversationMediaFileLease?
     }
 }
+#else
+private struct FileUsageUIDocumentExport: View {
+    let lease: ConversationMediaFileLease
+    var body: some View { EmptyView() }
+}
+
+private struct FileUsageUIURLShare: View {
+    let lease: ConversationMediaFileLease
+    var body: some View { EmptyView() }
+}
+#endif
 
 @MainActor @Observable private final class FileUsageUIFixture {
     let files: ForegroundConversationMediaDownloader

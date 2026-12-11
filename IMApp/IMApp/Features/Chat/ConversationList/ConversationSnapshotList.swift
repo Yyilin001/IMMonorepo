@@ -9,11 +9,30 @@ struct ConversationSnapshotList: View {
     let store: ConversationListStore
     let query: String
     let navigation: RootNavigationStore
+    private let injectedPresentation: ConversationSnapshotPresentation?
     @Environment(\.avatarPipeline) private var avatarPipeline
-    @State var presentation = ConversationSnapshotPresentation()
-    @State private var position = ScrollPosition(edge: .top)
+    @State private var ownedPresentation = ConversationSnapshotPresentation()
+    @State private var scrollToTopTrigger = 0
     @State private var openSwipe: ConversationSwipeSelection?
+    @State private var legacyViewportHeight: CGFloat = 0
+    @Namespace private var scrollSpace
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
+
+    init(
+        store: ConversationListStore,
+        query: String,
+        navigation: RootNavigationStore,
+        presentation: ConversationSnapshotPresentation? = nil
+    ) {
+        self.store = store
+        self.query = query
+        self.navigation = navigation
+        self.injectedPresentation = presentation
+    }
+
+    private var presentation: ConversationSnapshotPresentation {
+        injectedPresentation ?? ownedPresentation
+    }
 
     private struct FeedTaskKey: Equatable {
         let query: String
@@ -30,56 +49,65 @@ struct ConversationSnapshotList: View {
                     description: structure.isArchived ? "隐藏的聊天会显示在这里。" : "与朋友聊聊，或创建群聊开启新的讨论。"
                 )
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(structure.pendingRows) { row in
-                            ConversationPendingRow(row: row, navigation: navigation)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("im.conversation.list.top")
+                            ForEach(structure.pendingRows) { row in
+                                ConversationPendingRow(row: row, navigation: navigation)
+                                    .overlay(alignment: .bottom) {
+                                        Divider().padding(.leading, 12 + avatarSize + 14).allowsHitTesting(false)
+                                    }
+                                    .id(row.id)
+                            }
+                            ForEach(structure.conversationIDs, id: \.self) { roomID in
+                                ConversationObservedRow(
+                                    roomID: roomID,
+                                    presentation: presentation,
+                                    store: store,
+                                    navigation: navigation,
+                                    openSwipe: $openSwipe
+                                )
                                 .overlay(alignment: .bottom) {
                                     Divider().padding(.leading, 12 + avatarSize + 14).allowsHitTesting(false)
                                 }
-                                .id(row.id)
-                        }
-                        ForEach(structure.conversationIDs, id: \.self) { roomID in
-                            ConversationObservedRow(
-                                roomID: roomID,
-                                presentation: presentation,
-                                store: store,
-                                navigation: navigation,
-                                openSwipe: $openSwipe
-                            )
-                            .overlay(alignment: .bottom) {
-                                Divider().padding(.leading, 12 + avatarSize + 14).allowsHitTesting(false)
+                                .id(roomID)
                             }
-                            .id(roomID)
                         }
+                        .modifier(ConversationListLegacyFreezeSensor(
+                            scrollSpace: scrollSpace,
+                            viewportHeight: legacyViewportHeight,
+                            presentation: presentation
+                        ))
                     }
-                }
-                .modifier(ConversationSwipeContainer())
-                .scrollBounceBehavior(.always, axes: .vertical)
-                .accessibilityIdentifier("im.conversation.list")
-                .scrollPosition($position)
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    // 仅当列表内容确实超出可视区域时才允许触发“离开顶部”冻结排序，
-                    // 避免单会话/少量会话上拉回弹（rubber-band）误触发状态切换。
-                    let scrollableDistance = geometry.contentSize.height - geometry.visibleRect.height
-                    guard scrollableDistance > 20 else { return false }
-                    return geometry.contentOffset.y + geometry.contentInsets.top > 20
-                } action: { _, awayFromTop in
-                    presentation.setOrderFrozen(awayFromTop)
-                }
-                .overlay(alignment: .bottom) {
-                    if presentation.isOrderFrozen {
-                        Button {
-                            position.scrollTo(edge: .top)
-                        } label: {
-                            Label("回到顶部恢复排序", systemImage: "arrow.up")
-                                .font(.footnote.weight(.medium))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(.regularMaterial, in: Capsule())
+                    .coordinateSpace(name: scrollSpace)
+                    .modifier(ConversationSwipeContainer())
+                    .scrollBounceBehavior(.always, axes: .vertical)
+                    .accessibilityIdentifier("im.conversation.list")
+                    .modifier(ConversationListScrollFreezeObserver(
+                        presentation: presentation,
+                        legacyViewportHeight: $legacyViewportHeight
+                    ))
+                    .onChange(of: scrollToTopTrigger) { _, _ in
+                        proxy.scrollTo("im.conversation.list.top", anchor: .top)
+                        presentation.setOrderFrozen(false)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if presentation.isOrderFrozen {
+                            Button {
+                                scrollToTopTrigger &+= 1
+                            } label: {
+                                Label("回到顶部恢复排序", systemImage: "arrow.up")
+                                    .font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .background(.regularMaterial, in: Capsule())
+                            }
+                            .padding(.bottom, 12)
+                            .accessibilityIdentifier("im.conversation.resume-order")
                         }
-                        .padding(.bottom, 12)
-                        .accessibilityIdentifier("im.conversation.resume-order")
                     }
                 }
             }
@@ -102,7 +130,7 @@ struct ConversationSnapshotList: View {
                 )
                 if let lastKey, !key.sameList(as: lastKey) {
                     openSwipe = nil
-                    position.scrollTo(edge: .top)
+                    scrollToTopTrigger &+= 1
                 }
                 lastKey = key
                 presentation.submit(.init(
@@ -114,6 +142,51 @@ struct ConversationSnapshotList: View {
             }
         }
         .task { await presentation.run() }
+    }
+}
+
+private struct ConversationListScrollFreezeObserver: ViewModifier {
+    let presentation: ConversationSnapshotPresentation
+    @Binding var legacyViewportHeight: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                // 仅当列表内容确实超出可视区域时才允许触发“离开顶部”冻结排序，
+                // 避免单会话/少量会话上拉回弹（rubber-band）误触发状态切换。
+                let scrollableDistance = geometry.contentSize.height - geometry.visibleRect.height
+                guard scrollableDistance > 20 else { return false }
+                return geometry.contentOffset.y + geometry.contentInsets.top > 20
+            } action: { _, awayFromTop in
+                presentation.setOrderFrozen(awayFromTop)
+            }
+        } else {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if abs(legacyViewportHeight - height) > 1 {
+                    legacyViewportHeight = height
+                }
+            }
+        }
+    }
+}
+
+private struct ConversationListLegacyFreezeSensor: ViewModifier {
+    let scrollSpace: Namespace.ID
+    let viewportHeight: CGFloat
+    let presentation: ConversationSnapshotPresentation
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content
+        } else {
+            content.onGeometryChange(for: Bool.self) { proxy in
+                let scrollableDistance = proxy.size.height - viewportHeight
+                guard viewportHeight > 0, scrollableDistance > 20 else { return false }
+                return -proxy.frame(in: .named(scrollSpace)).minY > 20
+            } action: { awayFromTop in
+                presentation.setOrderFrozen(awayFromTop)
+            }
+        }
     }
 }
 

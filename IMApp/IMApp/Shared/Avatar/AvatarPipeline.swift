@@ -292,7 +292,7 @@ struct ProfileAvatar: View {
     let size: CGFloat
     var body: some View {
         ZStack {
-            if let image = user.image { Image(uiImage: image.image).resizable().scaledToFill() }
+            if let image = user.image { Image(platformImage: image.image).resizable().scaledToFill() }
             else { AvatarPlaceholder(title: user.name, size: size) }
         }
         .frame(width: size, height: size)
@@ -347,7 +347,7 @@ private struct UserNodeView<Content: View>: View {
                 await node.observe(pixels: pixels)
             }
             .onAppear { visible = true }
-            .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
+            .onPlatformScrollVisibilityChange(threshold: 0.1) { visible = $0 }
             .onDisappear { visible = false }
     }
 

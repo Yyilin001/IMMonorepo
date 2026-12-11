@@ -521,7 +521,7 @@ struct ConversationSimulationSheet: View {
                 }
             }
             .navigationTitle("会话列表压测模拟")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

@@ -223,12 +223,14 @@ struct AccountHomeView: View {
                     .accessibilityIdentifier("im.sign-out")
                 }
             }
-            .listStyle(.insetGrouped)
+            .platformGroupedListStyle()
+            #if os(iOS)
             .listRowSpacing(0)
             .listSectionSpacing(22)
+            #endif
             .groupedPageSurface()
             .navigationTitle("我的")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .accessibilityIdentifier("im.account.home")
         }
     }

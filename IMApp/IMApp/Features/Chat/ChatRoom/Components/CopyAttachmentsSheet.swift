@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
@@ -38,7 +37,7 @@ struct CopyAttachmentsSheet: View {
                 if let feedback { Text(feedback).foregroundStyle(.secondary) }
             }
             .navigationTitle("复制附件到")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() } } }
             .task(id: selectedTarget) {
                 guard let target = selectedTarget else { return }

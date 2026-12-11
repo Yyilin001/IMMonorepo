@@ -43,7 +43,7 @@ struct FavoriteMessagesSheet: View {
             }
             .accessibilityIdentifier("im.message.favorites.list")
             .navigationTitle("收藏")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .navigationDestination(item: $selected) { id in
                 FavoriteDetailPage(id: id, store: store)
@@ -122,8 +122,7 @@ private struct FavoriteDetail: View {
             }
             if !item.snapshot.attachments.isEmpty {
                 Section("附件") {
-                    ForEach(item.snapshot.attachments.indices, id: \.self) { i in
-                        let attachment = item.snapshot.attachments[i]
+                    ForEach(item.snapshot.attachments, id: \.mediaID) { attachment in
                         Button { opening = attachment } label: {
                             Label(attachment.name, systemImage: "paperclip")
                         }

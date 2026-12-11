@@ -95,16 +95,14 @@ final class LocalDirectConversationStore {
 }
 
 struct LocalDirectConversationView: View {
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var followsTail = true
-    @State private var store: LocalDirectConversationStore
+    let store: LocalDirectConversationStore
     let conversations: ConversationListStore
     let groupInvitations: GroupInvitationStore?
     @Environment(\.userInteractionContext) private var context
 
     init(store: LocalDirectConversationStore, conversations: ConversationListStore,
          groupInvitations: GroupInvitationStore?) {
-        _store = State(initialValue: store)
+        self.store = store
         self.conversations = conversations
         self.groupInvitations = groupInvitations
     }
@@ -116,36 +114,28 @@ struct LocalDirectConversationView: View {
                 ConversationDetailView(store: detail,
                     groupInvitationStore: groupInvitations)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 16) {
-                        ForEach(store.messages) { message in
-                            HStack {
-                                Spacer(minLength: 48)
-                                VStack(alignment: .trailing, spacing: 6) {
-                                    Text(message.text).padding(14).foregroundStyle(.white)
-                                        .background(VisualStyle.outgoing, in: RoundedRectangle(cornerRadius: 20))
-                                    Text("等待会话连接后发送").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }.id(message.id)
-                        }
-                    }.padding(16)
-                    .scrollTargetLayout()
-                }
-                .floatingComposerScrollEdge()
-                .scrollPosition($position, anchor: .bottom)
-                .defaultScrollAnchor(.bottom, for: .alignment)
-                .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
-                .onScrollPhaseChange { old, new, context in
-                    if new == .interacting { followsTail = false }
-                    if new == .idle, old == .interacting || old == .decelerating {
-                        followsTail = context.geometry.chatPointsFromBottom <= 20
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 16) {
+                            ForEach(store.messages) { message in
+                                HStack {
+                                    Spacer(minLength: 48)
+                                    VStack(alignment: .trailing, spacing: 6) {
+                                        Text(message.text).padding(14).foregroundStyle(.white)
+                                            .background(VisualStyle.outgoing, in: RoundedRectangle(cornerRadius: 20))
+                                        Text("等待会话连接后发送").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.id(message.id)
+                            }
+                        }.padding(16)
                     }
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: store.messages.last?.id) { _, id in
-                    if let id {
-                        followsTail = true
-                        position.scrollTo(id: id, anchor: .bottom)
+                    .floatingComposerScrollEdge()
+                    .defaultScrollAnchor(.bottom)
+                    .platformScrollDismissesKeyboardInteractively()
+                    .onChange(of: store.messages.last?.id) { _, id in
+                        if let id {
+                            proxy.scrollTo(id, anchor: .bottom)
+                        }
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -164,7 +154,7 @@ struct LocalDirectConversationView: View {
                     }
                 }
                 .navigationTitle(store.publicIdentity?.displayName ?? "聊天")
-                .navigationBarTitleDisplayMode(.inline)
+                .platformInlineNavigationTitle()
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 8) {
@@ -176,7 +166,7 @@ struct LocalDirectConversationView: View {
                             }
                         }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .platformTopBarTrailing) {
                         if store.request?.receipt != nil, !store.messages.isEmpty {
                             Button("重试发送") { Task { await store.retryPreparingLocalMessages() } }
                         } else if let request = store.request, request.work.scheduling == .needsAttention {

@@ -7,7 +7,7 @@ struct ConversationSwipeSelection: Equatable {
 
 struct ConversationSwipeContainer: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 27, *) { content.swipeActionsContainer() }
+        if #available(iOS 27, macOS 27, *) { content.swipeActionsContainer() }
         else { content }
     }
 }
@@ -29,7 +29,7 @@ struct ConversationRowSwipe: ViewModifier {
     private var muteTitle: String { isMuted ? "恢复提醒" : "免打扰" }
 
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 27, *) {
+        if #available(iOS 27, macOS 27, *) {
             content.swipeActions(edge: .leading, allowsFullSwipe: false) {
                 Button(pinTitle, systemImage: pinIcon) { invoke(.pin(!item.isPinned)) }.tint(.orange)
             }.swipeActions(edge: .trailing, allowsFullSwipe: false) {

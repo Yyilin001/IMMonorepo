@@ -2,7 +2,6 @@ import IMCore
 import Observation
 import SwiftUI
 import IMClientKit
-import UIKit
 
 enum MessageTimelineRow: Hashable, Identifiable {
     case committed(ConversationTimelineItem)
@@ -142,7 +141,7 @@ struct PendingMessageRow: View {
     var avatarKey: ProfileViewLookupKey? = nil
     let retry: () -> Void
     let cancel: () -> Void
-    var rememberImage: (@MainActor (UIImage, MediaID) -> Void)? = nil
+    var rememberImage: (@MainActor (PlatformImage, MediaID) -> Void)? = nil
     var borrowImage: (@MainActor (UUID) async throws -> ResourceFileLease)? = nil
 
     var body: some View {
@@ -184,7 +183,7 @@ struct PendingMessageRow: View {
 
 private struct PendingImagePreview: View {
     let image: PendingResourceSendSnapshot.LocalImage
-    let remember: (@MainActor (UIImage, MediaID) -> Void)?
+    let remember: (@MainActor (PlatformImage, MediaID) -> Void)?
     let borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
     @Environment(\.mediaThumbnailCache) private var cache
     @State private var model = PendingImagePreviewModel()

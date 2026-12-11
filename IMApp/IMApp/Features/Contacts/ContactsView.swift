@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 struct ContactsRootView: View {
     @Bindable var store: ContactsStore
@@ -29,7 +28,7 @@ struct ContactsRootView: View {
         }
         .pageSurface()
         .navigationTitle("联系人")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .safeAreaInset(edge: .bottom) {
             VStack {
                 SocialProposalList(proposals: store.socialProposals,
@@ -102,7 +101,7 @@ struct ContactsRootView: View {
             }
         }
         .listStyle(.plain)
-        .scrollDismissesKeyboard(.immediately)
+        .platformScrollDismissesKeyboardImmediately()
         .modifier(ListViewportContainer(viewport: store.friendsViewport, coordinateSpace: "im.contacts.friends.viewport"))
         .accessibilityIdentifier("im.contacts.list")
         .safeAreaInset(edge: .top) {
@@ -149,7 +148,7 @@ struct ContactsRootView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemBackground),
+            .background(PlatformSystemColors.secondarySystemBackground,
                         in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contentShape(Rectangle())
         }

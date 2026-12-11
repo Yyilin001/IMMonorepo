@@ -71,7 +71,7 @@ struct ConnectionStatusButton: View {
                 }
                 .groupedPageSurface()
                 .navigationTitle("连接与同步")
-                .navigationBarTitleDisplayMode(.inline)
+                .platformInlineNavigationTitle()
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") { showsDetails = false }

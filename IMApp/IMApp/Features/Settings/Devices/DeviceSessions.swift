@@ -299,9 +299,9 @@ struct DeviceSessionsView: View {
             }
         }
         .navigationTitle("登录设备")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .platformTopBarTrailing) {
                 Button { actionTask = Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .disabled(store.isMutating)
                     .accessibilityLabel("刷新登录设备")
@@ -333,7 +333,7 @@ struct DeviceSessionsView: View {
                         }
                     }
                     .navigationTitle("确认退出范围")
-                    .navigationBarTitleDisplayMode(.inline)
+                    .platformInlineNavigationTitle()
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { pendingCommand = nil } } }
                 }
             }

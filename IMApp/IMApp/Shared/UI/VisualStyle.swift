@@ -1,15 +1,14 @@
 import SwiftUI
-import UIKit
 
 /// Shared presentation tokens. These carry no account or messaging state.
 enum VisualStyle {
     static let accent = Color.primary
-    static let canvas = Color(uiColor: .systemBackground)
-    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let canvas = PlatformSystemColors.systemBackground
+    static let surface = PlatformSystemColors.secondarySystemGroupedBackground
     // A dark neutral fill keeps white button labels readable in either appearance.
     static let outgoing = Color(white: 0.24)
     static let unreadBadge = Color(red: 0.79, green: 0.13, blue: 0.18)
-    static let incoming = Color(uiColor: .secondarySystemBackground)
+    static let incoming = PlatformSystemColors.secondarySystemBackground
     static let separator = Color.primary.opacity(0.08)
     static let avatarTint = Color.secondary
 
@@ -20,15 +19,7 @@ enum VisualStyle {
         static let security = adaptiveTint(light: 0x328252, dark: 0x83C99A)
 
         private static func adaptiveTint(light: UInt32, dark: UInt32) -> Color {
-            Color(uiColor: UIColor { traits in
-                let rgb = traits.userInterfaceStyle == .dark ? dark : light
-                return UIColor(
-                    red: CGFloat((rgb >> 16) & 0xFF) / 255,
-                    green: CGFloat((rgb >> 8) & 0xFF) / 255,
-                    blue: CGFloat(rgb & 0xFF) / 255,
-                    alpha: 1
-                )
-            })
+            PlatformSystemColors.adaptiveRGB(light: light, dark: dark)
         }
     }
 
@@ -82,9 +73,9 @@ private struct PageSurface: ViewModifier {
 private struct GroupedPageSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .listStyle(.insetGrouped)
+            .platformGroupedListStyle()
             .scrollContentBackground(.hidden)
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(PlatformSystemColors.systemGroupedBackground)
             .tint(VisualStyle.accent)
     }
 }

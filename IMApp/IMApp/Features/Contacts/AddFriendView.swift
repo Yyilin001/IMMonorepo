@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 struct AddFriendView: View {
     @Bindable var store: ContactsStore
@@ -61,16 +60,16 @@ struct AddFriendView: View {
         }
         .listStyle(.plain)
         .pageSurface()
-        .scrollDismissesKeyboard(.immediately)
+        .platformScrollDismissesKeyboardImmediately()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .platformTopBarTrailing) {
                 Button("查找", action: search)
                     .disabled(!canSearch)
                     .accessibilityIdentifier("im.contacts.add.resolve")
             }
         }
         .navigationTitle("添加好友")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .safeAreaInset(edge: .top) {
             SearchField(title: "搜索公开账号", text: $store.addFriendHandle,
                 identifier: "im.contacts.add.handle")

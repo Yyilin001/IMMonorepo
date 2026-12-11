@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Preserve an actual row's position even when prepending also evicts the window's tail.
 /// For an aligned target, row.minY = anchor.y * (viewport.height - row.height).
@@ -50,48 +55,11 @@ struct ChatHistoryBuffer {
     }
 }
 
-private struct ChatRowFrame: Equatable {
-    let rect: CGRect
-    let contentY: CGFloat
-    let revision: Int
-}
-
-private struct ChatFrames: PreferenceKey {
-    static let defaultValue: [String: ChatRowFrame] = [:]
-    static func reduce(value: inout [String: ChatRowFrame], nextValue: () -> [String: ChatRowFrame]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private enum ChatScrollTarget {
-    case preserve(ChatReadingAnchor)
-    case center(String)
-
-    var id: String {
-        switch self {
-        case .preserve(let anchor): anchor.id
-        case .center(let id): id
-        }
-    }
-
-    func top(height: CGFloat, rowHeight: CGFloat) -> CGFloat {
-        switch self {
-        case .preserve(let anchor): anchor.top
-        case .center: (height - rowHeight) / 2
-        }
-    }
-}
-
-@MainActor private final class ChatViewport {
-    var frames: [String: ChatRowFrame] = [:]
-    var correction: (target: ChatScrollTarget, revision: Int)?
-    var phase: ScrollPhase = .idle
-    var height: CGFloat = 0
-    var history = ChatHistoryBuffer()
-}
-
-/// iOS 18 native scroll position. Only visible/lazily prefetched message views are mounted.
-/// In particular, measuring an older page never creates hidden avatars, downloads or read receipts.
+/// Unified chat timeline container backed by native platform collection/table views:
+/// - iOS / iPadOS (iOS 17+): non-inverted `UICollectionView` + `UIHostingConfiguration`
+/// - macOS (macOS 15+): non-inverted `NSTableView` + `NSHostingView`
+/// Both platforms execute the exact same 5-case `ChatTimelineStructuralUpdate` strategy
+/// and reuse the pure SwiftUI `row` view builder.
 struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     let snapshot: MessageTimelinePresentation.Snapshot
     let historical: Bool
@@ -106,30 +74,12 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     private let row: (MessageTimelineRow) -> Row
     private let composer: Composer
 
-    private struct ScrollPrefetchEdges: Equatable {
-        let nearTop: Bool
-        let nearBottom: Bool
-    }
-
     @State private var hasInitialWindow = false
     @State private var model = MessageTimelinePresentation()
-    @State private var viewport = ChatViewport()
-    @State private var followsTail = true
-    @State private var position = ScrollPosition()
-    private struct OffsetRequest: Equatable {
-        let revision: Int
-        let offset: CGFloat
-    }
-    private struct FocusRequest: Equatable {
-        let revision: Int
-        let rowID: String
-    }
-    @State private var focusRequest: FocusRequest?
-    @State private var offsetRequest: OffsetRequest?
     @State private var historyRequest = 0
     @State private var newerHistoryRequest = 0
-    @Namespace private var contentSpace
-    @Namespace private var space
+    @State private var ownSendScrollRequest = 0
+    @State private var composerHeight: CGFloat = 0
 
     init(
         snapshot: MessageTimelinePresentation.Snapshot,
@@ -161,123 +111,84 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
 
     var body: some View {
         Group {
-            if hasInitialWindow { timeline }
-            else { Color.clear }
+            if hasInitialWindow {
+                if model.rowIDs.isEmpty {
+                    ConversationEmptyState(
+                        title: "暂无消息",
+                        symbol: "bubble",
+                        description: "发送第一条消息，开始会话。"
+                    )
+                    .label
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(24)
+                } else {
+                    #if os(iOS)
+                    NativeChatTimelineView(
+                        rowIDs: model.rowIDs,
+                        model: model,
+                        historical: historical,
+                        focusedMessageID: $focusedMessageID,
+                        ownSendScrollRequest: ownSendScrollRequest,
+                        latestRequest: latestRequest,
+                        canLoadOlder: canLoadOlder,
+                        canLoadNewer: canLoadNewer,
+                        historyRequest: $historyRequest,
+                        newerHistoryRequest: $newerHistoryRequest,
+                        composerHeight: composerHeight,
+                        header: header,
+                        row: row
+                    )
+                    .ignoresSafeArea(.container, edges: .vertical)
+                    .accessibilityIdentifier("im.message.list")
+                    #else
+                    NativeChatTimelineView(
+                        rowIDs: model.rowIDs,
+                        model: model,
+                        historical: historical,
+                        focusedMessageID: $focusedMessageID,
+                        ownSendScrollRequest: ownSendScrollRequest,
+                        latestRequest: latestRequest,
+                        canLoadOlder: canLoadOlder,
+                        canLoadNewer: canLoadNewer,
+                        historyRequest: $historyRequest,
+                        newerHistoryRequest: $newerHistoryRequest,
+                        header: header,
+                        row: row
+                    )
+                    .floatingComposerScrollEdge()
+                    .accessibilityIdentifier("im.message.list")
+                    #endif
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 4) {
+                if model.hasInvalidSnapshot {
+                    Text("消息列表暂时无法更新，请刷新重试。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                }
+                composer
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if abs(composerHeight - height) > 0.5 {
+                    composerHeight = height
+                }
+            }
         }
         .onChange(of: snapshot, initial: true) { _, next in
             defer { hasInitialWindow = true }
-            guard let rows = model.prepare(next.timeline, pending: next.pending) else { _ = viewport.history.take(); return }
-            display(rows)
+            guard let rows = model.prepare(next.timeline, pending: next.pending) else { return }
+            model.publish(rows)
         }
-        .onChange(of: focusedMessageID) { _, id in
-            if id != nil { focusIfAvailable() }
-        }
-        .onChange(of: latestRequest) { _, _ in
-            _ = viewport.history.take()
-            followLatest()
-        }
-        if model.hasInvalidSnapshot {
-            Text("消息列表暂时无法更新，请刷新重试。").font(.footnote).foregroundStyle(.secondary)
-        }
-    }
-
-    private var timeline: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                if model.rowIDs.isEmpty {
-                    ConversationEmptyState(title: "暂无消息", symbol: "bubble", description: "发送第一条消息，开始会话。")
-                        .label
-                        .frame(maxWidth: .infinity)
-                        .padding(24)
-                } else {
-                    header
-                }
-                ForEach(model.rowIDs, id: \.self) { rowID in
-                    ChatObservedTimelineRow(
-                        rowID: rowID,
-                        model: model,
-                        space: space,
-                        contentSpace: contentSpace,
-                        row: row
-                    )
-                }
-            }
-            .scrollTargetLayout()
-            .coordinateSpace(name: contentSpace)
-        }
-        .floatingComposerScrollEdge()
-        .coordinateSpace(name: space)
-        .defaultScrollAnchor(focusedMessageID == nil && !historical ? .bottom : .top, for: .initialOffset)
-        .defaultScrollAnchor(model.rowIDs.isEmpty ? .center : (focusedMessageID == nil && !historical ? .bottom : .top), for: .alignment)
-        .defaultScrollAnchor(followsTail && focusedMessageID == nil && !historical ? .bottom : nil,
-                             for: .sizeChanges)
-        .scrollDismissesKeyboard(.interactively)
-        .scrollPosition($position)
-        .accessibilityIdentifier("im.message.list")
-        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-        .onPreferenceChange(ChatFrames.self, perform: updatedFrames)
-        // Resizing belongs to the native scroll anchor. Issuing scroll commands here
-        // competes with the keyboard, particularly during interactive dismissal.
-        .onScrollGeometryChange(for: CGFloat.self) { $0.visibleRect.height } action: { _, height in
-            viewport.height = height
-        }
-        // 滚动中提前触发数据预取（距顶/距底 ≤ 1.5 屏）：
-        // 仅启动后台 SQLite / 网络补洞，不触碰视图树；前插提交仍严格留在 phase == .idle。
-        .onScrollGeometryChange(for: ScrollPrefetchEdges.self) { geometry in
-            let height = geometry.visibleRect.height
-            guard height > 0, geometry.contentSize.height > height else {
-                return ScrollPrefetchEdges(nearTop: false, nearBottom: false)
-            }
-            let threshold = max(600, height * 1.5)
-            let distanceFromTop = geometry.contentOffset.y + geometry.contentInsets.top
-            let distanceFromBottom = geometry.chatPointsFromBottom
-            return ScrollPrefetchEdges(
-                nearTop: distanceFromTop <= threshold,
-                nearBottom: distanceFromBottom <= threshold
-            )
-        } action: { old, edges in
-            if edges.nearTop && !old.nearTop && canLoadOlder {
-                historyRequest &+= 1
-            }
-            if edges.nearBottom && !old.nearBottom && canLoadNewer {
-                newerHistoryRequest &+= 1
-            }
-        }
-        .onScrollPhaseChange { old, new, context in
-            viewport.phase = new
-            if new == .interacting {
-                viewport.correction = nil
-                followsTail = false
-                focusRequest = nil
-                offsetRequest = nil
-                focusedMessageID = nil
+        .onChange(of: followsOwnSend) { _, shouldFollow in
+            if shouldFollow && !historical {
+                ownSendScrollRequest &+= 1
                 followsOwnSend = false
             }
-            guard new == .idle else { return }
-            let geometry = context.geometry
-            let userScrolled = old == .interacting || old == .decelerating
-            if userScrolled {
-                let gap = geometry.chatPointsFromBottom
-                followsTail = gap <= 20 && !historical
-            }
-            if let held = viewport.history.take() {
-                display(held)
-            } else if userScrolled, canLoadOlder,
-                      geometry.contentOffset.y + geometry.contentInsets.top <= max(600, geometry.visibleRect.height * 1.5) {
-                historyRequest &+= 1
-            } else if userScrolled, canLoadNewer,
-                      geometry.chatPointsFromBottom <= max(600, geometry.visibleRect.height * 1.5) {
-                newerHistoryRequest &+= 1
-            }
-        }
-        .task(id: focusRequest) {
-            guard let focusRequest, focusedMessageID != nil, focusRequest.revision == model.revision else { return }
-            position.scrollTo(id: focusRequest.rowID, anchor: .center)
-        }
-        .task(id: offsetRequest) {
-            guard let request = offsetRequest, viewport.correction?.revision == request.revision,
-                  request.revision == model.revision, viewport.phase == .idle else { return }
-            position.scrollTo(y: request.offset)
         }
         .task(id: historyRequest) {
             if historyRequest > 0 { await loadOlder() }
@@ -288,128 +199,767 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         .onDisappear {
             historyRequest = 0
             newerHistoryRequest = 0
-            focusRequest = nil
-            offsetRequest = nil
-            viewport.correction = nil
-            _ = viewport.history.take()
         }
-    }
-
-    private func display(_ next: [MessageTimelineRow]) {
-        let wasEmpty = model.rows.isEmpty
-        let deferLeadingMutation = viewport.phase != .idle && focusedMessageID == nil && !followsOwnSend
-        // 向下自动加载触发 800 条上限裁剪头部时，滚动中同样暂存到 .idle 提交，避免打断惯性。
-        if deferLeadingMutation,
-           let previousFirst = model.rows.first?.id,
-           !next.isEmpty,
-           !next.contains(where: { $0.id == previousFirst }) {
-            viewport.history.deferWindow(next)
-            return
-        }
-        let (rows, prepending) = viewport.history.stage(next, previousFirst: model.rows.first?.id,
-            deferPrefix: deferLeadingMutation)
-        let tailChanged = model.rows.last?.id != rows.last?.id
-        let leadingChanged = model.rows.first?.id != rows.first?.id
-        let preserve = prepending || (leadingChanged && !followsTail && viewport.phase == .idle)
-        let anchor = preserve ? ChatReadingAnchor.capture(frames: viewport.frames.mapValues(\.rect), height: viewport.height,
-                                                            retained: Set(rows.map(\.id))) : nil
-
-        var transaction = Transaction(animation: nil)
-        if anchor != nil { transaction.scrollContentOffsetAdjustmentBehavior = .disabled }
-        withTransaction(transaction) {
-            model.publish(rows)
-            if let target = viewport.correction?.target {
-                viewport.correction = rows.contains { $0.id == target.id } ? (target, model.revision) : nil
-            }
-            if focusedMessageID != nil { focusIfAvailable() }
-            else if followsOwnSend && !historical {
-                followsOwnSend = false
-                followLatest()
-            } else if let anchor {
-                followsTail = false
-                viewport.correction = (.preserve(anchor), model.revision)
-                position.scrollTo(id: anchor.id, anchor: anchor.alignment)
-            } else if !historical && !wasEmpty && tailChanged && followsTail && viewport.phase == .idle {
-                followLatest()
-            }
-        }
-    }
-
-    private func updatedFrames(_ frames: [String: ChatRowFrame]) {
-        viewport.frames = frames
-        guard let (target, revision) = viewport.correction, viewport.phase == .idle, viewport.height > 0,
-              let frame = frames[target.id], frame.revision == revision else { return }
-        let top = target.top(height: viewport.height, rowHeight: frame.rect.height)
-
-        // Both readings come from the same layout pass. This also covers a clipped row
-        // taller than the viewport and changes to the height of the pagination header.
-        if abs(frame.rect.minY - top) > 0.5 {
-            offsetRequest = .init(revision: revision, offset: max(0, frame.contentY - top))
-        } else {
-            viewport.correction = nil
-        }
-    }
-
-    private func focusIfAvailable() {
-        viewport.correction = nil
-        followsTail = false
-        guard let focusedMessageID, let target = model.rows.first(where: {
-            if case .committed(.message(let message, _)) = $0 { return message.id == focusedMessageID }
-            return false
-        }) else { return }
-        viewport.correction = (.center(target.id), model.revision)
-        focusRequest = .init(revision: model.revision, rowID: target.id)
-    }
-
-    private func followLatest() {
-        viewport.correction = nil
-        followsTail = true
-        if let tail = model.rows.last { position.scrollTo(id: tail.id, anchor: .bottom) }
     }
 }
 
-/// 仅观察单个 `MessageRowNode` 的行包装器，确保单条消息内容更新不触发整个 `ForEach` 重算。
-private struct ChatObservedTimelineRow<Row: View>: View {
+/// 仅观察单个 `MessageRowNode` 的行包装器，确保单条消息内容更新不触发列表结构重算。
+private struct ChatObservedTimelineCell<Row: View>: View {
     let rowID: String
     let model: MessageTimelinePresentation
-    let space: Namespace.ID
-    let contentSpace: Namespace.ID
     let row: (MessageTimelineRow) -> Row
 
     var body: some View {
         if let node = model.rowNode(for: rowID) {
-            ChatObservedTimelineRowContent(
-                node: node,
-                revision: model.revision,
-                space: space,
-                contentSpace: contentSpace,
-                row: row
-            )
+            ChatObservedTimelineCellContent(node: node, row: row)
+                .id(rowID)
         }
     }
 }
 
-private struct ChatObservedTimelineRowContent<Row: View>: View {
+private struct ChatObservedTimelineCellContent<Row: View>: View {
     let node: MessageRowNode
-    let revision: Int
-    let space: Namespace.ID
-    let contentSpace: Namespace.ID
     let row: (MessageTimelineRow) -> Row
 
     var body: some View {
-        let item = node.row
-        row(item)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: ChatFrames.self,
-                        value: [item.id: .init(
-                            rect: proxy.frame(in: .named(space)),
-                            contentY: proxy.frame(in: .named(contentSpace)).minY,
-                            revision: revision
-                        )]
-                    )
-                }
-            }
+        row(node.row)
     }
 }
+
+private func resolvedFocusRowID(for focusedMessageID: String?, in rows: [MessageTimelineRow]) -> String? {
+    guard let focusedMessageID else { return nil }
+    return rows.first(where: {
+        if case .committed(.message(let message, _)) = $0 { return message.id == focusedMessageID }
+        return false
+    })?.id
+}
+
+// MARK: - iOS / iPadOS (UICollectionView + UIHostingConfiguration)
+
+#if canImport(UIKit)
+
+private final class TimelineCollectionView: UICollectionView {
+    var onLayoutMetricsChanged: (() -> Void)?
+    private var lastBoundsSize: CGSize = .zero
+    private var lastContentHeight: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let boundsChanged = abs(bounds.size.height - lastBoundsSize.height) > 1
+            || abs(bounds.size.width - lastBoundsSize.width) > 1
+        let contentChanged = abs(contentSize.height - lastContentHeight) > 1
+        if boundsChanged || contentChanged {
+            lastBoundsSize = bounds.size
+            lastContentHeight = contentSize.height
+            onLayoutMetricsChanged?()
+        }
+    }
+
+    override func adjustedContentInsetDidChange() {
+        super.adjustedContentInsetDidChange()
+        onLayoutMetricsChanged?()
+    }
+}
+
+private final class TimelineCollectionViewController: UIViewController {
+    let collectionView: TimelineCollectionView
+
+    init(collectionView: TimelineCollectionView) {
+        self.collectionView = collectionView
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        self.view = collectionView
+    }
+}
+
+private struct NativeChatTimelineView<Header: View, Row: View>: UIViewControllerRepresentable {
+    let rowIDs: [String]
+    let model: MessageTimelinePresentation
+    let historical: Bool
+    @Binding var focusedMessageID: String?
+    let ownSendScrollRequest: Int
+    let latestRequest: Int
+    let canLoadOlder: Bool
+    let canLoadNewer: Bool
+    @Binding var historyRequest: Int
+    @Binding var newerHistoryRequest: Int
+    let composerHeight: CGFloat
+    let header: Header
+    let row: (MessageTimelineRow) -> Row
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> TimelineCollectionViewController {
+        let layout = Self.makeLayout()
+        let collectionView = TimelineCollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
+        collectionView.alwaysBounceVertical = true
+        collectionView.keyboardDismissMode = .interactive
+        collectionView.contentInsetAdjustmentBehavior = .automatic
+        if #available(iOS 26.0, *) {
+            collectionView.bottomEdgeEffect.isHidden = true
+        }
+        collectionView.accessibilityIdentifier = "im.message.list"
+        collectionView.dataSource = context.coordinator
+        collectionView.delegate = context.coordinator
+        collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.headerReuseID)
+        collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.rowReuseID)
+
+        let controller = TimelineCollectionViewController(collectionView: collectionView)
+        context.coordinator.collectionView = collectionView
+        collectionView.onLayoutMetricsChanged = { [weak coordinator = context.coordinator] in
+            coordinator?.handleLayoutMetricsChanged()
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: TimelineCollectionViewController, context: Context) {
+        if abs(uiViewController.additionalSafeAreaInsets.bottom - composerHeight) > 0.5 {
+            uiViewController.additionalSafeAreaInsets.bottom = composerHeight
+        }
+        context.coordinator.update(parent: self)
+    }
+
+    static func dismantleUIViewController(_ uiViewController: TimelineCollectionViewController, coordinator: Coordinator) {
+        let collectionView = uiViewController.collectionView
+        collectionView.onLayoutMetricsChanged = nil
+        collectionView.dataSource = nil
+        collectionView.delegate = nil
+        coordinator.collectionView = nil
+    }
+
+    private static func makeLayout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { _, _ in
+            let itemSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .estimated(72)
+            )
+            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
+            let section = NSCollectionLayoutSection(group: group)
+            section.interGroupSpacing = 0
+            return section
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+        static var headerReuseID: String { "chat.timeline.header" }
+        static var rowReuseID: String { "chat.timeline.row" }
+
+        var parent: NativeChatTimelineView
+        weak var collectionView: TimelineCollectionView?
+
+        private var displayedRowIDs: [String] = []
+        private var hasCompletedInitialScroll = false
+        private var followsTail = true
+        private var suppressScrollCallbacks = false
+        private var lastLatestRequest = 0
+        private var lastOwnSendScrollRequest = 0
+        private var lastFocusedRowID: String?
+        private var didTriggerNearTop = false
+        private var didTriggerNearBottom = false
+
+        init(parent: NativeChatTimelineView) {
+            self.parent = parent
+            self.lastLatestRequest = parent.latestRequest
+            self.lastOwnSendScrollRequest = parent.ownSendScrollRequest
+            super.init()
+        }
+
+        func update(parent: NativeChatTimelineView) {
+            self.parent = parent
+            guard let collectionView else { return }
+
+            let nextRowIDs = parent.rowIDs
+            let structuralUpdate = ChatTimelineStructuralUpdate.classify(
+                previous: displayedRowIDs,
+                next: nextRowIDs,
+                hasCompletedInitialScroll: hasCompletedInitialScroll,
+                isHistoricalMode: parent.historical || parent.focusedMessageID != nil
+            )
+
+            applyStructuralUpdate(structuralUpdate, nextRowIDs: nextRowIDs, in: collectionView)
+
+            if parent.latestRequest != lastLatestRequest {
+                lastLatestRequest = parent.latestRequest
+                followsTail = true
+                scrollToBottom(in: collectionView, animated: true)
+            } else if parent.ownSendScrollRequest != lastOwnSendScrollRequest {
+                lastOwnSendScrollRequest = parent.ownSendScrollRequest
+                if !parent.historical {
+                    followsTail = true
+                    scrollToBottom(in: collectionView, animated: true)
+                }
+            }
+
+            if let targetRowID = resolvedFocusRowID(for: parent.focusedMessageID, in: parent.model.rows),
+               targetRowID != lastFocusedRowID,
+               let idx = displayedRowIDs.firstIndex(of: targetRowID)
+            {
+                lastFocusedRowID = targetRowID
+                followsTail = false
+                collectionView.layoutIfNeeded()
+                collectionView.scrollToItem(at: IndexPath(item: idx, section: 1), at: .centeredVertically, animated: false)
+            } else if parent.focusedMessageID == nil {
+                lastFocusedRowID = nil
+            }
+        }
+
+        func handleLayoutMetricsChanged() {
+            guard let collectionView, !suppressScrollCallbacks,
+                  collectionView.bounds.height > 0, !displayedRowIDs.isEmpty else { return }
+            if !hasCompletedInitialScroll {
+                hasCompletedInitialScroll = true
+                if let targetRowID = resolvedFocusRowID(for: parent.focusedMessageID, in: parent.model.rows),
+                   let idx = displayedRowIDs.firstIndex(of: targetRowID)
+                {
+                    lastFocusedRowID = targetRowID
+                    followsTail = false
+                    collectionView.scrollToItem(at: IndexPath(item: idx, section: 1), at: .centeredVertically, animated: false)
+                } else if !parent.historical {
+                    scrollToBottom(in: collectionView, animated: false)
+                }
+            } else if followsTail && !parent.historical && parent.focusedMessageID == nil,
+                      !collectionView.isDragging && !collectionView.isDecelerating,
+                      distanceFromBottom(in: collectionView) > 1
+            {
+                scrollToBottom(in: collectionView, animated: false)
+            }
+        }
+
+        private func applyStructuralUpdate(
+            _ update: ChatTimelineStructuralUpdate,
+            nextRowIDs: [String],
+            in collectionView: UICollectionView
+        ) {
+            switch update {
+            case .contentOnly:
+                return
+
+            case .snapToBottom:
+                displayedRowIDs = nextRowIDs
+                withoutScrollCallbacks {
+                    collectionView.reloadData()
+                }
+                if !displayedRowIDs.isEmpty && collectionView.bounds.height > 0 {
+                    hasCompletedInitialScroll = true
+                    scrollToBottom(in: collectionView, animated: false)
+                }
+
+            case .appendBottom(let oldCount, let newCount):
+                let wasNearBottom = distanceFromBottom(in: collectionView) <= 80
+                displayedRowIDs = nextRowIDs
+                let paths = (oldCount..<newCount).map { IndexPath(item: $0, section: 1) }
+                UIView.performWithoutAnimation {
+                    collectionView.performBatchUpdates {
+                        collectionView.insertItems(at: paths)
+                    }
+                }
+                if (wasNearBottom || followsTail) && !parent.historical {
+                    scrollToBottom(in: collectionView, animated: (newCount - oldCount) == 1)
+                }
+
+            case .prependTop:
+                let oldHeight = collectionView.contentSize.height
+                let oldOffsetY = collectionView.contentOffset.y
+                displayedRowIDs = nextRowIDs
+
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                withoutScrollCallbacks {
+                    collectionView.reloadData()
+                    collectionView.layoutIfNeeded()
+                    let deltaHeight = collectionView.contentSize.height - oldHeight
+                    if deltaHeight > 0 {
+                        collectionView.contentOffset = CGPoint(x: 0, y: oldOffsetY + deltaHeight)
+                    }
+                }
+                CATransaction.commit()
+
+            case .reanchor:
+                let visiblePaths = collectionView.indexPathsForVisibleItems
+                    .filter { $0.section == 1 }
+                    .sorted()
+                var anchorID: String?
+                var anchorOffsetFromTop: CGFloat = 0
+                if let first = visiblePaths.first,
+                   first.item < displayedRowIDs.count,
+                   let attrs = collectionView.layoutAttributesForItem(at: first)
+                {
+                    anchorID = displayedRowIDs[first.item]
+                    anchorOffsetFromTop = attrs.frame.minY - collectionView.contentOffset.y
+                }
+
+                displayedRowIDs = nextRowIDs
+
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                withoutScrollCallbacks {
+                    collectionView.reloadData()
+                    collectionView.layoutIfNeeded()
+                    if let anchorID,
+                       let newIdx = displayedRowIDs.firstIndex(of: anchorID),
+                       let attrs = collectionView.layoutAttributesForItem(at: IndexPath(item: newIdx, section: 1))
+                    {
+                        let targetY = attrs.frame.minY - anchorOffsetFromTop
+                        let clampedY = min(
+                            max(targetY, -collectionView.adjustedContentInset.top),
+                            maxScrollOffsetY(in: collectionView)
+                        )
+                        collectionView.contentOffset = CGPoint(x: 0, y: clampedY)
+                    }
+                }
+                CATransaction.commit()
+            }
+        }
+
+        private func withoutScrollCallbacks(_ block: () -> Void) {
+            suppressScrollCallbacks = true
+            defer { suppressScrollCallbacks = false }
+            block()
+        }
+
+        private func maxScrollOffsetY(in scrollView: UIScrollView) -> CGFloat {
+            let visibleHeight = scrollView.bounds.height - scrollView.adjustedContentInset.bottom
+            return max(-scrollView.adjustedContentInset.top, scrollView.contentSize.height - visibleHeight)
+        }
+
+        private func distanceFromBottom(in scrollView: UIScrollView) -> CGFloat {
+            max(0, maxScrollOffsetY(in: scrollView) - scrollView.contentOffset.y)
+        }
+
+        private func scrollToBottom(in collectionView: UICollectionView, animated: Bool) {
+            guard !displayedRowIDs.isEmpty else { return }
+            let lastIndexPath = IndexPath(item: displayedRowIDs.count - 1, section: 1)
+            if animated {
+                collectionView.layoutIfNeeded()
+                collectionView.scrollToItem(at: lastIndexPath, at: .bottom, animated: true)
+            } else {
+                withoutScrollCallbacks {
+                    collectionView.layoutIfNeeded()
+                    collectionView.scrollToItem(at: lastIndexPath, at: .bottom, animated: false)
+                    collectionView.layoutIfNeeded()
+                    let targetY = maxScrollOffsetY(in: collectionView)
+                    collectionView.contentOffset = CGPoint(x: 0, y: targetY)
+                }
+            }
+        }
+
+        // MARK: UICollectionViewDataSource
+
+        func numberOfSections(in collectionView: UICollectionView) -> Int { 2 }
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            section == 0 ? 1 : displayedRowIDs.count
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            if indexPath.section == 0 {
+                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.headerReuseID, for: indexPath)
+                let headerView = parent.header
+                cell.contentConfiguration = UIHostingConfiguration {
+                    headerView
+                }
+                .margins(.all, 0)
+                .background(.clear)
+                return cell
+            }
+
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.rowReuseID, for: indexPath)
+            let rowID = displayedRowIDs[indexPath.item]
+            let model = parent.model
+            let rowBuilder = parent.row
+            cell.contentConfiguration = UIHostingConfiguration {
+                ChatObservedTimelineCell(rowID: rowID, model: model, row: rowBuilder)
+            }
+            .margins(.all, 0)
+            .background(.clear)
+            return cell
+        }
+
+        // MARK: UIScrollViewDelegate
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            followsTail = false
+            if parent.focusedMessageID != nil {
+                parent.focusedMessageID = nil
+            }
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !suppressScrollCallbacks, hasCompletedInitialScroll else { return }
+            let height = scrollView.bounds.height
+            guard height > 0, scrollView.contentSize.height > height else { return }
+
+            let distBottom = distanceFromBottom(in: scrollView)
+            let distTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            if scrollView.isDragging || scrollView.isDecelerating {
+                followsTail = distBottom <= 20 && !parent.historical
+            }
+
+            guard scrollView.isDragging || scrollView.isDecelerating else { return }
+            let threshold = max(600, height * 1.5)
+
+            let nearTop = distTop <= threshold
+            if nearTop && !didTriggerNearTop && parent.canLoadOlder {
+                didTriggerNearTop = true
+                parent.historyRequest &+= 1
+            } else if !nearTop {
+                didTriggerNearTop = false
+            }
+
+            let nearBottom = distBottom <= threshold
+            if nearBottom && !didTriggerNearBottom && parent.canLoadNewer {
+                didTriggerNearBottom = true
+                parent.newerHistoryRequest &+= 1
+            } else if !nearBottom {
+                didTriggerNearBottom = false
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            followsTail = distanceFromBottom(in: scrollView) <= 20 && !parent.historical
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                followsTail = distanceFromBottom(in: scrollView) <= 20 && !parent.historical
+            }
+        }
+    }
+}
+
+// MARK: - macOS (NSTableView + NSHostingView)
+
+#elseif canImport(AppKit)
+
+private final class HostingTableCellView<Content: View>: NSTableCellView {
+    private var hostingView: NSHostingView<Content>?
+
+    func configure(rootView: Content) {
+        if let hostingView {
+            hostingView.rootView = rootView
+            return
+        }
+        let view = NSHostingView(rootView: rootView)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            view.topAnchor.constraint(equalTo: topAnchor),
+            view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        hostingView = view
+    }
+}
+
+private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresentable {
+    let rowIDs: [String]
+    let model: MessageTimelinePresentation
+    let historical: Bool
+    @Binding var focusedMessageID: String?
+    let ownSendScrollRequest: Int
+    let latestRequest: Int
+    let canLoadOlder: Bool
+    let canLoadNewer: Bool
+    @Binding var historyRequest: Int
+    @Binding var newerHistoryRequest: Int
+    let header: Header
+    let row: (MessageTimelineRow) -> Row
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+
+        let tableView = NSTableView()
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.selectionHighlightStyle = .none
+        tableView.intercellSpacing = .zero
+        tableView.usesAutomaticRowHeights = true
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("timeline"))
+        column.resizingMask = .autoresizingMask
+        tableView.addTableColumn(column)
+
+        tableView.dataSource = context.coordinator
+        tableView.delegate = context.coordinator
+
+        scrollView.documentView = tableView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+
+        context.coordinator.attach(scrollView: scrollView, tableView: tableView)
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.update(parent: self)
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        private static var headerCellID: NSUserInterfaceItemIdentifier { NSUserInterfaceItemIdentifier("chat.timeline.header") }
+        private static var rowCellID: NSUserInterfaceItemIdentifier { NSUserInterfaceItemIdentifier("chat.timeline.row") }
+
+        var parent: NativeChatTimelineView
+        weak var scrollView: NSScrollView?
+        weak var tableView: NSTableView?
+
+        private var displayedRowIDs: [String] = []
+        private var hasCompletedInitialScroll = false
+        private var followsTail = true
+        private var suppressScrollCallbacks = false
+        private var lastLatestRequest = 0
+        private var lastOwnSendScrollRequest = 0
+        private var lastFocusedRowID: String?
+        private var didTriggerNearTop = false
+        private var didTriggerNearBottom = false
+        private var boundsObserver: NSObjectProtocol?
+
+        init(parent: NativeChatTimelineView) {
+            self.parent = parent
+            self.lastLatestRequest = parent.latestRequest
+            self.lastOwnSendScrollRequest = parent.ownSendScrollRequest
+            super.init()
+        }
+
+        func attach(scrollView: NSScrollView, tableView: NSTableView) {
+            self.scrollView = scrollView
+            self.tableView = tableView
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleScrollBoundsChanged()
+                }
+            }
+        }
+
+        func detach() {
+            if let boundsObserver {
+                NotificationCenter.default.removeObserver(boundsObserver)
+                self.boundsObserver = nil
+            }
+            tableView?.dataSource = nil
+            tableView?.delegate = nil
+            tableView = nil
+            scrollView = nil
+        }
+
+        func update(parent: NativeChatTimelineView) {
+            self.parent = parent
+            guard let scrollView, let tableView else { return }
+
+            let nextRowIDs = parent.rowIDs
+            let structuralUpdate = ChatTimelineStructuralUpdate.classify(
+                previous: displayedRowIDs,
+                next: nextRowIDs,
+                hasCompletedInitialScroll: hasCompletedInitialScroll,
+                isHistoricalMode: parent.historical || parent.focusedMessageID != nil
+            )
+
+            applyStructuralUpdate(structuralUpdate, nextRowIDs: nextRowIDs, scrollView: scrollView, tableView: tableView)
+
+            if parent.latestRequest != lastLatestRequest {
+                lastLatestRequest = parent.latestRequest
+                followsTail = true
+                scrollToBottom(scrollView: scrollView, tableView: tableView)
+            } else if parent.ownSendScrollRequest != lastOwnSendScrollRequest {
+                lastOwnSendScrollRequest = parent.ownSendScrollRequest
+                if !parent.historical {
+                    followsTail = true
+                    scrollToBottom(scrollView: scrollView, tableView: tableView)
+                }
+            }
+
+            if let targetRowID = resolvedFocusRowID(for: parent.focusedMessageID, in: parent.model.rows),
+               targetRowID != lastFocusedRowID,
+               let idx = displayedRowIDs.firstIndex(of: targetRowID)
+            {
+                lastFocusedRowID = targetRowID
+                followsTail = false
+                tableView.scrollRowToVisible(idx + 1)
+            } else if parent.focusedMessageID == nil {
+                lastFocusedRowID = nil
+            }
+        }
+
+        private func applyStructuralUpdate(
+            _ update: ChatTimelineStructuralUpdate,
+            nextRowIDs: [String],
+            scrollView: NSScrollView,
+            tableView: NSTableView
+        ) {
+            switch update {
+            case .contentOnly:
+                return
+
+            case .snapToBottom:
+                displayedRowIDs = nextRowIDs
+                withoutScrollCallbacks {
+                    tableView.reloadData()
+                }
+                if !displayedRowIDs.isEmpty {
+                    hasCompletedInitialScroll = true
+                    scrollToBottom(scrollView: scrollView, tableView: tableView)
+                }
+
+            case .appendBottom(let oldCount, let newCount):
+                let wasNearBottom = distanceFromBottom(scrollView: scrollView, tableView: tableView) <= 80
+                displayedRowIDs = nextRowIDs
+                let range = IndexSet(integersIn: (oldCount + 1)..<(newCount + 1))
+                tableView.insertRows(at: range, withAnimation: [])
+                if (wasNearBottom || followsTail) && !parent.historical {
+                    scrollToBottom(scrollView: scrollView, tableView: tableView)
+                }
+
+            case .prependTop:
+                let clipView = scrollView.contentView
+                let oldHeight = tableView.frame.height
+                let oldOffsetY = clipView.bounds.origin.y
+                displayedRowIDs = nextRowIDs
+
+                withoutScrollCallbacks {
+                    tableView.reloadData()
+                    tableView.layoutSubtreeIfNeeded()
+                    let deltaHeight = tableView.frame.height - oldHeight
+                    if deltaHeight > 0 {
+                        clipView.scroll(to: NSPoint(x: 0, y: oldOffsetY + deltaHeight))
+                        scrollView.reflectScrolledClipView(clipView)
+                    }
+                }
+
+            case .reanchor:
+                let clipView = scrollView.contentView
+                let visibleRows = tableView.rows(in: clipView.bounds)
+                var anchorID: String?
+                var anchorOffsetFromTop: CGFloat = 0
+                let firstDataRow = max(1, visibleRows.location)
+                if visibleRows.length > 0, firstDataRow - 1 < displayedRowIDs.count {
+                    anchorID = displayedRowIDs[firstDataRow - 1]
+                    anchorOffsetFromTop = tableView.rect(ofRow: firstDataRow).minY - clipView.bounds.origin.y
+                }
+
+                displayedRowIDs = nextRowIDs
+                withoutScrollCallbacks {
+                    tableView.reloadData()
+                    tableView.layoutSubtreeIfNeeded()
+                    if let anchorID, let newIdx = displayedRowIDs.firstIndex(of: anchorID) {
+                        let targetY = tableView.rect(ofRow: newIdx + 1).minY - anchorOffsetFromTop
+                        let maxY = max(0, tableView.frame.height - clipView.bounds.height)
+                        let clampedY = min(max(0, targetY), maxY)
+                        clipView.scroll(to: NSPoint(x: 0, y: clampedY))
+                        scrollView.reflectScrolledClipView(clipView)
+                    }
+                }
+            }
+        }
+
+        private func withoutScrollCallbacks(_ block: () -> Void) {
+            suppressScrollCallbacks = true
+            defer { suppressScrollCallbacks = false }
+            block()
+        }
+
+        private func distanceFromBottom(scrollView: NSScrollView, tableView: NSTableView) -> CGFloat {
+            let clipBounds = scrollView.contentView.bounds
+            return max(0, tableView.frame.height - (clipBounds.origin.y + clipBounds.height))
+        }
+
+        private func scrollToBottom(scrollView: NSScrollView, tableView: NSTableView) {
+            guard !displayedRowIDs.isEmpty else { return }
+            withoutScrollCallbacks {
+                tableView.layoutSubtreeIfNeeded()
+                tableView.scrollRowToVisible(displayedRowIDs.count)
+                tableView.layoutSubtreeIfNeeded()
+                let clipView = scrollView.contentView
+                let maxY = max(0, tableView.frame.height - clipView.bounds.height)
+                clipView.scroll(to: NSPoint(x: 0, y: maxY))
+                scrollView.reflectScrolledClipView(clipView)
+            }
+        }
+
+        private func handleScrollBoundsChanged() {
+            guard !suppressScrollCallbacks, hasCompletedInitialScroll,
+                  let scrollView, let tableView else { return }
+            let visibleHeight = scrollView.contentView.bounds.height
+            guard visibleHeight > 0, tableView.frame.height > visibleHeight else { return }
+
+            let distBottom = distanceFromBottom(scrollView: scrollView, tableView: tableView)
+            let distTop = scrollView.contentView.bounds.origin.y
+            followsTail = distBottom <= 20 && !parent.historical
+
+            let threshold = max(600, visibleHeight * 1.5)
+            let nearTop = distTop <= threshold
+            if nearTop && !didTriggerNearTop && parent.canLoadOlder {
+                didTriggerNearTop = true
+                parent.historyRequest &+= 1
+            } else if !nearTop {
+                didTriggerNearTop = false
+            }
+
+            let nearBottom = distBottom <= threshold
+            if nearBottom && !didTriggerNearBottom && parent.canLoadNewer {
+                didTriggerNearBottom = true
+                parent.newerHistoryRequest &+= 1
+            } else if !nearBottom {
+                didTriggerNearBottom = false
+            }
+        }
+
+        // MARK: NSTableViewDataSource & NSTableViewDelegate
+
+        func numberOfRows(in tableView: NSTableView) -> Int {
+            displayedRowIDs.count + 1
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            if row == 0 {
+                let cell = (tableView.makeView(withIdentifier: Self.headerCellID, owner: self) as? HostingTableCellView<Header>)
+                    ?? {
+                        let created = HostingTableCellView<Header>()
+                        created.identifier = Self.headerCellID
+                        return created
+                    }()
+                cell.configure(rootView: parent.header)
+                return cell
+            }
+
+            let rowID = displayedRowIDs[row - 1]
+            let content = ChatObservedTimelineCell(rowID: rowID, model: parent.model, row: parent.row)
+            let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? HostingTableCellView<ChatObservedTimelineCell<Row>>)
+                ?? {
+                    let created = HostingTableCellView<ChatObservedTimelineCell<Row>>()
+                    created.identifier = Self.rowCellID
+                    return created
+                }()
+            cell.configure(rootView: content)
+            return cell
+        }
+    }
+}
+
+#endif

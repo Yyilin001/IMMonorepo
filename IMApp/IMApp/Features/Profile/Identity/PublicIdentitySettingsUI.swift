@@ -2,7 +2,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
@@ -398,7 +397,7 @@ final class PublicIdentitySettingsStore {
     /// 仅加载来自已认证媒体边缘的设备本地副本，并在主线程之外解码为有界缩略图。
     ///
     /// 视图既不会保留原始压缩文件，也不会保留全分辨率图像。
-    func avatarPreviewImage(cache: LocalMediaThumbnailCache) async -> UIImage? {
+    func avatarPreviewImage(cache: LocalMediaThumbnailCache) async -> PlatformImage? {
         do {
             guard let attachmentStager else { return nil }
             let context: LocalResourceReadContext
@@ -493,7 +492,7 @@ struct PublicIdentitySettingsView: View {
 
                 Button {
                     guard !store.handle.isEmpty else { return }
-                    UIPasteboard.general.string = store.handle
+                    PlatformClipboard.copy(store.handle)
                     copied = true
                     announceAccessibilityAnnouncement("已复制公开 ID")
                 } label: {
@@ -547,7 +546,7 @@ struct PublicIdentitySettingsView: View {
             }
         }
         .groupedPageSurface()
-        .navigationTitle("个人资料").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("个人资料").platformInlineNavigationTitle()
         .task { await store.load() }
         .refreshable { await store.load() }
         .onChange(of: store.currentAvatar?.mediaID) { _, _ in avatarRefreshGeneration += 1 }
@@ -596,11 +595,11 @@ struct ProfileAvatarThumbnail: View {
     let store: PublicIdentitySettingsStore
     var size: CGFloat = 64
     @Environment(\.mediaThumbnailCache) private var thumbnailCache
-    @State private var preview: UIImage?
+    @State private var preview: PlatformImage?
     var body: some View {
         Group {
             if let preview {
-                Image(uiImage: preview).resizable().scaledToFill()
+                Image(platformImage: preview).resizable().scaledToFill()
                     .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.25))
             } else if let key = store.confirmedAvatarKey {
                 AuthorizedAvatarView(key: key, size: size).id(store.currentAvatar?.mediaID)

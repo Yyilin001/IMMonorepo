@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
@@ -58,7 +57,7 @@ struct ConversationMessageRow: View {
             if store.isSelectingMessagesForForward { store.toggleForwardSelection(for: message) }
         }
         .userProfileSheet(item: $userProfile)
-        .onScrollVisibilityChange(threshold: 0.01) { visible in
+        .onPlatformScrollVisibilityChange(threshold: 0.01) { visible in
             if visible { Task { await store.reportVisibleMessage(message) } }
         }
         // VoiceOver message operations belong to the whole row, whose target

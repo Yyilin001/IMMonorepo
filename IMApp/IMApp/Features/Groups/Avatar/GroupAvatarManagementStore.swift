@@ -2,7 +2,6 @@ import Foundation
 import IMClientKit
 import IMCore
 import Observation
-import UIKit
 
 @MainActor
 @Observable
@@ -142,7 +141,7 @@ final class GroupAvatarManagementStore {
         }
     }
 
-    func preview(_ image: StagedConversationAttachment, cache: LocalMediaThumbnailCache) async -> UIImage? {
+    func preview(_ image: StagedConversationAttachment, cache: LocalMediaThumbnailCache) async -> PlatformImage? {
         guard drafts.contains(where: { $0.localAssetID == image.localAssetID }) else { return nil }
         do {
             let lease = try await stager.borrow(.selection(image.localAssetID))

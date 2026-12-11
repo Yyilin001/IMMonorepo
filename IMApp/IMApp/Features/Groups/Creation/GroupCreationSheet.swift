@@ -51,7 +51,7 @@ struct GroupCreationSheet: View {
                 Section {
                     DisclosureGroup("通过公开 ID 添加") {
                         TextField("@handle", text: $memberHandle)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .platformAutocapitalizationDisabled().autocorrectionDisabled()
                             .accessibilityIdentifier("im.conversation.group-members")
                         Button("添加成员") {
                             guard let handle = try? PublicHandle(memberHandle) else { memberFeedback = "请输入有效的公开 ID，例如 @alice。"; return }
@@ -75,7 +75,7 @@ struct GroupCreationSheet: View {
             }
             .groupedPageSurface()
             .navigationTitle("新建群聊")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {

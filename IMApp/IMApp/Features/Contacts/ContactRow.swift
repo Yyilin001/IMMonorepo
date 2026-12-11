@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 struct ContactRow: View {
     let item: ContactListItem

@@ -2,7 +2,6 @@ import IMCore
 import IMClientKit
 import OSLog
 import SwiftUI
-import UIKit
 
 struct SignInView: View {
     @State private var accountRecoveryPath = NavigationPath()
@@ -75,19 +74,19 @@ struct SignInView: View {
                     Text("账号信息").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     TextField("账号", text: $accountHandle)
                         .textContentType(.username)
-                        .textInputAutocapitalization(.never)
+                        .platformAutocapitalizationDisabled()
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("im.password.account-handle")
                         .inputSurface()
                     SecureField("密码", text: $password)
                         .textContentType(mode == .register ? .newPassword : .password)
-                        .textInputAutocapitalization(.never)
+                        .platformAutocapitalizationDisabled()
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("im.password.value")
                         .inputSurface()
                     if mode == .register {
                         TextField("公开 ID", text: $publicHandle)
-                            .textInputAutocapitalization(.never)
+                            .platformAutocapitalizationDisabled()
                             .autocorrectionDisabled()
                             .accessibilityHint("例如 @alice")
                             .accessibilityIdentifier("im.identity.public-handle")
@@ -141,10 +140,10 @@ struct SignInView: View {
                 }
             }.padding(dynamicTypeSize.isAccessibilitySize ? 16 : 24).frame(maxWidth: 480).frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .platformScrollDismissesKeyboardInteractively()
         .pageSurface()
         .navigationTitle(mode == .register ? "注册" : "登录")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .sheet(isPresented: $securityPresented) {
             if let client = store.passwordLifecycleClient() {
                 NavigationStack(path: $accountRecoveryPath) { AccountSecurityView(client: client, initialAction: .recover) }

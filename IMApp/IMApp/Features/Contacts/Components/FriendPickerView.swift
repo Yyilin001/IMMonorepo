@@ -34,7 +34,7 @@ struct FriendPickerView: View {
             }
             .groupedPageSurface()
             .navigationTitle("选择好友")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .safeAreaInset(edge: .top) {
                 SearchField(title: "搜索好友", text: $query, identifier: "im.friend-picker.search")
             }

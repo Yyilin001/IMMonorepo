@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
@@ -35,7 +34,7 @@ struct MessageEditSheet: View {
                 }
             }
             .navigationTitle("编辑消息")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

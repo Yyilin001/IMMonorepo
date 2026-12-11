@@ -1,4 +1,5 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
 
 /// One bridge per scene, including sheets presented in that scene's window.
@@ -120,3 +121,11 @@ struct KeyboardDismissal: UIViewRepresentable {
         }
     }
 }
+#else
+struct KeyboardDismissal: View {
+    struct PreservedRegion: View {
+        var body: some View { Color.clear }
+    }
+    var body: some View { Color.clear }
+}
+#endif

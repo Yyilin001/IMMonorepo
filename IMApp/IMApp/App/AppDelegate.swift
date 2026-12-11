@@ -1,7 +1,11 @@
 import Foundation
 import IMClientKit
 import IMCore
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import UserNotifications
 
 /// 远程通知注册能力。
@@ -46,8 +50,14 @@ protocol PushNotificationPresentationHandling: AnyObject {
 /// 承载 `UIApplication` 与 `UNUserNotificationCenter` 回调边界的应用推送委托。
 ///
 /// 它绝不记录 APNs 令牌或注册错误：两者都属于敏感端点材料。
+#if canImport(UIKit)
+typealias PlatformApplicationDelegate = UIApplicationDelegate
+#elseif canImport(AppKit)
+typealias PlatformApplicationDelegate = NSApplicationDelegate
+#endif
+
 @MainActor
-final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegistering, UserNotificationAuthorizing, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, PlatformApplicationDelegate, RemoteNotificationRegistering, UserNotificationAuthorizing, UNUserNotificationCenterDelegate {
     private(set) var store: AppStore!
     private(set) lazy var launchConfiguration = AppLaunchConfiguration(startupMode: store.startupMode)
 
@@ -73,6 +83,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegi
     weak var tokenReceiver: (any PushDeviceTokenReceiving)?
     weak var notificationPresenter: (any PushNotificationPresentationHandling)?
 
+    #if canImport(UIKit)
     func application(
         _: UIApplication,
         didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -90,15 +101,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegi
         UIApplication.shared.registerForRemoteNotifications()
     }
 
-    func requestAlertAuthorization() async -> Bool {
-        do {
-            return try await UNUserNotificationCenter.current()
-                .requestAuthorization(options: [.alert, .sound, .badge])
-        } catch {
-            return false
-        }
-    }
-
     func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let token = deviceToken.map { String(format: "%02x", $0) }.joined()
         Task { [weak self] in
@@ -109,6 +111,37 @@ final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegi
     func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError _: Error) {
         Task { [weak self] in
             await self?.tokenReceiver?.remoteNotificationRegistrationFailed()
+        }
+    }
+    #elseif canImport(AppKit)
+    func applicationDidFinishLaunching(_: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func registerForRemoteNotifications() {
+        NSApplication.shared.registerForRemoteNotifications()
+    }
+
+    func application(_: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        Task { [weak self] in
+            await self?.tokenReceiver?.receiveAPNSToken(token)
+        }
+    }
+
+    func application(_: NSApplication, didFailToRegisterForRemoteNotificationsWithError _: Error) {
+        Task { [weak self] in
+            await self?.tokenReceiver?.remoteNotificationRegistrationFailed()
+        }
+    }
+    #endif
+
+    func requestAlertAuthorization() async -> Bool {
+        do {
+            return try await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound, .badge])
+        } catch {
+            return false
         }
     }
 

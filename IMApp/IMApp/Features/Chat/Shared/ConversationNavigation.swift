@@ -1,4 +1,5 @@
 import Foundation
+import IMClientKit
 import IMCore
 import SwiftUI
 
@@ -19,20 +20,66 @@ private struct HostedConversationDetailView: View {
     let dependencies: ConversationNavigationDependencies
     let route: ConversationRoute
     @State private var visibilityToken = UUID()
+    @State private var store: ConversationDetailStore?
 
     var body: some View {
-        ConversationDetailView(
-            store: dependencies.conversationStore.detailStore(
-                for: route.roomID.rawValue,
-                initialDraft: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMessage : nil,
-                initialMentionHandles: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMentionHandles : nil),
-            initiallyFocusedMessageID: route.messageID?.rawValue,
-            groupInvitationStore: dependencies.groupInvitationStore)
+        Group {
+            if let store {
+                ConversationDetailView(
+                    store: store,
+                    initiallyFocusedMessageID: route.messageID?.rawValue,
+                    groupInvitationStore: dependencies.groupInvitationStore)
+            } else {
+                ProgressView("正在加载消息…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .pageSurface()
+            }
+        }
+        .task(id: route.roomID) {
+            if store?.roomID != route.roomID.rawValue {
+                store = dependencies.conversationStore.detailStore(
+                    for: route.roomID.rawValue,
+                    initialDraft: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMessage : nil,
+                    initialMentionHandles: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMentionHandles : nil
+                )
+            }
+        }
         .onAppear {
             dependencies.onConversationAppear?(route.roomID, visibilityToken)
         }
         .onDisappear {
             dependencies.onConversationDisappear?(visibilityToken)
+        }
+    }
+}
+
+private struct HostedLocalDirectConversationView: View {
+    let dependencies: ConversationNavigationDependencies
+    let operationID: UUID
+    let service: DirectConversationService
+    @State private var store: LocalDirectConversationStore?
+
+    var body: some View {
+        Group {
+            if let store {
+                LocalDirectConversationView(
+                    store: store,
+                    conversations: dependencies.conversationStore,
+                    groupInvitations: dependencies.groupInvitationStore
+                )
+            } else {
+                ProgressView("正在连接…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .pageSurface()
+            }
+        }
+        .task(id: operationID) {
+            if store?.operationID != operationID {
+                store = dependencies.conversationStore.localDirectConversationStore(
+                    operationID: operationID,
+                    service: service
+                )
+            }
         }
     }
 }
@@ -48,11 +95,11 @@ private struct ConversationDestinations: ViewModifier {
             .navigationDestination(for: LocalDirectConversationRoute.self) { route in
                 if let service = dependencies.conversationStore.localDirectConversationService,
                    let operationID = route.operationID.uuidValue {
-                    LocalDirectConversationView(
-                        store: dependencies.conversationStore.localDirectConversationStore(
-                            operationID: operationID, service: service),
-                        conversations: dependencies.conversationStore,
-                        groupInvitations: dependencies.groupInvitationStore)
+                    HostedLocalDirectConversationView(
+                        dependencies: dependencies,
+                        operationID: operationID,
+                        service: service
+                    )
                 }
             }
     }

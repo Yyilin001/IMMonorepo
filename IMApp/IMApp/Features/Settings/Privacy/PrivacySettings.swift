@@ -577,7 +577,7 @@ struct PrivacySettingsView: View {
         }
         .groupedPageSurface()
         .navigationTitle("消息与隐私")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .safeAreaInset(edge:.bottom) { VStack { ForEach(store.accountPreferenceDrafts,id:\.id) { draft in HStack { Text(draft.patch.confirmationDescription + (draft.paused ? "；等待重新确认。" : "；已保存，正在准备原版本。"))
                     if draft.paused { Button("重新确认") { Task {await store.reconfirmAccountPreferenceDraft(draft.id)} } }
                     Button("取消提案") { Task {await store.discardAccountPreferenceDraft(draft.id)} } } }
@@ -640,7 +640,7 @@ private struct UserBlockSettingsSection: View {
         .task { await store.observeBlockedUsers() }
         Section("通过公开 ID 管理") {
             TextField("公开 ID（例如 @alice）", text: $handle)
-                .textInputAutocapitalization(.never)
+                .platformAutocapitalizationDisabled()
                 .autocorrectionDisabled()
                 .disabled(store.isChanging)
                 .accessibilityIdentifier("im.privacy.block.handle")

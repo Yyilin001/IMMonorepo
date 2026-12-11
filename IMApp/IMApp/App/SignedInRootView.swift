@@ -2,7 +2,6 @@ import IMCore
 import IMClientKit
 import OSLog
 import SwiftUI
-import UIKit
 import UserNotifications
 
 struct SignedInRootView: View {
@@ -171,11 +170,11 @@ struct SignedInRootView: View {
 
         }
             .navigationTitle(rootNavigation.selectedTab == .conversations ? (conversationStore.isShowingArchived ? "隐藏的聊天" : "消息") : rootNavigation.selectedTab == .contacts ? "联系人" : "我的")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 #if DEBUG
                 if rootNavigation.selectedTab == .conversations {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .platformTopBarLeading) {
                         ConversationSimulatorToolbarButton(simulator: conversationSimulator) {
                             isShowingSimulatorSheet = true
                         }
@@ -196,7 +195,7 @@ struct SignedInRootView: View {
                     }
                 }
                 if rootNavigation.selectedTab == .conversations {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .platformTopBarTrailing) {
                     conversationToolsMenu
                     Button("新建私聊", systemImage: "square.and.pencil") {
                         rootNavigation.request(.newDirect)
@@ -204,7 +203,7 @@ struct SignedInRootView: View {
                     .accessibilityIdentifier("im.conversation.new-direct")
                 }
                 } else if rootNavigation.selectedTab == .contacts {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .platformTopBarTrailing) {
                         NavigationLink(value: ContactsRoute.addFriend) {
                             Label("添加好友", systemImage: "person.badge.plus")
                         }.accessibilityIdentifier("im.contacts.add")

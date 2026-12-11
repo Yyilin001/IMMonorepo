@@ -162,7 +162,7 @@ struct NameEditorView: View {
                 Button("读取最新值（保留输入）") { Task { await store.refresh() } }.disabled(store.isRefreshing)
             }
             .navigationTitle(store.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task { await store.load() }
             .task { await store.observe() }

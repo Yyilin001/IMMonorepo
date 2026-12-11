@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 import Vision
 import VisionKit
 
@@ -438,7 +437,7 @@ struct GroupInvitationManagementSheet: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("剩余 \(link.maximumApprovedUses - link.approvedUseCount) 次 · \(link.expiresAt, format: .dateTime.month().day().hour().minute()) 到期").font(.subheadline)
                             if let image = groupInviteQRCode(GroupInvitationStore.inviteURL(for: link.secret).absoluteString) {
-                                Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 180).accessibilityLabel("群邀请二维码").accessibilityIdentifier("im.group-invite.qr.\(link.inviteID.rawValue)")
+                                Image(platformImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 180).accessibilityLabel("群邀请二维码").accessibilityIdentifier("im.group-invite.qr.\(link.inviteID.rawValue)")
                             }
                             HStack {
                                 ShareLink(item: GroupInvitationStore.inviteURL(for: link.secret)) { Label("分享", systemImage: "square.and.arrow.up") }
@@ -478,7 +477,7 @@ struct GroupInvitationManagementSheet: View {
                 if let feedback = store.feedback { Text(feedback).foregroundStyle(.secondary).accessibilityIdentifier("im.group-invite.feedback") }
             }
             .navigationTitle("群邀请与审批")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.accessibilityIdentifier("im.group-invite.done") } }
             .refreshable { await store.loadManagement(roomID: roomID) }
             .task { await store.loadManagement(roomID: roomID) }
@@ -520,9 +519,11 @@ struct GroupJoinSheet: View {
                     }
                 } else {
                     Section("邀请链接") {
-                        TextField("粘贴链接或令牌", text: $input).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("im.group-join.input")
+                        TextField("粘贴链接或令牌", text: $input).platformAutocapitalizationDisabled().autocorrectionDisabled().accessibilityIdentifier("im.group-join.input")
                         Button("读取邀请") { Task { await store.open(input) } }.disabled(input.isEmpty).accessibilityIdentifier("im.group-join.preview")
+                        #if canImport(UIKit)
                         Button("扫描二维码", systemImage: "qrcode.viewfinder") { store.isPresentingScanner = true }.disabled(!DataScannerViewController.isSupported || !DataScannerViewController.isAvailable).accessibilityIdentifier("im.group-join.scan")
+                        #endif
                     }
                 }
                 invitationPendingSection(store:store)
@@ -531,13 +532,16 @@ struct GroupJoinSheet: View {
             }
             .task(id:store.preview?.roomID.rawValue) {if let room=store.preview?.roomID.rawValue {await store.observePending(roomID:room)}}
             .navigationTitle("加入群聊")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { store.dismissJoin() }.accessibilityIdentifier("im.group-join.close") } }
+            #if canImport(UIKit)
             .sheet(isPresented: $store.isPresentingScanner) { GroupInviteScanner { value in store.isPresentingScanner = false; Task { await store.open(value) } } }
+            #endif
         }
     }
 }
 
+#if canImport(UIKit)
 /// 使用 VisionKit 扫描群邀请二维码的 SwiftUI 包装。
 private struct GroupInviteScanner: UIViewControllerRepresentable {
     let found: @MainActor (String) -> Void
@@ -553,11 +557,12 @@ private struct GroupInviteScanner: UIViewControllerRepresentable {
         func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) { guard let item = addedItems.first, case .barcode(let barcode) = item, let value = barcode.payloadStringValue else { return }; found(value) }
     }
 }
+#endif
 
-private func groupInviteQRCode(_ value: String) -> UIImage? {
+private func groupInviteQRCode(_ value: String) -> PlatformImage? {
     let filter = CIFilter.qrCodeGenerator(); filter.message = Data(value.utf8); filter.correctionLevel = "M"
     guard let output = filter.outputImage?.transformed(by: .init(scaleX: 8, y: 8)), let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
-    return UIImage(cgImage: image)
+    return PlatformImage.from(cgImage: image)
 }
 
 private func groupJoinStatus(_ preview: GroupInvitePreview) -> String {

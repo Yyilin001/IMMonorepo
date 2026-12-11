@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import UIKit
 
 /// Owns thumbnail loading and the file-lease lifetime for a local media preview.
 /// The View only starts the view-scoped task and renders `image`.
@@ -14,13 +13,13 @@ final class LocalMediaImagePreviewModel {
         case failed
     }
 
-    private(set) var image: UIImage?
+    private(set) var image: PlatformImage?
     private(set) var loadedFile: DownloadedConversationMedia?
 
     @ObservationIgnored
     private let maximumPixelSize: Int
 
-    init(initialImage: UIImage? = nil, downloaded: DownloadedConversationMedia? = nil, maximumPixelSize: Int = 2048) {
+    init(initialImage: PlatformImage? = nil, downloaded: DownloadedConversationMedia? = nil, maximumPixelSize: Int = 2048) {
         self.image = initialImage
         self.loadedFile = initialImage == nil ? nil : downloaded
         self.maximumPixelSize = maximumPixelSize

@@ -1,7 +1,11 @@
 import Foundation
 import IMClientKit
 import IMCore
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// 只保存已成功读取的展示缩略图。媒体 ID 来自当前账号的资料目录，不包含下载凭据。
 actor LocalAvatarStorage {
@@ -10,12 +14,16 @@ actor LocalAvatarStorage {
 
     func read(_ id: MediaID) async -> SendableImage? {
         guard let data = try? await store.localAvatarThumbnail(id),
-              let image = UIImage(data: data) else { return nil }
+              let image = PlatformImage(data: data) else { return nil }
+        #if canImport(UIKit)
         return .init(image: image.preparingForDisplay() ?? image)
+        #else
+        return .init(image: image)
+        #endif
     }
 
     func save(_ image: SendableImage, id: MediaID) async -> Data? {
-        guard !Task.isCancelled, let data = image.image.pngData(), !Task.isCancelled, data.count <= 256 * 1024 else { return nil }
+        guard !Task.isCancelled, let data = image.image.pngDataCompat(), !Task.isCancelled, data.count <= 256 * 1024 else { return nil }
         try? await store.saveLocalAvatarThumbnail(data, mediaID: id)
         return data
     }
@@ -24,7 +32,7 @@ actor LocalAvatarStorage {
 @MainActor
 final class LocalAvatarImages {
     private let storage: LocalAvatarStorage?
-    private let images = NSCache<NSString, UIImage>()
+    private let images = NSCache<NSString, PlatformImage>()
     private var writes: [MediaID: Task<Void, Never>] = [:]
     private var closed = false
     private var compressed: [MediaID: Data] = [:]
@@ -62,14 +70,14 @@ final class LocalAvatarImages {
         guard !closed else { return nil }
         if let image = images.object(forKey: id.rawValue as NSString) { return .init(image: image) }
         // UIImage 保留压缩源，像素按需解码。内存缓存被淘汰时也无需先显示占位。
-        guard let data = compressed[id], let image = UIImage(data: data) else { return nil }
+        guard let data = compressed[id], let image = PlatformImage(data: data) else { return nil }
         let value = SendableImage(image: image)
         insert(value, id: id)
         return value
     }
 
     private func insert(_ image: SendableImage, id: MediaID) {
-        let pixels = image.image.cgImage
+        let pixels = image.image.cgImageCompat
         images.setObject(image.image, forKey: id.rawValue as NSString,
                          cost: (pixels?.bytesPerRow ?? 0) * (pixels?.height ?? 0))
     }

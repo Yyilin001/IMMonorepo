@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 struct FriendRequestsView: View {
     @Bindable var store: ContactsStore
@@ -35,7 +34,7 @@ struct FriendRequestsView: View {
         .listStyle(.plain)
         .pageSurface()
         .navigationTitle("新的朋友")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .authorPresentationPage(context: .list(profilePageID))
         .userProfileSheet(item: $userProfile)
         .onDisappear { actionTask?.cancel() }

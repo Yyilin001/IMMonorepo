@@ -3,7 +3,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 struct MessageSearchView: View {
     @Environment(\.dismiss) private var dismiss
@@ -148,7 +147,7 @@ struct MessageSearchView: View {
             }
         }
         .navigationTitle("搜索消息")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineNavigationTitle()
         .safeAreaInset(edge: .top) {
             SearchField(title: "搜索消息", text: $store.query, identifier: "im.message.search.query",
                 hint: "支持单个字符和连续文本搜索；选择媒体类别后可不输入文本")

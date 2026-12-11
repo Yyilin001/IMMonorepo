@@ -5,8 +5,10 @@ import IMClientKit
 import IMCore
 import Observation
 import QuickLook
+#if canImport(QuickLookUI)
+import QuickLookUI
+#endif
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
 
 struct ConversationMediaAttachmentRow: View {
@@ -143,7 +145,7 @@ private struct ConversationMediaAttachmentRowContent: View {
                 if let item = model.preview {
                     NavigationStack(path: $quickLookPath) {
                         ResourceQuickLook(presentation: item)
-                            .navigationTitle(item.descriptor.displayName.value).navigationBarTitleDisplayMode(.inline)
+                            .navigationTitle(item.descriptor.displayName.value).platformInlineNavigationTitle()
                             .toolbar { ToolbarItem(placement: .confirmationAction) {
                                 Button("完成") { presentedSheet = nil }
                             } }
@@ -236,6 +238,7 @@ private struct ConversationMediaAttachmentRowContent: View {
 
 /// The platform controller retains its byte owner until UIKit releases the
 /// actual preview hierarchy, including any dismissal transition.
+#if canImport(UIKit)
 struct ResourceQuickLook: UIViewControllerRepresentable {
     let presentation: ResourcePresentation
     func makeCoordinator() -> Coordinator { Coordinator(presentation: presentation) }
@@ -266,6 +269,29 @@ struct ResourceQuickLook: UIViewControllerRepresentable {
         }
     }
 }
+#elseif canImport(QuickLookUI)
+struct ResourceQuickLook: NSViewRepresentable {
+    let presentation: ResourcePresentation
+
+    func makeNSView(context: Context) -> QLPreviewView {
+        let view = QLPreviewView(frame: .zero, style: .normal) ?? QLPreviewView()
+        view.autostarts = true
+        view.previewItem = presentation.lease.fileURL as NSURL
+        return view
+    }
+
+    func updateNSView(_ nsView: QLPreviewView, context: Context) {
+        let url = presentation.lease.fileURL as NSURL
+        if nsView.previewItem as? NSURL != url {
+            nsView.previewItem = url
+        }
+    }
+
+    static func dismantleNSView(_ nsView: QLPreviewView, coordinator: ()) {
+        nsView.close()
+    }
+}
+#endif
 
 /// 本地媒体图片预览。
 ///

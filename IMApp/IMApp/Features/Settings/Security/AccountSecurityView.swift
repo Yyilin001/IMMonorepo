@@ -54,7 +54,9 @@ final class AccountSecurityStore {
 
 struct AccountSecurityView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var store: AccountSecurityStore
+    private let client: PasswordLifecycleClient
+    private let passwordChanged: @MainActor @Sendable () async -> Void
+    @State private var store: AccountSecurityStore?
     @State private var action: PasswordLifecycleAction
     @State private var account = ""
     @State private var current = ""
@@ -66,8 +68,20 @@ struct AccountSecurityView: View {
 
     init(client: PasswordLifecycleClient, initialAction: PasswordLifecycleAction = .change,
          passwordChanged: @escaping @MainActor @Sendable () async -> Void = {}) {
-        _store = State(initialValue: AccountSecurityStore(client: client, passwordChanged: passwordChanged))
+        self.client = client
+        self.passwordChanged = passwordChanged
         _action = State(initialValue: initialAction)
+    }
+
+    private func resolvedStore() -> AccountSecurityStore {
+        if let store { return store }
+        let created = AccountSecurityStore(client: client, passwordChanged: passwordChanged)
+        store = created
+        return created
+    }
+
+    private var currentState: AccountSecurityStore.State {
+        store?.state ?? .editing
     }
 
     var body: some View {
@@ -88,7 +102,7 @@ struct AccountSecurityView: View {
             }
             Section("身份验证") {
                 TextField("登录账号", text: $account)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalizationDisabled().autocorrectionDisabled()
                     .accessibilityIdentifier("im.security.account")
                 if action != .recover {
                     SecureField("当前密码", text: $current).textContentType(.password)
@@ -109,7 +123,7 @@ struct AccountSecurityView: View {
             if action == .recover {
                 Section {
                     SecureField("已保存的恢复码", text: $code)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .platformAutocapitalizationDisabled().autocorrectionDisabled()
                         .accessibilityIdentifier("im.security.recovery-code")
                 } header: {
                     Text("恢复验证")
@@ -123,7 +137,7 @@ struct AccountSecurityView: View {
                     if code.isEmpty {
                         Button("生成恢复码") {
                             do { code = try PasswordLifecycleClient.generateRecoveryCode() }
-                            catch { store.state = .failed("无法生成恢复码，请稍后重试。") }
+                            catch { resolvedStore().state = .failed("无法生成恢复码，请稍后重试。") }
                         }.accessibilityIdentifier("im.security.generate-code")
                     } else {
                         Text(code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
@@ -140,14 +154,15 @@ struct AccountSecurityView: View {
                     let submittedCurrent = current, submittedNext = next, submittedCode = code
                     current = ""; next = ""; confirmation = ""
                     if action != .recoveryCode { code = "" }
+                    let activeStore = resolvedStore()
                     operation = Task {
-                        await store.perform(submittedAction, account: submittedAccount, current: submittedCurrent, next: submittedNext, code: submittedCode)
+                        await activeStore.perform(submittedAction, account: submittedAccount, current: submittedCurrent, next: submittedNext, code: submittedCode)
                         operation = nil
                     }
                 }
                 .disabled(!canSubmit)
                 .accessibilityIdentifier("im.security.submit")
-                switch store.state {
+                switch currentState {
                 case .working: ProgressView("正在处理…")
                 case .failed(let message), .completed(let message):
                     Text(message).accessibilityIdentifier("im.security.feedback")
@@ -159,21 +174,21 @@ struct AccountSecurityView: View {
             }
         }
         .groupedPageSurface()
-        .disabled(store.state == .working || operation != nil)
+        .disabled(currentState == .working || operation != nil)
         .navigationTitle("账号安全")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(store.state == .working) } }
-        .interactiveDismissDisabled(store.state == .working)
+        .platformInlineNavigationTitle()
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(currentState == .working) } }
+        .interactiveDismissDisabled(currentState == .working)
         .onChange(of: action) { _, _ in
             current = ""; next = ""; confirmation = ""; code = ""; savedCode = false
-            if case .outcomeUnknown = store.state { return }
-            store.state = .editing
+            if case .outcomeUnknown = currentState { return }
+            store?.state = .editing
         }
         .onDisappear { operation?.cancel(); current = ""; next = ""; confirmation = ""; code = "" }
     }
     private var canSubmit: Bool {
-        guard !account.isEmpty, store.state != .working, operation == nil else { return false }
-        if case .completed = store.state { return false }
+        guard !account.isEmpty, currentState != .working, operation == nil else { return false }
+        if case .completed = currentState { return false }
         return (action == .recover || !current.isEmpty)
             && (action == .recoveryCode || (!next.isEmpty && next == confirmation))
             && (action == .change || (!code.isEmpty && (action == .recover || savedCode)))

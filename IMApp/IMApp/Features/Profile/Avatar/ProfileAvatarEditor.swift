@@ -3,7 +3,9 @@ import ImageIO
 import IMClientKit
 import IMCore
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Photo decoding and export are bounded and run away from the UI actor.
@@ -18,9 +20,10 @@ actor ProfileAvatarImageProcessor {
                 kCGImageSourceThumbnailMaxPixelSize: 2048,
                 kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { throw Failure.unreadable }
-        return .init(image: UIImage(cgImage: image))
+        return .init(image: PlatformImage.from(cgImage: image))
     }
     func camera(_ captured: SendableImage) throws -> NormalizedPhoto {
+        #if canImport(UIKit)
         try Task.checkCancellation()
         let source = captured.image
         let size = source.size
@@ -34,12 +37,15 @@ actor ProfileAvatarImageProcessor {
         }
         guard let data = output.jpegData(compressionQuality: 0.9), let cg = output.cgImage else { throw Failure.unreadable }
         return .init(data: data, format: .jpeg, imageDimensions: try .init(width: cg.width, height: cg.height))
+        #else
+        throw Failure.unreadable
+        #endif
     }
     func crop(_ photo: NormalizedPhoto, unitRect: CGRect) throws -> NormalizedPhoto {
         guard [unitRect.minX, unitRect.minY, unitRect.width, unitRect.height].allSatisfy(\.isFinite),
               unitRect.width > 0, unitRect.height > 0 else { throw Failure.invalidCrop }
         let prepared = try image(photo)
-        guard let source = prepared.image.cgImage else { throw Failure.unreadable }
+        guard let source = prepared.image.cgImageCompat else { throw Failure.unreadable }
         let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
         let requested = CGRect(x: unitRect.minX * bounds.width, y: unitRect.minY * bounds.height,
                                width: unitRect.width * bounds.width, height: unitRect.height * bounds.height)
@@ -90,15 +96,17 @@ struct ProfileAvatarEditor: View {
                 Section {
                     Button("从相册选择", systemImage: "photo.on.rectangle") { modal = .library }
                         .accessibilityIdentifier("im.profile.avatar.library")
+                    #if canImport(UIKit)
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
                         Button("拍照", systemImage: "camera") { requestCamera() }
                             .accessibilityIdentifier("im.profile.avatar.camera")
                     }
+                    #endif
                 }.disabled(isImporting || !store.canEdit)
                 if isImporting { Section { ProgressView("正在读取照片…") } }
                 if let feedback = model.feedback { Section { Text(feedback).foregroundStyle(.secondary) } }
             }
-            .groupedPageSurface().navigationTitle("更换头像").navigationBarTitleDisplayMode(.inline)
+            .groupedPageSurface().navigationTitle("更换头像").platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }.disabled(store.isSaving)
@@ -119,6 +127,7 @@ struct ProfileAvatarEditor: View {
         .photoLibraryPicker(isPresented: binding(.library), isImporting: $isImporting, maximumSelectionCount: 1) { photo in
             self.photo = photo; path = [.crop]
         }
+        #if canImport(UIKit)
         .fullScreenCover(isPresented: binding(.camera)) {
             ProfileAvatarCamera { captured in
                 modal = nil
@@ -134,6 +143,7 @@ struct ProfileAvatarEditor: View {
             Button("打开设置") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
             Button("取消", role: .cancel) { }
         } message: { Text("请在系统设置中允许相机访问，以拍摄头像。") }
+        #endif
         .onDisappear { task?.cancel() }
     }
     private func binding(_ source: SourceModal) -> Binding<Bool> {
@@ -152,6 +162,7 @@ struct ProfileAvatarEditor: View {
     }
 }
 
+#if canImport(UIKit)
 private struct ProfileAvatarCamera: UIViewControllerRepresentable {
     var capture: @MainActor (SendableImage?) -> Void
     func makeCoordinator() -> Coordinator { .init(capture: capture) }
@@ -172,19 +183,21 @@ private struct ProfileAvatarCamera: UIViewControllerRepresentable {
         }
     }
 }
+#endif
 
 struct ProfileAvatarCropView: View {
     let photo: NormalizedPhoto
+    let processor: ProfileAvatarImageProcessor
     let save: @MainActor (NormalizedPhoto) async -> String?
     @State private var crop = ProfileAvatarCropController()
-    @State private var model: ProfileAvatarCropModel
+    @State private var model: ProfileAvatarCropModel?
     @State private var task: Task<Void, Never>?
 
     init(photo: NormalizedPhoto, processor: ProfileAvatarImageProcessor,
          save: @escaping @MainActor (NormalizedPhoto) async -> String?) {
         self.photo = photo
+        self.processor = processor
         self.save = save
-        _model = State(initialValue: .init(processor: processor))
     }
     var body: some View {
         GeometryReader { geometry in
@@ -192,7 +205,7 @@ struct ProfileAvatarCropView: View {
                 Text("移动和缩放照片，调整头像显示范围。")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Spacer(minLength: 0)
-                if let image = model.image {
+                if let image = model?.image {
                     ProfileAvatarCropCanvas(image: image.image, controller: crop)
                         .frame(width: side(geometry.size), height: side(geometry.size))
                         .overlay { Circle().stroke(.white.opacity(0.9), lineWidth: 1).allowsHitTesting(false) }
@@ -203,22 +216,30 @@ struct ProfileAvatarCropView: View {
                         .accessibilityIdentifier("im.profile.avatar.crop.canvas")
                 } else { ProgressView("正在读取照片…").frame(maxWidth: .infinity, maxHeight: .infinity) }
                 Spacer(minLength: 0)
-                if model.saving { ProgressView("正在保存头像…") }
-                if let feedback = model.feedback { Text(feedback).font(.footnote).foregroundStyle(.secondary) }
+                if model?.saving == true { ProgressView("正在保存头像…") }
+                if let feedback = model?.feedback { Text(feedback).font(.footnote).foregroundStyle(.secondary) }
             }.frame(maxWidth: .infinity).padding(24)
         }
         .background(.black).preferredColorScheme(.dark)
-        .navigationTitle("调整头像").navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(model.saving)
+        .navigationTitle("调整头像").platformInlineNavigationTitle()
+        .navigationBarBackButtonHidden(model?.saving == true)
         .toolbar { ToolbarItem(placement: .confirmationAction) {
             Button("使用") {
+                guard let activeModel = model else { return }
                 task?.cancel()
                 task = Task {
-                    await model.save(photo, unitRect: crop.unitRect, save: save)
+                    await activeModel.save(photo, unitRect: crop.unitRect, save: save)
                 }
-            }.disabled(model.image == nil || model.saving).accessibilityIdentifier("im.profile.avatar.crop.confirm")
+            }.disabled(model?.image == nil || model?.saving == true).accessibilityIdentifier("im.profile.avatar.crop.confirm")
         } }
-        .task { await model.load(photo) }
+        .task {
+            let activeModel = model ?? {
+                let created = ProfileAvatarCropModel(processor: processor)
+                model = created
+                return created
+            }()
+            await activeModel.load(photo)
+        }
         .onDisappear { task?.cancel() }
     }
     private func side(_ size: CGSize) -> CGFloat { max(120, min(size.width - 48, size.height - 200, 420)) }
@@ -226,6 +247,7 @@ struct ProfileAvatarCropView: View {
 
 /// UIKit owns the transient pan/zoom geometry. Export reads it once on explicit
 /// confirmation, avoiding SwiftUI writes during UIScrollView layout callbacks.
+#if canImport(UIKit)
 @MainActor
 private final class ProfileAvatarCropController {
     weak var scroll: AvatarCropScrollView?
@@ -283,3 +305,32 @@ private final class AvatarCropScrollView: UIScrollView {
         contentOffset = .init(x: max(0, (contentSize.width - bounds.width) / 2), y: max(0, (contentSize.height - bounds.height) / 2))
     }
 }
+#else
+@MainActor
+private final class ProfileAvatarCropController {
+    var unitRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    func zoom(_ factor: CGFloat) {}
+}
+
+private struct ProfileAvatarCropCanvas: View {
+    let image: PlatformImage
+    let controller: ProfileAvatarCropController
+
+    var body: some View {
+        Image(platformImage: image)
+            .resizable()
+            .scaledToFill()
+            .onAppear {
+                let w = max(image.size.width, 1)
+                let h = max(image.size.height, 1)
+                if w >= h {
+                    let fraction = h / w
+                    controller.unitRect = CGRect(x: (1 - fraction) / 2, y: 0, width: fraction, height: 1)
+                } else {
+                    let fraction = w / h
+                    controller.unitRect = CGRect(x: 0, y: (1 - fraction) / 2, width: 1, height: fraction)
+                }
+            }
+    }
+}
+#endif

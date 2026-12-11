@@ -23,6 +23,11 @@
 		D9E8F70123456789ABCDEF06 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = D9E8F70123456789ABCDEF04 /* IMCore */; };
 		D9E8F70123456789ABCDEF07 /* IMNotificationServiceExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D9E8F70123456789ABCDEF01 /* IMNotificationServiceExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */; };
+		F1A2B3C4D5E60718293A4B21 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B11 /* IMClientKit */; };
+		F1A2B3C4D5E60718293A4B22 /* RankedSortedMap in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B12 /* RankedSortedMap */; };
+		F1A2B3C4D5E60718293A4B23 /* RankedSortedMapSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B13 /* RankedSortedMapSwiftUI */; };
+		F1A2B3C4D5E60718293A4B24 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B14 /* IMCore */; };
+		F1A2B3C4D5E60718293A4B25 /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = F1A2B3C4D5E60718293A4B15 /* IMRealtimeProtocol */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -84,6 +89,7 @@
 		A1E2E3E4F567891011121301 /* IMAppLocalAccountE2ETests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = IMAppLocalAccountE2ETests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2C3D4E5F60718293A4B5C01 /* IMAppLocalTwoInstallE2ETests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = IMAppLocalTwoInstallE2ETests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D9E8F70123456789ABCDEF01 /* IMNotificationServiceExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = IMNotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F1A2B3C4D5E60718293A4B02 /* IMAppMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IMAppMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -177,6 +183,18 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F1A2B3C4D5E60718293A4B04 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F1A2B3C4D5E60718293A4B21 /* IMClientKit in Frameworks */,
+				F1A2B3C4D5E60718293A4B22 /* RankedSortedMap in Frameworks */,
+				F1A2B3C4D5E60718293A4B23 /* RankedSortedMapSwiftUI in Frameworks */,
+				F1A2B3C4D5E60718293A4B24 /* IMCore in Frameworks */,
+				F1A2B3C4D5E60718293A4B25 /* IMRealtimeProtocol in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -196,6 +214,7 @@
 		1BADBC0F2F73859D00E89B24 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				F1A2B3C4D5E60718293A4B02 /* IMAppMac.app */,
 				1BADBC0E2F73859D00E89B24 /* IMApp.app */,
 				D9E8F70123456789ABCDEF01 /* IMNotificationServiceExtension.appex */,
 				1BADBC1B2F73859E00E89B24 /* IMAppTests.xctest */,
@@ -363,6 +382,33 @@
 			productReference = D9E8F70123456789ABCDEF01 /* IMNotificationServiceExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		F1A2B3C4D5E60718293A4B01 /* IMAppMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F1A2B3C4D5E60718293A4B06 /* Build configuration list for PBXNativeTarget "IMAppMac" */;
+			buildPhases = (
+				F1A2B3C4D5E60718293A4B03 /* Sources */,
+				F1A2B3C4D5E60718293A4B04 /* Frameworks */,
+				F1A2B3C4D5E60718293A4B05 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				1BADBC102F73859D00E89B24 /* IMApp */,
+			);
+			name = IMAppMac;
+			packageProductDependencies = (
+				F1A2B3C4D5E60718293A4B11 /* IMClientKit */,
+				F1A2B3C4D5E60718293A4B12 /* RankedSortedMap */,
+				F1A2B3C4D5E60718293A4B13 /* RankedSortedMapSwiftUI */,
+				F1A2B3C4D5E60718293A4B14 /* IMCore */,
+				F1A2B3C4D5E60718293A4B15 /* IMRealtimeProtocol */,
+			);
+			productName = IMAppMac;
+			productReference = F1A2B3C4D5E60718293A4B02 /* IMAppMac.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -418,6 +464,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				F1A2B3C4D5E60718293A4B01 /* IMAppMac */,
 				1BADBC0D2F73859D00E89B24 /* IMApp */,
 				D9E8F70123456789ABCDEF0C /* IMNotificationServiceExtension */,
 				1BADBC1A2F73859E00E89B24 /* IMAppTests */,
@@ -465,6 +512,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		D9E8F70123456789ABCDEF0B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F1A2B3C4D5E60718293A4B05 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -534,6 +588,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		D9E8F70123456789ABCDEF09 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F1A2B3C4D5E60718293A4B03 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -623,7 +684,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -681,7 +742,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -787,7 +848,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.codex.imappTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -808,7 +869,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.codex.imappTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -866,7 +927,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.codex.imappLocalAccountE2ETests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -886,7 +947,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.codex.imappLocalAccountE2ETests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -906,7 +967,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.codex.imappLocalTwoInstallE2ETests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -926,7 +987,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.codex.imappLocalTwoInstallE2ETests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -950,7 +1011,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/IMNotificationServiceExtensionInfo.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -984,7 +1045,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/IMNotificationServiceExtensionInfo.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1005,6 +1066,82 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F1A2B3C4D5E60718293A4B07 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/IMAppMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				IM_ACCOUNT_BASE_URL = "https://localhost:8443";
+				IM_GATEWAY_HOST = localhost;
+				IM_GATEWAY_PORT = 7443;
+				IM_PUSH_ENVIRONMENT = development;
+				INFOPLIST_FILE = Config/IMAppMacInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = iIM;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.stskcxfz.imapp.mac;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		F1A2B3C4D5E60718293A4B08 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/IMAppMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				IM_ACCOUNT_BASE_URL = "https://im.example.com";
+				IM_GATEWAY_HOST = gateway.im.example.com;
+				IM_GATEWAY_PORT = 7443;
+				IM_PUSH_ENVIRONMENT = production;
+				INFOPLIST_FILE = Config/IMAppMacInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = iIM;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.stskcxfz.imapp.mac;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};
@@ -1070,6 +1207,15 @@
 			buildConfigurations = (
 				D9E8F70123456789ABCDEF10 /* Debug */,
 				D9E8F70123456789ABCDEF11 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F1A2B3C4D5E60718293A4B06 /* Build configuration list for PBXNativeTarget "IMAppMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F1A2B3C4D5E60718293A4B07 /* Debug */,
+				F1A2B3C4D5E60718293A4B08 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -1174,6 +1320,31 @@
 			productName = IMCore;
 		};
 		FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMRealtimeProtocol;
+		};
+		F1A2B3C4D5E60718293A4B11 /* IMClientKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */;
+			productName = IMClientKit;
+		};
+		F1A2B3C4D5E60718293A4B12 /* RankedSortedMap */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */;
+			productName = RankedSortedMap;
+		};
+		F1A2B3C4D5E60718293A4B13 /* RankedSortedMapSwiftUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */;
+			productName = RankedSortedMapSwiftUI;
+		};
+		F1A2B3C4D5E60718293A4B14 /* IMCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMCore;
+		};
+		F1A2B3C4D5E60718293A4B15 /* IMRealtimeProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
 			productName = IMRealtimeProtocol;

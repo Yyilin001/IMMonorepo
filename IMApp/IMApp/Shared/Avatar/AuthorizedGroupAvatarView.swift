@@ -25,7 +25,7 @@ struct AuthorizedGroupAvatarView: View {
     var body: some View {
         ZStack {
             if let image = displayed {
-                Image(uiImage: image.image).resizable().scaledToFill()
+                Image(platformImage: image.image).resizable().scaledToFill()
             } else {
                 AvatarPlaceholder(symbol: "person.2.fill", title: fallbackTitle, size: size)
             }

@@ -2,9 +2,14 @@ import Foundation
 import IMClientKit
 import IMCore
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import UniformTypeIdentifiers
 
+#if canImport(UIKit)
 struct LocalMediaShareSheet: UIViewControllerRepresentable {
     let lease: ConversationMediaFileLease
     func makeCoordinator() -> Coordinator { Coordinator(lease: lease) }
@@ -47,3 +52,46 @@ struct LocalMediaShareSheet: UIViewControllerRepresentable {
         }
     }
 }
+#elseif canImport(AppKit)
+struct LocalMediaShareSheet: View {
+    let lease: ConversationMediaFileLease
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("分享或导出文件").font(.headline)
+            Text(lease.fileURL.lastPathComponent).font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                ShareLink(item: lease.fileURL) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                Button("在访达中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([lease.fileURL])
+                }
+                Button("完成") { dismiss() }
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 320)
+        .onDisappear {
+            let released = lease
+            Task { await released.release() }
+        }
+    }
+
+    static func prepareLease(_ original: ConversationMediaFileLease, kind: MediaPresentation.Kind,
+                             contentType: String, displayName: ResourceDisplayName?) async throws -> ConversationMediaFileLease {
+        do {
+            let ext = (UTType(mimeType: contentType) ?? .data).preferredFilenameExtension ?? "dat"
+            let name = try ResourceExportFileName(displayName?.value ?? (title(for: kind) + "." + ext))
+            let exported = try await original.forExport(fileName: name)
+            await original.release()
+            return exported
+        } catch { await original.release(); throw error }
+    }
+
+    private static func title(for kind: MediaPresentation.Kind) -> String {
+        switch kind { case .image: "图片"; case .animatedImage: "动图"; case .video: "视频"; case .audio: "音频"; case .file: "文件" }
+    }
+}
+#endif

@@ -209,13 +209,13 @@ private struct AuthorPresentationPageModifier: ViewModifier {
     @Environment(\.avatarPipeline) private var pipeline
     @Environment(\.authorPresentationPageScope) private var inheritedScope
     @Environment(\.scenePhase) private var phase
-    @State private var scope: AuthorPresentationPageScope
-    init(context: AuthorPresentationPageScope.Context) { _scope = State(initialValue: .init(context: context)) }
+    let context: AuthorPresentationPageScope.Context
+    @State private var scope: AuthorPresentationPageScope?
     @ViewBuilder
     func body(content: Content) -> some View {
         if let inheritedScope, case .list = inheritedScope.context {
             // 资料由前台账号持有。进入房间只增加消息订阅，返回时不销毁资料授权。
-            if let room = scope.context.authorRoomID {
+            if let room = context.authorRoomID {
                 content.task(id: taskKey) {
                     guard phase != .background, let pipeline, !pipeline.isClosed,
                           let authors = pipeline.authors else { return }
@@ -231,11 +231,16 @@ private struct AuthorPresentationPageModifier: ViewModifier {
                 .environment(\.authorPresentationPageScope, scope)
                 // 页面仍挂载时保留原授权期限。切后台只暂停传输和行读取。
                 .task(id: pipeline.map(ObjectIdentifier.init)) {
-                    scope.hide()
+                    let activeScope = scope ?? {
+                        let created = AuthorPresentationPageScope(context: context)
+                        scope = created
+                        return created
+                    }()
+                    activeScope.hide()
                     guard let pipeline, !pipeline.isClosed else { return }
-                    await scope.run(pipeline: pipeline)
+                    await activeScope.run(pipeline: pipeline)
                 }
-                .onDisappear { scope.hide() }
+                .onDisappear { scope?.hide() }
         }
     }
     private var taskKey: TaskKey {

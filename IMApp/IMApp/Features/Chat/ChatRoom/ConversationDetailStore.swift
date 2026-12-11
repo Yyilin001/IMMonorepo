@@ -2,7 +2,6 @@ import Foundation
 import IMClientKit
 import IMCore
 import Observation
-import UIKit
 
 @MainActor
 @Observable
@@ -1257,7 +1256,7 @@ final class ConversationDetailStore {
                     else { continue }
                     try Task.checkCancellation()
                     guard generation == refreshGeneration else { return }
-                    let cost = image.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                    let cost = image.image.estimatedMemoryBytes
                     guard retainedImagePreviewBytes + cost <= 16 * 1_024 * 1_024 else { return }
                     retainImagePreview(image, for: media.mediaID)
                     setImagePreviewState(.downloaded(file), for: media.mediaID)
@@ -1268,29 +1267,30 @@ final class ConversationDetailStore {
     }
 
     // Owned by this conversation; pending and confirmed rows have different lifetimes.
-    @ObservationIgnored private let outgoingPreviews: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let outgoingPreviews: NSCache<NSString, PlatformImage> = {
+        let cache = NSCache<NSString, PlatformImage>()
         cache.totalCostLimit = 24 * 1024 * 1024
         cache.countLimit = 32
         return cache
     }()
 
-    func rememberOutgoingPreview(_ image: UIImage, for mediaID: MediaID) {
-        guard let pixels = image.cgImage else { return }
-        outgoingPreviews.setObject(image, forKey: mediaID.rawValue as NSString, cost: pixels.bytesPerRow * pixels.height)
+    func rememberOutgoingPreview(_ image: PlatformImage, for mediaID: MediaID) {
+        let cost = image.estimatedMemoryBytes
+        guard cost > 0 else { return }
+        outgoingPreviews.setObject(image, forKey: mediaID.rawValue as NSString, cost: cost)
     }
 
-    func outgoingPreview(for mediaID: MediaID) -> UIImage? {
+    func outgoingPreview(for mediaID: MediaID) -> PlatformImage? {
         outgoingPreviews.object(forKey: mediaID.rawValue as NSString)
     }
 
     private var retainedImagePreviewBytes: Int {
-        initialImagePreviews.values.reduce(0) { $0 + ($1.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0) }
+        initialImagePreviews.values.reduce(0) { $0 + $1.image.estimatedMemoryBytes }
     }
 
     private func retainImagePreview(_ image: SendableImage, for mediaID: MediaID) {
         let seedBudget = 16 * 1_024 * 1_024
-        let cost = image.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        let cost = image.image.estimatedMemoryBytes
         setInitialImagePreview(nil, for: mediaID)
         while retainedImagePreviewBytes + cost > seedBudget || initialImagePreviews.count >= 32 {
             guard let oldest = initialImagePreviews.keys.first else { break }
@@ -1335,7 +1335,7 @@ final class ConversationDetailStore {
         setInitialImagePreview(nil, for: file.mediaID)
     }
 
-    func originalImage(_ media: MediaReference, from message: ConversationMessageItem) async -> UIImage? {
+    func originalImage(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
         await downloadMedia(media, from: message)
         guard case .downloaded(let file) = mediaDownloadState(for: media), let mediaThumbnails else { return nil }
         do {

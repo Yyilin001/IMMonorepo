@@ -1,12 +1,11 @@
 import Foundation
 import Observation
-import UIKit
 
 /// Owns the bounded thumbnail state for one staged group-avatar draft row.
 @MainActor
 @Observable
 final class GroupAvatarDraftPreviewModel {
-    private(set) var preview: UIImage?
+    private(set) var preview: PlatformImage?
 
     func load(image: StagedConversationAttachment, cache: LocalMediaThumbnailCache,
               store: GroupAvatarManagementStore) async {

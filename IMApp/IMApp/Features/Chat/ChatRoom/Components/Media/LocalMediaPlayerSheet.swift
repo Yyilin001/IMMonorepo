@@ -4,7 +4,6 @@ import IMClientKit
 import IMCore
 import Observation
 import SwiftUI
-import UIKit
 
 @MainActor
 struct LocalMediaPlayerSheet: View {
@@ -42,7 +41,7 @@ struct LocalMediaPlayerSheet: View {
             }
             .accessibilityIdentifier(accessibilityIdentifier)
             .navigationTitle(kind == .video ? "视频" : "音频")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

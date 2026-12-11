@@ -2,7 +2,6 @@ import Foundation
 import IMClientKit
 import IMCore
 import SwiftUI
-import UIKit
 
 struct GroupAvatarManagementView: View {
     @State private var cropPath = NavigationPath()
@@ -56,7 +55,7 @@ struct GroupAvatarManagementView: View {
             .groupedPageSurface()
             .refreshable { store.refresh() }
             .navigationTitle("群头像")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }.accessibilityIdentifier("im.group.avatar.done")
@@ -144,7 +143,7 @@ private struct GroupAvatarDraftRow: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if let preview = model.preview {
-                    Image(uiImage: preview).resizable().scaledToFill()
+                    Image(platformImage: preview).resizable().scaledToFill()
                         .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 12))
                         .accessibilityLabel("头像草稿预览")
                 }

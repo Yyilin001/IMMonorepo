@@ -37,7 +37,7 @@ struct ProfileNicknameEditor: View {
                 }
             }
             .groupedPageSurface()
-            .navigationTitle("修改昵称").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("修改昵称").platformInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(store.isSaving) }
                 ToolbarItem(placement: .confirmationAction) {

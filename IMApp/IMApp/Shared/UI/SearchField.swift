@@ -18,7 +18,7 @@ struct SearchField: View {
                 .focused($isFocused)
                 .textFieldStyle(.plain)
                 .font(.body).foregroundStyle(.primary).lineLimit(1)
-                .textInputAutocapitalization(.never)
+                .platformAutocapitalizationDisabled()
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .accessibilityLabel(title)

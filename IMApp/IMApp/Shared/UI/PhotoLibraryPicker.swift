@@ -7,7 +7,6 @@ import PhotosUI
 import os
 import SwiftUI
 import UniformTypeIdentifiers
-import UIKit
 
 struct PhotoLibraryImage: Transferable, Sendable {
     enum ImportError: Error, Equatable { case tooLarge, unreadable }
@@ -107,7 +106,7 @@ struct PhotoLibraryImage: Transferable, Sendable {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 160
               ] as CFDictionary), !Task.isCancelled else { return nil }
-        return .init(image: UIImage(cgImage: image))
+        return .init(image: PlatformImage.from(cgImage: image))
     }
 }
 

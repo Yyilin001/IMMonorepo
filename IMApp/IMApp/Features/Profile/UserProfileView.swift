@@ -4,10 +4,16 @@ import Observation
 import SwiftUI
 
 /// Shared navigation and actions; profile pixels still use the caller's authorized context.
-struct UserInteractionContext {
+struct UserInteractionContext: Equatable {
     let contacts: ContactsStore
     let conversations: ConversationListStore
     let navigation: RootNavigationStore
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.contacts === rhs.contacts
+            && lhs.conversations === rhs.conversations
+            && lhs.navigation === rhs.navigation
+    }
 }
 private struct UserInteractionContextKey: EnvironmentKey {
     static let defaultValue: UserInteractionContext? = nil
@@ -249,13 +255,15 @@ struct UserProfileSheet: View {
                 }
             }
             .groupedPageSurface()
+            #if os(iOS)
             .listRowSpacing(0)
             .listSectionSpacing(22)
+            #endif
             .navigationTitle("用户资料")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineNavigationTitle()
             .toolbar {
                 if usesNavigationStack { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-                ToolbarItem(placement: .topBarTrailing) { Button("刷新", systemImage: "arrow.clockwise") { Task { await actions?.refresh() } } }
+                ToolbarItem(placement: .platformTopBarTrailing) { Button("刷新", systemImage: "arrow.clockwise") { Task { await actions?.refresh() } } }
             }
             .confirmationDialog(confirmation == .userBlock(.block) ? "屏蔽此人？" : "删除好友？", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
                 Button(confirmation == .userBlock(.block) ? "屏蔽" : "删除好友", role: .destructive) {

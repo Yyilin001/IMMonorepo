@@ -3,7 +3,9 @@ import IMClientKit
 import IMCore
 import Observation
 import OSLog
+#if canImport(UIKit)
 import UIKit
+#endif
 import UserNotifications
 
 private extension DeviceRevocationStore {
@@ -864,7 +866,11 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
     }
 
     private static func deviceRegistrationMetadata() -> ClientDeviceRegistrationMetadata {
+        #if canImport(UIKit)
         .init(deviceName: UIDevice.current.name, platform: UIDevice.current.model)
+        #else
+        .init(deviceName: Host.current().localizedName ?? "Mac", platform: "macOS")
+        #endif
     }
 
     private func beginAuthenticationAttempt() -> UInt64 {
@@ -945,6 +951,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
                 try await realtime.mediaCacheMaintenance.close()
             }
             try await clientSession.adoptAccount(realtime.accountRuntime, store: localStore)
+            #if os(iOS)
             let backgroundTransfers=try await BackgroundTransferCoordinator.native(store:localStore,
                 scheduler:realtime.accountRuntime.scheduler,resources:resourceCenter,activationID:realtime.accountRuntime.ownerID,
                 diagnostics:realtime.accountRuntime.networkDiagnostics)
@@ -956,6 +963,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
             activation.onDiscard { await backgroundDownloads.close() }
             try await backgroundDownloads.initialize()
             try await realtime.mediaCacheMaintenance.attachBackgroundDownloads(backgroundDownloads)
+            #endif
             try Task.checkCancellation()
             try await authSession.requireAuthenticatedEpoch(authEpoch)
             try await realtime.mediaCacheMaintenance.performMaintenance()
@@ -1253,12 +1261,14 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
             await realtime.accountRuntime.startActivity(id: "resourceTransfers") {
                 try await realtime.resourceTransfers.runRecovery()
             }
+            #if os(iOS)
             await realtime.accountRuntime.startActivity(id:"backgroundByteTransfers") {
                 try await backgroundTransfers.run()
             }
             await realtime.accountRuntime.startActivity(id: "backgroundDownloads") {
                 try await backgroundDownloads.run()
             }
+            #endif
             await realtime.accountRuntime.startActivity(id: "resourceDownloadRecovery") {
                 try await realtime.mediaCacheMaintenance.runRecovery()
             }
@@ -1742,11 +1752,15 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
 /// Emits no Notification or bearer across isolation; the account activity owns its lifetime.
 private final class InvitationUnlockWakeups:@unchecked Sendable {
     let stream:AsyncStream<Void>
-    private let token:any NSObjectProtocol
+    private let token:(any NSObjectProtocol)?
     init() {
         let pair=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
         stream=pair.stream
+        #if canImport(UIKit)
         token=NotificationCenter.default.addObserver(forName:UIApplication.protectedDataDidBecomeAvailableNotification,object:nil,queue:nil) {_ in pair.continuation.yield(())}
+        #else
+        token=nil
+        #endif
     }
-    deinit {NotificationCenter.default.removeObserver(token)}
+    deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 }
