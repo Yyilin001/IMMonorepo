@@ -89,9 +89,15 @@ enum GatewayRuntime {
         let environment = ProcessRuntimeEnvironment()
         do {
             let configuration = try GatewayRuntimeConfiguration(environment: environment)
+            let hostsRooms: Bool?
+            switch configuration.nodeRole {
+            case .all: hostsRooms = nil
+            case .gateway: hostsRooms = false
+            case .roomCore: hostsRooms = true
+            }
             // The same process identity tags SQL sessions and Room activation.
             let actorConfiguration = try RoomActorApplicationConfiguration(
-                environment: environment, hostsRooms: nil,
+                environment: environment, hostsRooms: hostsRooms,
                 configuredShardIDs: configuration.fixedStorage.roomShardIDs,
                 batchWaitMilliseconds: Int64(max(configuration.roomTurnBatchMaximumDelayMilliseconds,
                     configuration.readReceiptBatchMaximumDelayMilliseconds)))
@@ -125,11 +131,21 @@ enum GatewayRuntime {
     ) async throws {
         let server = composition.server
         // TLS 服务关闭后若后续停机失败，不能再次关闭它。
-        var serverIsShutdown = false
+        var serverIsShutdown = server == nil
         do {
-            do { try await server.bind() }
-            catch { throw StagedOperationalError(stage: "gateway_tls_bind", error: error) }
-            logger.notice("IM TLS gateway bound", metadata: ["host": "\(configuration.tls.host)", "port": "\(configuration.tls.port)"])
+            if let server {
+                do { try await server.bind() }
+                catch { throw StagedOperationalError(stage: "gateway_tls_bind", error: error) }
+                logger.notice("IM TLS gateway bound", metadata: [
+                    "host": "\(configuration.tls.host)",
+                    "port": "\(configuration.tls.port)",
+                    "role": "\(configuration.nodeRole.rawValue)"
+                ])
+            } else {
+                logger.notice("IM Room Core started without external client TLS listener", metadata: [
+                    "role": "\(configuration.nodeRole.rawValue)"
+                ])
+            }
 
             do {
                 try await HTTPService.withRunning(infrastructure.application, logger: logger,
@@ -146,11 +162,16 @@ enum GatewayRuntime {
                         let connectionRegistry = composition.connectionRegistry
                         async let leaseRenewals: Void = connectionRegistry.stopLivePresenceRenewals()
                         await composition.actorRealtime.closeRecoveryAdmission()
-                        let connectionDrainError = await drainConnections(
-                            server: server,
-                            timeout: .milliseconds(configuration.shutdownGraceMilliseconds),
-                            logger: logger
-                        )
+                        let connectionDrainError: (any Error)?
+                        if let server {
+                            connectionDrainError = await drainConnections(
+                                server: server,
+                                timeout: .milliseconds(configuration.shutdownGraceMilliseconds),
+                                logger: logger
+                            )
+                        } else {
+                            connectionDrainError = nil
+                        }
                         await leaseRenewals
                         let listenerShutdownError = await stopAcceptingAndDrainWorkers(
                             composition: composition,
@@ -160,7 +181,9 @@ enum GatewayRuntime {
                         )
                         await composition.shutdownAuthorPresentations(logger: logger)
                         await shutdownPresenceAndAuxiliaryServices(composition: composition, logger: logger)
-                        try await shutdownTLS(server: server, logger: logger)
+                        if let server {
+                            try await shutdownTLS(server: server, logger: logger)
+                        }
                         serverIsShutdown = true
                         try await stopRoomActors(composition: composition, logger: logger)
                         if let connectionDrainError {
@@ -190,7 +213,7 @@ enum GatewayRuntime {
                 throw StagedOperationalError(stage: "gateway_http_runtime", error: error)
             }
         } catch {
-            if !serverIsShutdown {
+            if !serverIsShutdown, let server {
                 _ = await drainConnections(
                     server: server,
                     timeout: .milliseconds(configuration.shutdownGraceMilliseconds),
@@ -198,7 +221,7 @@ enum GatewayRuntime {
                 )
             }
             await composition.shutdownAuthorPresentations(logger: logger)
-            if !serverIsShutdown { try await shutdownTLS(server: server, logger: logger) }
+            if !serverIsShutdown, let server { try await shutdownTLS(server: server, logger: logger) }
             throw error
         }
     }
@@ -241,9 +264,11 @@ enum GatewayRuntime {
     ) async -> (any Error)? {
         // 再次关闭监听是幂等的，也保留首次关闭错误以便最终报告。
         var listenerShutdownError: (any Error)?
-        do { try await composition.server.stopAccepting() }
-        catch { listenerShutdownError = error }
-        logger.notice("IM public listener closed")
+        if let server = composition.server {
+            do { try await server.stopAccepting() }
+            catch { listenerShutdownError = error }
+            logger.notice("IM public listener closed")
+        }
 
         workers.cancelAll()
         let drained = await workers.drain(

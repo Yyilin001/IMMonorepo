@@ -941,6 +941,20 @@ struct GatewayRuntimeConfigurationTests {
     @Test("message pipeline and Unix transport are bounded and keep canonical shard identity")
     func messagePipelineConfiguration() throws {
         let defaults = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(runtimeValues))
+        #expect(defaults.nodeRole == .all)
+        for (raw, expected) in [("all", GatewayNodeRole.all), ("gateway", .gateway), ("room-core", .roomCore), ("room_core", .roomCore)] {
+            var values = runtimeValues
+            values["IM_NODE_ROLE"] = raw
+            let config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+            #expect(config.nodeRole == expected)
+        }
+        do {
+            var values = runtimeValues
+            values["IM_NODE_ROLE"] = "invalid-role"
+            #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_NODE_ROLE")) {
+                _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+            }
+        }
         #expect(defaults.messageWritePipelineDepth == 2)
         #expect(defaults.durableSendSchedulingConfiguration().maximumCrossRoomMessages == 32)
         #expect(defaults.durableSendSchedulingConfiguration().crossRoomLingerMilliseconds == 0)

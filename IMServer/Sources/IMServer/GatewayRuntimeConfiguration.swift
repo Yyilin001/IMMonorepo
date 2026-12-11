@@ -59,7 +59,14 @@ public struct APNSRuntimeConfiguration: Sendable {
 ///
 /// 对凭据、帧/队列上限或容量策略刻意不提供开发默认值：
 /// 一个不完整的部署必须在打开公开端口之前失败。
+public enum GatewayNodeRole: String, Equatable, Sendable {
+    case all
+    case gateway
+    case roomCore = "room-core"
+}
+
 public struct GatewayRuntimeConfiguration: Sendable {
+    public let nodeRole: GatewayNodeRole
     /// 窗口模式下读者不再钉住日志下界的默认宽限秒数（30 天）。
     ///
     /// 只在部署显式选择 `window` 模式时生效；默认的 `permanent` 模式不裁剪任何历史。
@@ -305,6 +312,16 @@ public struct GatewayRuntimeConfiguration: Sendable {
     init(environment: any RuntimeEnvironment, allocatedCPUCount: Int) throws {
         let cpus = max(1, allocatedCPUCount)
         self.allocatedCPUCount = cpus
+        switch Self.optional("IM_NODE_ROLE", environment: environment)?.lowercased() {
+        case nil, "all":
+            nodeRole = .all
+        case "gateway":
+            nodeRole = .gateway
+        case "room-core", "room_core", "roomcore":
+            nodeRole = .roomCore
+        default:
+            throw GatewayRuntimeConfigurationError.invalid("IM_NODE_ROLE")
+        }
         databaseURL = try requiredEnvironmentValue("IM_DATABASE_URL", environment: environment)
         roomCDCDatabaseURL = Self.optional("IM_ROOM_CDC_DATABASE_URL", environment: environment) ?? databaseURL
         if let raw = Self.optional("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON", environment: environment) {

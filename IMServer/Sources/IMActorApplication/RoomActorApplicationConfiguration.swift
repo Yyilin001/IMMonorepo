@@ -55,10 +55,32 @@ public struct RoomActorApplicationConfiguration: Sendable {
                 configuredShardIDs: Set<String>, batchWaitMilliseconds: Int64 = 2) throws {
         guard let path = environment.value(for: "IM_ROOM_ACTOR_CONFIGURATION_FILE"),
               !path.isEmpty else { throw RoomActorApplicationConfigurationError.missingConfiguration }
+        let idleTimeoutMilliseconds: Int64
+        if let raw = environment.value(for: "IM_ROOM_IDLE_TIMEOUT_MS")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            guard let parsed = Int64(raw), (1_000...3_600_000).contains(parsed) else {
+                throw RoomActorApplicationConfigurationError.invalidConfiguration
+            }
+            idleTimeoutMilliseconds = parsed
+        } else {
+            idleTimeoutMilliseconds = 300_000
+        }
+        let idleEvictSubscribedAfterMilliseconds: Int64?
+        if let raw = environment.value(for: "IM_ROOM_IDLE_EVICT_SUBSCRIBED_AFTER_MS")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            guard let parsed = Int64(raw), parsed == 0 || (1_000...86_400_000).contains(parsed) else {
+                throw RoomActorApplicationConfigurationError.invalidConfiguration
+            }
+            idleEvictSubscribedAfterMilliseconds = parsed > 0 ? parsed : nil
+        } else {
+            idleEvictSubscribedAfterMilliseconds = nil
+        }
         let bytes = try Self.readFile(path, maximumBytes: 1_048_576)
         try self.init(document: ServerJSON.decode(Document.self, from: bytes),
                       hostsRooms: hostsRooms, configuredShardIDs: configuredShardIDs,
-                      batchWaitMilliseconds: batchWaitMilliseconds)
+                      batchWaitMilliseconds: batchWaitMilliseconds,
+                      idleTimeoutMilliseconds: idleTimeoutMilliseconds,
+                      idleEvictSubscribedAfterMilliseconds: idleEvictSubscribedAfterMilliseconds)
         configurationPath = path
     }
 
@@ -119,7 +141,9 @@ public struct RoomActorApplicationConfiguration: Sendable {
     }
 
     init(document: Document, hostsRooms: Bool?, configuredShardIDs: Set<String>,
-         batchWaitMilliseconds: Int64 = 2) throws {
+         batchWaitMilliseconds: Int64 = 2,
+         idleTimeoutMilliseconds: Int64 = 300_000,
+         idleEvictSubscribedAfterMilliseconds: Int64? = nil) throws {
         let cpu = max(1, GatewayRuntimeConfiguration.effectiveCPUCount)
         let rpcThreads = document.threadPoolSize ?? min(8, (cpu + 1) / 2)
         guard !document.name.isEmpty, document.name.utf8.count <= 128,
@@ -237,7 +261,9 @@ public struct RoomActorApplicationConfiguration: Sendable {
         let coldCPU = min(8, cpu)
         let runtime = try RoomRuntimeConfiguration(maximumActiveRooms: roomCapacity,
             maximumConcurrentRestores: min(roomCapacity, 4 * coldCPU),
-            maximumConcurrentResolutions: 16 * coldCPU, batchWaitMilliseconds: batchWaitMilliseconds)
+            maximumConcurrentResolutions: 16 * coldCPU, batchWaitMilliseconds: batchWaitMilliseconds,
+            idleTimeoutMilliseconds: idleTimeoutMilliseconds,
+            idleEvictSubscribedAfterMilliseconds: idleEvictSubscribedAfterMilliseconds)
 
         guard let placement = document.policyPlacement else {
             throw RoomActorApplicationConfigurationError.invalidConfiguration

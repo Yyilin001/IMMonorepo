@@ -846,10 +846,10 @@ actor RoomClusterPeer {
         let host = descriptor.identity
         // Amortize the control round-trip over the workers actually assigned
         // to RPC. The authenticated Core remains the only issuer of capacity.
-        let items = UInt64(max(1, min(configuration.maximumActivationWaitersPerHost, system.settings.threadPoolSize * 128)))
+        let items = UInt64(max(1, min(configuration.maximumActivationWaitersPerHost, system.settings.threadPoolSize * 512)))
         let demand = RoomSendCost(requests: max(items, cost.requests), bytes: max(items * 2048, cost.bytes))
         var waited = false
-        let waitUntil = min(deadline, .now + .milliseconds(25))
+        let waitUntil = min(deadline, .now + .milliseconds(100))
         while accepting, !Task.isCancelled, ContinuousClock.now < waitUntil {
             guard var live = sessions[host], live.grant.sessionID == id else { throw RoomCallFailure.notAccepted(.unavailable) }
             if try live.sendWindow.available.covers(cost) {
@@ -857,7 +857,7 @@ actor RoomClusterPeer {
                 live.lastSend = .now
                 let left = try live.sendWindow.available
                 sessions[host] = live
-                if (left.requests <= demand.requests / 4 || left.bytes <= demand.bytes / 4), live.nextControl <= .now {
+                if (left.requests <= demand.requests / 2 || left.bytes <= demand.bytes / 2), live.nextControl <= .now {
                     _ = control(descriptor, id: id, demand: demand, idle: false, deadline: deadline)
                 }
                 scheduleIdleWindowReturn(descriptor, id: id)

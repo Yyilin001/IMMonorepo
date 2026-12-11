@@ -863,17 +863,30 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
                     scheduleIdleProbe(entry, at: next)
                     continue
                 }
-                let cutoff = clock.now - grace
+                var effectiveCutoff = clock.now - grace
                 probe?.finish(); probe = nil
                 if let check = entry.executor?.hasLiveSubscriptions, await check() {
-                    if entries[entry.roomID] === entry, entry.phase == .ready {
-                        subscriptionBlockedAtLastProbe.insert(entry.generation)
-                        scheduleIdleProbe(entry, at: clock.now + configuration.idleTimeout.duration)
+                    if let subscribedTTL = configuration.idleEvictSubscribedAfter?.duration {
+                        let subscribedDeadline = lane.idleDeadline(timeout: subscribedTTL)
+                        if subscribedDeadline > clock.now {
+                            if entries[entry.roomID] === entry, entry.phase == .ready {
+                                subscriptionBlockedAtLastProbe.insert(entry.generation)
+                                scheduleIdleProbe(entry, at: subscribedDeadline)
+                            }
+                            probe = SynchronousActorTurnProbe.start("host_idle_scan")
+                            continue
+                        }
+                        effectiveCutoff = min(effectiveCutoff, clock.now - subscribedTTL)
+                    } else {
+                        if entries[entry.roomID] === entry, entry.phase == .ready {
+                            subscriptionBlockedAtLastProbe.insert(entry.generation)
+                            scheduleIdleProbe(entry, at: clock.now + configuration.idleTimeout.duration)
+                        }
+                        probe = SynchronousActorTurnProbe.start("host_idle_scan")
+                        continue
                     }
-                    probe = SynchronousActorTurnProbe.start("host_idle_scan")
-                    continue
                 }
-                let claimed = await lane.beginIdleDrain(ifLastActivityAtOrBefore: cutoff)
+                let claimed = await lane.beginIdleDrain(ifLastActivityAtOrBefore: effectiveCutoff)
                 probe = SynchronousActorTurnProbe.start("host_idle_scan")
                 guard entries[entry.roomID] === entry, entry.phase == .ready else { continue }
                 if claimed {

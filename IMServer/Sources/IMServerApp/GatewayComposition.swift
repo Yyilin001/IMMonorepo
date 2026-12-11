@@ -21,7 +21,7 @@ import Vapor
 /// 监听端口绑定和 Worker 轮询由 `GatewayRuntime.runServices` 稍后执行。
 /// 装配失败先排空作者资料工作与 TLS，再排空 Actor 和已创建的辅助服务。
 struct GatewayComposition {
-    let server: TLSGatewayServer
+    let server: TLSGatewayServer?
     let actors: RoomActorApplication
     let actorConfiguration: RoomActorApplicationConfiguration
     let connectionRegistry: DeviceConnectionRegistry
@@ -252,13 +252,19 @@ struct GatewayComposition {
             )
             clusterPresenceRegistration = commands.clusterPresenceRegistration
             // 7. 创建每条连接所需的会话工厂和 TLS 服务对象。构造期间加载 TLS 配置、
-            // 创建 NIO 事件循环；公网端口直到 runServices 调用 server.bind() 才绑定。
-            let server = try GatewayTransportAssembly.build(
-                configuration: configuration,
-                prepared: prepared,
-                handler: commands.handler,
-                authors: authorPresentations
-            )
+            // 创建 NIO 事件循环；公网端口直到 runServices 调用 server?.bind() 才绑定。
+            // 纯 room-core 节点不暴露客户端 TLS 端口，仅通过内部 mTLS 集群端口服务 Gateway。
+            let server: TLSGatewayServer?
+            if configuration.nodeRole == .roomCore {
+                server = nil
+            } else {
+                server = try GatewayTransportAssembly.build(
+                    configuration: configuration,
+                    prepared: prepared,
+                    handler: commands.handler,
+                    authors: authorPresentations
+                )
+            }
             constructedServer = server
             // 8. 在 TLS 接受连接前初始化本机设备撤销游标。
             // 新命名的副本尚无活动连接。客户端认证前先记录当前撤销水位，

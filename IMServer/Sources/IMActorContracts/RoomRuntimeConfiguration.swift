@@ -23,6 +23,9 @@ public struct RoomRuntimeConfiguration: Equatable, Sendable {
     /// mode remains available for controlled comparisons, without extra queues.
     public let durableSendCollectionWindowEnabled: Bool
     public let idleTimeout: ActorMilliseconds
+    /// Optional idle passivation threshold for rooms that still have passive online
+    /// subscribers but zero recent turn/write activity. `nil` keeps subscribed rooms pinned.
+    public let idleEvictSubscribedAfter: ActorMilliseconds?
     public let drainTimeout: ActorMilliseconds
     public let reservationTimeout: ActorMilliseconds
 
@@ -31,7 +34,7 @@ public struct RoomRuntimeConfiguration: Equatable, Sendable {
         maximumConcurrentRestores: Int = 32,
         maximumActivationWaitersPerRoom: Int = 256,
         maximumPendingActivations: Int = 1_024,
-        maximumActivationWaitersPerHost: Int = 4_096,
+        maximumActivationWaitersPerHost: Int = 16_384,
         maximumConcurrentResolutions: Int = 128,
         maximumQueuedCommandsPerRoom: Int = 256,
         maximumQueuedBytesPerRoom: Int = 4 * 1_024 * 1_024,
@@ -47,6 +50,7 @@ public struct RoomRuntimeConfiguration: Equatable, Sendable {
         batchWaitMilliseconds: Int64 = 2,
         durableSendCollectionWindowEnabled: Bool = false,
         idleTimeoutMilliseconds: Int64 = 300_000,
+        idleEvictSubscribedAfterMilliseconds: Int64? = nil,
         drainTimeoutMilliseconds: Int64 = 60_000,
         reservationTimeoutMilliseconds: Int64 = 15_000
     ) throws {
@@ -89,6 +93,7 @@ public struct RoomRuntimeConfiguration: Equatable, Sendable {
         let call = try ActorMilliseconds(callTimeoutMilliseconds)
         let batch = try ActorMilliseconds(batchWaitMilliseconds)
         let idle = try ActorMilliseconds(idleTimeoutMilliseconds)
+        let idleSubscribed = try idleEvictSubscribedAfterMilliseconds.map { try ActorMilliseconds($0) }
         let drain = try ActorMilliseconds(drainTimeoutMilliseconds)
         let reservation = try ActorMilliseconds(reservationTimeoutMilliseconds)
         guard batch < transaction, transaction <= call,
@@ -115,6 +120,7 @@ public struct RoomRuntimeConfiguration: Equatable, Sendable {
         self.batchWait = batch
         self.durableSendCollectionWindowEnabled = durableSendCollectionWindowEnabled
         self.idleTimeout = idle
+        self.idleEvictSubscribedAfter = idleSubscribed
         self.drainTimeout = drain
         self.reservationTimeout = reservation
     }

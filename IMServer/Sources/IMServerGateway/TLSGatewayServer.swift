@@ -350,6 +350,25 @@ public final class TLSGatewayServer {
                 ChannelOptions.socketOption(.so_reuseaddr),
                 value: 1
             )
+            // 面向十万～百万级长连接压缩单连接常驻内存：
+            // 初始 1 KiB 接收缓冲覆盖常规 IM 帧与心跳，大帧按需自适应扩至 16 KiB 并自动回缩；
+            // 同步收敛 socket 读写缓冲与写水位，降低用户态与内核 sk_buff 占用。
+            .childChannelOption(
+                ChannelOptions.recvAllocator,
+                value: AdaptiveRecvByteBufferAllocator(minimum: 512, initial: 1_024, maximum: 16_384)
+            )
+            .childChannelOption(
+                ChannelOptions.socketOption(.so_rcvbuf),
+                value: 32_768
+            )
+            .childChannelOption(
+                ChannelOptions.socketOption(.so_sndbuf),
+                value: 32_768
+            )
+            .childChannelOption(
+                ChannelOptions.writeBufferWaterMark,
+                value: ChannelOptions.Types.WriteBufferWaterMark(low: 4_096, high: 32_768)
+            )
             .childChannelInitializer { channel in
                 guard admission.acquire() else {
                     transportMetrics.connectionRejected(reason: .connectionLimit)

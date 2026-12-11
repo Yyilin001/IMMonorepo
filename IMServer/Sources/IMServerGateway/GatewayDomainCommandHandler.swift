@@ -386,9 +386,12 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             await telemetry.record(.messageSendInternalFailure(command: command,
                 disposition: deferred.disposition, reason: messageFailureReason(deferred.reason)))
             let isCapacityRejection = deferred.reason == .overloaded || deferred.reason == .roomCapacityExhausted
+            let retryAfterMilliseconds: UInt64? = command == .submit && isCapacityRejection
+                ? UInt64.random(in: 300...800)
+                : nil
             let hint = try MessageOperationRetryHint(identity: deferred.identity,
                 fingerprint: deferred.fingerprint, reason: .admissionUnavailable,
-                retryAfterMilliseconds: command == .submit && isCapacityRejection ? 2_000 : nil)
+                retryAfterMilliseconds: retryAfterMilliseconds)
             var response = IMEnvelope()
             response.messageSendOperationResult = try MessageSendOperationWireCodec.encode(result: .deferred(hint))
             return response
