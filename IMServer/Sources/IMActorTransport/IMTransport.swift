@@ -112,7 +112,9 @@ public final class IMTransport: Sendable {
               configuration.shutdownTimeout > .zero,
               configuration.maximumExecutingBytes >= configuration.maximumFrameBytes else { throw IMActorError.invalidConfiguration }
         if configuration.tls == nil {
-            guard Self.isLoopback(configuration.node.endpoint.host) else { throw IMActorError.invalidConfiguration }
+            guard Self.isLoopback(configuration.node.endpoint.host) || Self.plaintextTrustedVPCEnabled else {
+                throw IMActorError.invalidConfiguration
+            }
         }
         self.configuration = configuration; self.receive = receive; self.peerChanged = peerChanged
         self.referenceRetired = referenceRetired; self.connectionFailed = connectionFailed
@@ -132,6 +134,11 @@ public final class IMTransport: Sendable {
         }
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: configuration.threadCount)
     }
+    private static let plaintextTrustedVPCEnabled: Bool = {
+        ProcessInfo.processInfo.environment["IM_CLUSTER_TRANSPORT_SECURITY"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "plaintext_trusted_vpc"
+    }()
     static func isLoopback(_ host: String) -> Bool { host == "127.0.0.1" || host == "::1" || host == "localhost" }
 
     public func start() async throws {
@@ -229,7 +236,9 @@ public final class IMTransport: Sendable {
         } onCancel: { waiter.finish(.failure(IMActorError.cancelled)) }
     }
     private func connect(endpoint: IMEndpoint, lane: IMTrafficClass) async throws -> IMConnection {
-        guard configuration.tls != nil || Self.isLoopback(endpoint.host) else { throw IMActorError.forbidden }
+        guard configuration.tls != nil || Self.isLoopback(endpoint.host) || Self.plaintextTrustedVPCEnabled else {
+            throw IMActorError.forbidden
+        }
         let holder = Mutex<IMConnection?>(nil)
         let channel = try await ClientBootstrap(group: group)
             .connectTimeout(configuration.handshakeTimeout)

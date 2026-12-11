@@ -432,31 +432,45 @@ public actor RoomTurnLane<Request: Sendable, Response: Sendable> {
                     entry.request.map { .init(ordinal: entry.ordinal, request: $0, deadline: entry.deadline) }
                 }
             )
-            let operationIDs = executing.compactMap { entry -> String? in
-                guard let request = entry.request as? RoomRequest,
-                      case .messaging(.sendOperation(let command)) = request else { return nil }
-                return try? command.identity.operation.rawOperationID
+            let trace: SendPathTrace?
+            if SendPathTrace.enabled {
+                let operationIDs = executing.compactMap { entry -> String? in
+                    guard let request = entry.request as? RoomRequest,
+                          case .messaging(.sendOperation(let command)) = request else { return nil }
+                    return try? command.identity.operation.rawOperationID
+                }
+                trace = SendPathTrace.shouldCollect(operations: operationIDs) && !operationIDs.isEmpty
+                    ? SendPathTrace(operations: operationIDs, segment: "room_actor") : nil
+            } else {
+                trace = nil
             }
-            let trace = SendPathTrace.shouldCollect(operations: operationIDs) && !operationIDs.isEmpty
-                ? SendPathTrace(operations: operationIDs, segment: "room_actor") : nil
-            let dispatchedAt = clock.now
-            trace?.record("room_queue_wait", from: head.admittedAt, to: dispatchedAt)
-            // Split only the actual startup overlap. The remainder includes
-            // preceding turns, barriers and optional collection; it is not
-            // assumed to be actor scheduling delay.
-            let startupEnd = min(dispatchedAt, max(head.admittedAt, consumerStartedAt ?? head.admittedAt))
-            let startupBegin = min(startupEnd, max(head.admittedAt, consumerRequestedAt ?? head.admittedAt))
-            trace?.record("room_consumer_start_wait", from: startupBegin, to: startupEnd)
-            trace?.record("room_queue_before_consumer_request", from: head.admittedAt, to: startupBegin)
-            trace?.record("room_queue_after_consumer_start", from: startupEnd, to: dispatchedAt)
-            trace?.mark("turn_execute_dispatch")
-            let completion = await RoomTurnScope.$roomID.withValue(token.roomID) {
-                await SendPathTrace.$current.withValue(trace) { await execute(turn) }
+            if let trace {
+                let dispatchedAt = clock.now
+                trace.record("room_queue_wait", from: head.admittedAt, to: dispatchedAt)
+                // Split only the actual startup overlap. The remainder includes
+                // preceding turns, barriers and optional collection; it is not
+                // assumed to be actor scheduling delay.
+                let startupEnd = min(dispatchedAt, max(head.admittedAt, consumerStartedAt ?? head.admittedAt))
+                let startupBegin = min(startupEnd, max(head.admittedAt, consumerRequestedAt ?? head.admittedAt))
+                trace.record("room_consumer_start_wait", from: startupBegin, to: startupEnd)
+                trace.record("room_queue_before_consumer_request", from: head.admittedAt, to: startupBegin)
+                trace.record("room_queue_after_consumer_start", from: startupEnd, to: dispatchedAt)
+                trace.mark("turn_execute_dispatch")
+            }
+            let completion: RoomTransactionCompletion<[Response]>
+            if let trace {
+                completion = await RoomTurnScope.$roomID.withValue(token.roomID) {
+                    await SendPathTrace.$current.withValue(trace) { await execute(turn) }
+                }
+            } else {
+                completion = await RoomTurnScope.$roomID.withValue(token.roomID) {
+                    await execute(turn)
+                }
             }
             trace?.mark("turn_execute_return")
-            let finishStartedAt = ContinuousClock.now
+            let finishStartedAt = trace == nil ? nil : ContinuousClock.now
             await finish(completion)
-            trace?.record("lane_finish", from: finishStartedAt)
+            if let finishStartedAt { trace?.record("lane_finish", from: finishStartedAt) }
             trace?.finish()
         }
         consumer = nil

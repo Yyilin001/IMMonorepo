@@ -59,13 +59,19 @@ public actor RoomClusterClientNode {
         self.runtimeConfiguration = runtimeConfiguration
     }
 
+    private static let plaintextTrustedVPCEnabled: Bool = {
+        ProcessInfo.processInfo.environment["IM_CLUSTER_TRANSPORT_SECURITY"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "plaintext_trusted_vpc"
+    }()
+
     public func start(discovery discoveryConfiguration: RoomDiscoveryConfiguration? = nil) async throws -> RoomClusterClient {
         guard system == nil, !starting, acceptingRealtime else { throw ActorAuthenticationError.invalidConfiguration }
         starting = true
         defer { starting = false }
         var settings = IMActorSystemSettings(name: configuration.name,
                                              host: configuration.host, port: configuration.port,
-                                             tls: configuration.tls)
+                                             tls: Self.plaintextTrustedVPCEnabled ? nil : configuration.tls)
         settings.configureRoomRPC(threadPoolSize: configuration.threadPoolSize, limits: authenticationLimits)
         settings.methods = try await ActorRPCManifest.methods()
         let system = try await IMActorSystem(configuration.name, settings: settings)

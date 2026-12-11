@@ -440,9 +440,11 @@ actor RealtimeRecoveryCoordinator {
             scopeRetentionReceipts.removeValue(forKey: key); pendingRecoveryStates.removeValue(forKey: key)
         }
         await waitForConnectionInterestTransfer(connection)
-        accountInterestAcquisitions.removeValue(forKey: connection)
-        userSyncInstalled.remove(connection)
-        pumpRealtimeRecovery()
+        let removedAcquisition = accountInterestAcquisitions.removeValue(forKey: connection) != nil
+        let removedSync = userSyncInstalled.remove(connection) != nil
+        if !keys.isEmpty || removedAcquisition || removedSync {
+            pumpRealtimeRecovery()
+        }
     }
     func shutdown() async {
         revokeAllWrites()

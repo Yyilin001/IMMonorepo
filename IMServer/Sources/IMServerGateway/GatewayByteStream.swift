@@ -509,13 +509,14 @@ public actor GatewayByteStream {
     /// 它同时为 handlerAdded/channelInactive 之间的竞态建立围栏。
     var roomSubscriptionSocketGate: RoomSubscriptionSocketGate?
     private var transportClosed = false
+    private nonisolated let sendDispatchOpen = Atomic<Bool>(true)
     private let sendCapacity: GatewaySendCapacity
     private let maximumConcurrentMessageSends: Int
     private let maximumConcurrentMessageSendBytes: Int
     // 业务执行名额在响应发布前归还；任务句柄和字节预算保留到实际写出结束。
     private var directSendAccount: GatewaySendAccount?
     private var serialMessageSends: Set<UInt64> = []
-    private var messageSendTasks: [UInt64: Task<Void, Never>] = [:]
+    private nonisolated let activeMessageSendTasks = Mutex<[UInt64: Task<Void, Never>]>([:])
     nonisolated func makeSendAccount(on loop: any EventLoop) -> GatewaySendAccount {
         .init(lane: sendCapacity.lane(on: loop), maximumExecuting: maximumConcurrentMessageSends,
               maximumBytes: maximumConcurrentMessageSendBytes)
@@ -819,7 +820,8 @@ public actor GatewayByteStream {
                     guard !transportClosed, let identity = registeredIdentity,
                           let version = messageSendFrameVersion,
                           session.allowsMessageSendDispatchHeader(frame, negotiatedVersion: version),
-                          messageSendTasks[frame.requestID] == nil, !serialMessageSends.contains(frame.requestID) else {
+                          !activeMessageSendTasks.withLock({ $0[frame.requestID] != nil }),
+                          !serialMessageSends.contains(frame.requestID) else {
                         throw GatewaySessionError.unsupportedCommand
                     }
                     let bytes = frame.flags.contains(.compressed)
@@ -834,7 +836,8 @@ public actor GatewayByteStream {
                     }
                     // The direct transport suspended to enter its owner. Recheck identity,
                     // lifetime and request ID before assigning any work to this ticket.
-                    guard !transportClosed, registeredIdentity == identity, messageSendTasks[frame.requestID] == nil,
+                    guard !transportClosed, registeredIdentity == identity,
+                          !activeMessageSendTasks.withLock({ $0[frame.requestID] != nil }),
                           !serialMessageSends.contains(frame.requestID),
                           session.allowsMessageSendDispatchHeader(frame, negotiatedVersion: version) else {
                         await ticket.finish()
@@ -864,37 +867,14 @@ public actor GatewayByteStream {
                     let sendTrace = frame.sendTrace ?? (SendPathTrace.enabled && frame.command == .messageSendOperation
                         ? SendPathTrace(operations: [], segment: "gateway") : nil)
                     sendTrace?.mark("gateway_send_admitted")
-                    messageSendTasks[frame.requestID] = Task { [self] in
-                        await SendPathTrace.$current.withValue(sendTrace) {
-                        defer { sendTrace?.finish() }
-                        do {
-                            try Task.checkCancellation()
-                            let send = try await session.validateMessageSendDispatch(frame, identity: identity)
-                            sendTrace?.mark("gateway_send_validated")
-                            let startedAt = ContinuousClock.now
-                            var response = try await send.execute(handler: handler, originatingConnectionID: connectionID)
-                            sendTrace?.record("gateway_to_result_ready", from: startedAt)
-                            guard canRespondToMessageSend() else { throw CancellationError() }
-                            let writeStartedAt = ContinuousClock.now
-                            try response.validate(limits: frameLimits)
-                            // 先释放业务名额，再让 ACK 对客户端可见。慢写仍受总任务和字节预算约束。
-                            if inChannel { response.sendTicket = ticket }
-                            else { await ticket.ready() }
-                            try await concurrentMessageSendRespond(response)
-                            #if VolatileSendBenchmark
-                            if let start = frame.benchmarkReceivedAt {
-                                VolatileSendTiming.record(start, admission: startedAt, result: writeStartedAt, end: .now,
-                                    successfulOriginalSend: frame.command == .messageSendOperation && response.benchmarkSendAccepted)
-                            }
-                            #endif
-                            sendTrace?.record("result_ready_to_ack_write", from: writeStartedAt)
-                        } catch {
-                            closeAfterMessageSendFailure()
-                        }
-                        await ticket.finish()
-                        messageSendTasks.removeValue(forKey: frame.requestID)
-                        }
-                    }
+                    spawnConcurrentMessageSend(
+                        frame: frame,
+                        identity: identity,
+                        inChannel: inChannel,
+                        ticket: ticket,
+                        sendTrace: sendTrace,
+                        respond: concurrentMessageSendRespond
+                    )
                     continue
                 }
                 // Capture before the handler suspends. A late page must not
@@ -1955,7 +1935,61 @@ public actor GatewayByteStream {
         coverageGenerations.removeAll(); activeCoverageScopes.removeAll()
         invalidateForegroundAuthorization()
         detachTransport()
-        for task in messageSendTasks.values { task.cancel() }
+        let tasks = activeMessageSendTasks.withLock { Array($0.values) }
+        for task in tasks { task.cancel() }
+    }
+
+    private nonisolated func canRespondToConcurrentMessageSend() -> Bool {
+        sendDispatchOpen.load(ordering: .acquiring) && !Task.isCancelled && connectionAllowsDispatch()
+    }
+
+    private nonisolated func spawnConcurrentMessageSend(
+        frame: GatewayInboundFrame,
+        identity: AuthenticatedConnection,
+        inChannel: Bool,
+        ticket: GatewaySendTicket,
+        sendTrace: SendPathTrace?,
+        respond: @escaping @Sendable (GatewayOutboundFrame) async throws -> Void
+    ) {
+        let task = Task {
+            let executeSend: @Sendable () async -> Void = {
+                defer { sendTrace?.finish() }
+                do {
+                    try Task.checkCancellation()
+                    let send = try await self.session.validateMessageSendDispatch(frame, identity: identity)
+                    sendTrace?.mark("gateway_send_validated")
+                    let startedAt = ContinuousClock.now
+                    var response = try await send.execute(handler: self.handler, originatingConnectionID: self.connectionID)
+                    sendTrace?.record("gateway_to_result_ready", from: startedAt)
+                    guard self.canRespondToConcurrentMessageSend() else { throw CancellationError() }
+                    let writeStartedAt = ContinuousClock.now
+                    try response.validate(limits: self.frameLimits)
+                    // 先释放业务名额，再让 ACK 对客户端可见。慢写仍受总任务和字节预算约束。
+                    if inChannel { response.sendTicket = ticket }
+                    else { await ticket.ready() }
+                    try await respond(response)
+                    #if VolatileSendBenchmark
+                    if let start = frame.benchmarkReceivedAt {
+                        VolatileSendTiming.record(start, admission: startedAt, result: writeStartedAt, end: .now,
+                            successfulOriginalSend: frame.command == .messageSendOperation && response.benchmarkSendAccepted)
+                    }
+                    #endif
+                    sendTrace?.record("result_ready_to_ack_write", from: writeStartedAt)
+                } catch {
+                    await self.closeAfterMessageSendFailure()
+                }
+                await ticket.finish()
+                _ = self.activeMessageSendTasks.withLock { $0.removeValue(forKey: frame.requestID) }
+            }
+            if let sendTrace {
+                await SendPathTrace.$current.withValue(sendTrace) {
+                    await executeSend()
+                }
+            } else {
+                await executeSend()
+            }
+        }
+        activeMessageSendTasks.withLock { $0[frame.requestID] = task }
     }
 
     private func canRespondToMessageSend() -> Bool {
@@ -1970,7 +2004,7 @@ public actor GatewayByteStream {
     }
 
     private func drainMessageSends() async {
-        let tasks = Array(messageSendTasks.values)
+        let tasks = activeMessageSendTasks.withLock { Array($0.values) }
         for task in tasks { task.cancel() }
         for task in tasks { await task.value }
     }
@@ -1995,6 +2029,7 @@ public actor GatewayByteStream {
 
     private func detachTransport() {
         transportClosed = true
+        sendDispatchOpen.store(false, ordering: .releasing)
         deviceRevocationHandler = nil
         outboundWriter = nil
         scopedNotificationWriter = nil
