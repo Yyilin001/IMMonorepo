@@ -87,7 +87,7 @@ public actor ConversationService {
             allowed.append(entry)
         }
         let ids = allowed.map(\.roomID)
-        let unread = (try? await store.roomUnreadSnapshot(roomIDs: ids).mapValues(\.displayedUnread)) ?? [:]
+        let unread = try await store.roomUnreadSnapshot(roomIDs: ids).mapValues(\.displayedUnread)
         let titles = try await store.conversationTitles(for: ids)
         let missing = allowed.filter { $0.latestVisible == nil }.map(\.roomID)
         for offset in stride(from: 0, to: missing.count, by: 100) {
@@ -121,7 +121,12 @@ public actor ConversationService {
         try await perform { [store] in
             let applied = try await store.roomAppliedRoomSequence(roomID: room)
             let states = try await store.roomUnreadSnapshot(roomIDs: [room])
-            return .init(knownHead: states[room]?.head, appliedRoomSequence: applied > 0 ? applied : nil)
+            let profile = try await store.roomProfile(roomID: room)
+            return .init(
+                knownHead: states[room]?.head,
+                appliedRoomSequence: applied > 0 ? applied : nil,
+                capacityClass: profile?.capacityClass
+            )
         }
     }
 
@@ -325,4 +330,11 @@ public struct ConversationWindowUpdates: AsyncSequence, Sendable {
 public struct ConversationReadCheckpoint: Sendable {
     public let knownHead: UInt64?
     public let appliedRoomSequence: UInt64?
+    public let capacityClass: GroupCapacityClass?
+
+    public init(knownHead: UInt64?, appliedRoomSequence: UInt64?, capacityClass: GroupCapacityClass? = nil) {
+        self.knownHead = knownHead
+        self.appliedRoomSequence = appliedRoomSequence
+        self.capacityClass = capacityClass
+    }
 }

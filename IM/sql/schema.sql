@@ -109,6 +109,7 @@ BEGIN
         WHERE checkpoint.user_id = users.user_id
         OFFSET 0
     )
+    ORDER BY users.user_id
     ON CONFLICT (user_id) DO NOTHING;
 
     -- Writers only touch this short scheduling signal. Consumers hold their
@@ -121,6 +122,7 @@ BEGIN
     INSERT INTO im.user_projection_ready
         (user_id, available_at, enqueued_at, updated_at)
     SELECT user_id, created_at, created_at, created_at FROM users
+    ORDER BY user_id
     ON CONFLICT (user_id) DO UPDATE
     SET revision = im.user_projection_ready.revision + 1,
         available_at = LEAST(im.user_projection_ready.available_at, EXCLUDED.available_at),
@@ -140,6 +142,7 @@ BEGIN
         WHERE retention.user_id = users.user_id
         OFFSET 0
     )
+    ORDER BY users.user_id
     ON CONFLICT (user_id) DO NOTHING;
     RETURN NULL;
 END;

@@ -33,6 +33,25 @@ public struct AccessTokenHMACKey: Sendable {
         self.rawBytes = rawBytes
     }
 
+    /// 从可选的逗号分隔 Base64 字符串解析旧验证密钥列表（用于零停机密钥轮换）。
+    ///
+    /// - Parameter value: 可选的逗号分隔 Base64 密钥字符串；为 `nil` 或全空白时返回空数组。
+    /// - Throws: 任一非空分隔项为空或无法解码为至少 32 字节密钥时抛出 ``GatewayAuthenticationError/invalidKeyMaterial``。
+    public static func parseVerificationKeys(commaSeparatedBase64 value: String?) throws -> [AccessTokenHMACKey] {
+        guard let value else { return [] }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return try trimmed
+            .split(separator: ",", omittingEmptySubsequences: false)
+            .map { part in
+                let item = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !item.isEmpty else {
+                    throw GatewayAuthenticationError.invalidKeyMaterial
+                }
+                return try AccessTokenHMACKey(base64Encoded: item)
+            }
+    }
+
     /// 通过 Crypto 的认证码比较方法验证已存储的十六进制摘要。
     package func matches(_ digest: String, value: String) -> Bool {
         guard digest.utf8.count == 64 else { return false }

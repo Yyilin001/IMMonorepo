@@ -26,6 +26,117 @@ struct GatewaySingleRoomCoreAuthorityTests {
         #expect(GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 1, localServiceID: "gateway", hostServiceIDs: ["gateway"]))
     }
 
+    @Test("PostgresWorkerLeaderGate alwaysLeader fast-path and deterministic lock IDs")
+    func workerLeaderGateAlwaysLeaderAndLockIDDerivation() async {
+        let singleCore = PostgresWorkerLeaderGate.alwaysLeader()
+        #expect(singleCore.isLeader(workKey: GatewayOwnerMaintenanceAssembly.userShardWorkKey(index: 0)))
+        #expect(singleCore.isLeader(workKey: GatewayOwnerMaintenanceAssembly.userStateWorkKey))
+        #expect(singleCore.isLeader(workKey: GatewayOwnerMaintenanceAssembly.roomCDCWorkKey(databaseURL: "postgres://primary")))
+        await singleCore.runElectionLoop()
+        await singleCore.release()
+
+        let keys = [
+            GatewayOwnerMaintenanceAssembly.userShardWorkKey(index: 0),
+            GatewayOwnerMaintenanceAssembly.userShardWorkKey(index: 1),
+            GatewayOwnerMaintenanceAssembly.userStateWorkKey,
+            GatewayOwnerMaintenanceAssembly.roomCDCWorkKey(databaseURL: "postgres://primary"),
+            GatewayOwnerMaintenanceAssembly.roomCDCWorkKey(databaseURL: "postgres://secondary"),
+        ]
+        var seen = Set<Int32>()
+        for key in keys {
+            let lockID = PostgresWorkerLeaderGate.advisoryLockObjectID(for: key)
+            #expect(lockID == PostgresWorkerLeaderGate.advisoryLockObjectID(for: key))
+            #expect(seen.insert(lockID).inserted)
+        }
+    }
+
+    @Test("PostgresWorkerLeaderGate hands off advisory locks to standby Core when primary releases",
+          .timeLimit(.minutes(1)),
+          .enabled(if: Self.configuredTestDatabaseURL != nil))
+    func workerLeaderGateStandbyTakeoverOnPrimaryRelease() async throws {
+        try await withAuthorityDatabase { context in
+            let suffix = UUID().uuidString
+            let shardKey = "user-shard:0:\(suffix)"
+            let stateKey = "user-state-outbox:\(suffix)"
+
+            let primary = try PostgresWorkerLeaderGate.postgres(
+                url: context.url,
+                eventLoop: context.eventLoop,
+                policy: context.policy,
+                workItems: [
+                    .init(key: shardKey, preferred: true),
+                    .init(key: stateKey, preferred: true),
+                ],
+                pollInterval: .milliseconds(80),
+                standbyGraceInterval: .milliseconds(250),
+                logger: context.logger
+            )
+            let standby = try PostgresWorkerLeaderGate.postgres(
+                url: context.url,
+                eventLoop: context.eventLoop,
+                policy: context.policy,
+                workItems: [
+                    .init(key: shardKey, preferred: false),
+                    .init(key: stateKey, preferred: false),
+                ],
+                pollInterval: .milliseconds(80),
+                standbyGraceInterval: .milliseconds(250),
+                logger: context.logger
+            )
+
+            let primaryTask = Task { await primary.runElectionLoop() }
+            let standbyTask = Task { await standby.runElectionLoop() }
+
+            func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws -> Bool {
+                let deadline = ContinuousClock.now + timeout
+                while ContinuousClock.now < deadline {
+                    if condition() { return true }
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                return condition()
+            }
+
+            do {
+                let primaryAcquired = try await waitUntil {
+                    primary.isLeader(workKey: shardKey) && primary.isLeader(workKey: stateKey)
+                }
+                #expect(primaryAcquired)
+
+                // Even after standby's grace period elapses, primary remains the sole leader.
+                try await Task.sleep(for: .milliseconds(400))
+                #expect(primary.isLeader(workKey: shardKey))
+                #expect(primary.isLeader(workKey: stateKey))
+                #expect(!standby.isLeader(workKey: shardKey))
+                #expect(!standby.isLeader(workKey: stateKey))
+
+                // Simulate primary crash/shutdown by releasing its PG session advisory locks.
+                primaryTask.cancel()
+                await primary.release()
+                await primaryTask.value
+                #expect(!primary.isLeader(workKey: shardKey))
+                #expect(!primary.isLeader(workKey: stateKey))
+
+                // Standby acquires both locks automatically on its next poll tick.
+                let standbyTookOver = try await waitUntil {
+                    standby.isLeader(workKey: shardKey) && standby.isLeader(workKey: stateKey)
+                }
+                #expect(standbyTookOver)
+
+                standbyTask.cancel()
+                await standby.release()
+                await standbyTask.value
+            } catch {
+                primaryTask.cancel()
+                standbyTask.cancel()
+                await primary.release()
+                await standby.release()
+                await primaryTask.value
+                await standbyTask.value
+                throw error
+            }
+        }
+    }
+
     @Test("ActorServiceQualification tracks monotonic lease renewals and permanently latches on expiry")
     func qualificationMonotonicLeaseAndExpiryLatch() async throws {
         let qualification = try ActorServiceQualification(localNodeID: "core-a")

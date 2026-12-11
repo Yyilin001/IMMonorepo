@@ -246,9 +246,17 @@ struct ConversationRoomReadCheckpoint: Equatable, Sendable {
     let knownHead: UInt64?
     /// 本设备已应用到本地的房间序号（含非消息事件）；没有本地证据时为空。
     let appliedRoomSequence: UInt64?
+    /// 群容量等级（`.large` 大群在进房时优先走 1-RTT 倒序尾部拉取）。
+    let capacityClass: GroupCapacityClass?
+
+    init(knownHead: UInt64?, appliedRoomSequence: UInt64?, capacityClass: GroupCapacityClass? = nil) {
+        self.knownHead = knownHead
+        self.appliedRoomSequence = appliedRoomSequence
+        self.capacityClass = capacityClass
+    }
 
     /// 两件事都不知道：界面不推进已读线。
-    static let unknown = Self(knownHead: nil, appliedRoomSequence: nil)
+    static let unknown = Self(knownHead: nil, appliedRoomSequence: nil, capacityClass: nil)
 }
 
 protocol ConversationDataSource: Sendable {

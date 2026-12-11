@@ -1,5 +1,6 @@
 import IMServerApplication
 import IMServerContracts
+import IMActorContracts
 import FluentKit
 import Foundation
 import IMActorApplication
@@ -8,16 +9,23 @@ import IMServerInfrastructure
 
 /// 按工作负载的连接池构造维护任务和指标来源。
 struct GatewayOwnerMaintenanceAssembly {
+    static let userStateWorkKey = "user-state-outbox"
+    static func userShardWorkKey(index: Int) -> String { "user-shard:\(index)" }
+    static func roomCDCWorkKey(databaseURL: String) -> String { "room-cdc:\(databaseURL)" }
+
     let personalEventGCWorker: PostgresUserStateEventGCWorker
     let messageProjectionStateBodyCompactionWorker: PostgresMessageProjectionStateBodyCompactionWorker
     let messageProjectionStateGCWorker: PostgresMessageProjectionStateGCWorker
     let durableWorkMetrics: AggregateDurableWorkMetricsSource
     let userShardWorks: [GatewayUserShardWork]
+    let userShardWorkKeys: [String]
     let userStateWorker: UserStateEventWorker?
     let roomCDCWorkers: [PostgresRoomCDCWorker]
+    let roomCDCWorkKeys: [String]
+    let workerLeaderGate: PostgresWorkerLeaderGate
 
-    /// 将无归属的全局/物理用户库后台任务确定性地均摊到单个 Room Core 节点，
-    /// 避免多个 Core 节点对同一物理用户库并发跑投影 Worker 引发死锁与行锁争抢。
+    /// 将无归属的全局/物理用户库后台任务确定性地均摊到单个 Room Core 节点作为首选主节点，
+    /// 避免多个 Core 节点在稳态下对同一物理用户库并发跑投影 Worker 引发死锁与行锁争抢。
     package static func ownsWorkItem(index: Int, localServiceID: String, hostServiceIDs: [String]) -> Bool {
         let ordered = Array(Set(hostServiceIDs)).sorted()
         guard !ordered.isEmpty else { return true }
@@ -32,19 +40,26 @@ struct GatewayOwnerMaintenanceAssembly {
         topology: GatewayDatabaseTopology
     ) throws -> Self {
         let hostServiceIDs = actorConfiguration.discovery.peers.map(\.serviceID.rawValue)
+        let uniqueHostCount = Set(hostServiceIDs).count
+        let isMultiCore = uniqueHostCount > 1
         let localServiceID = actorConfiguration.signer.serviceID.rawValue
-        let userShardWorks = zip(topology.projectionLocations, topology.maintenanceLocations)
-            .enumerated()
-            .compactMap { index, pair -> GatewayUserShardWork? in
-                guard ownsWorkItem(index: index, localServiceID: localServiceID, hostServiceIDs: hostServiceIDs) else {
-                    return nil
-                }
-                return GatewayUserShardWork.build(
-                    configuration: configuration,
-                    projectionLocation: pair.0,
-                    maintenanceLocation: pair.1
-                )
+
+        var leaderWorkItems: [PostgresWorkerLeaderGate.WorkItem] = []
+        var userShardWorks: [GatewayUserShardWork] = []
+        var userShardWorkKeys: [String] = []
+        for (index, pair) in zip(topology.projectionLocations, topology.maintenanceLocations).enumerated() {
+            let workKey = Self.userShardWorkKey(index: index)
+            let preferred = ownsWorkItem(index: index, localServiceID: localServiceID, hostServiceIDs: hostServiceIDs)
+            userShardWorks.append(GatewayUserShardWork.build(
+                configuration: configuration,
+                projectionLocation: pair.0,
+                maintenanceLocation: pair.1
+            ))
+            userShardWorkKeys.append(workKey)
+            if isMultiCore {
+                leaderWorkItems.append(.init(key: workKey, preferred: preferred))
             }
+        }
 
         let maintenanceDatabase = topology.maintenanceDatabase
         let personalEventGCWorker = PostgresUserStateEventGCWorker(database: maintenanceDatabase)
@@ -60,16 +75,20 @@ struct GatewayOwnerMaintenanceAssembly {
         ]
         metricSources.append(contentsOf: userShardWorks.map(\.userShardMetricsSource))
         let durableWorkMetrics = AggregateDurableWorkMetricsSource(sources: metricSources)
-        let userStateWorker: UserStateEventWorker?
-        if ownsWorkItem(index: 0, localServiceID: localServiceID, hostServiceIDs: hostServiceIDs) {
-            let userStateProjector = try RoutedUserStateEventProjector(
-                routeFence: topology.userStateRouter,
-                registry: topology.deliveryUserShardStorage
-            )
-            userStateWorker = UserStateEventWorker(
-                outbox: try PostgresUserStateEventOutbox(database: topology.deliveryDatabase), projector: userStateProjector)
-        } else {
-            userStateWorker = nil
+
+        let userStateProjector = try RoutedUserStateEventProjector(
+            routeFence: topology.userStateRouter,
+            registry: topology.deliveryUserShardStorage
+        )
+        let userStateWorker: UserStateEventWorker? = UserStateEventWorker(
+            outbox: try PostgresUserStateEventOutbox(database: topology.deliveryDatabase),
+            projector: userStateProjector
+        )
+        if isMultiCore {
+            leaderWorkItems.append(.init(
+                key: Self.userStateWorkKey,
+                preferred: ownsWorkItem(index: 0, localServiceID: localServiceID, hostServiceIDs: hostServiceIDs)
+            ))
         }
 
         let concurrentWriters = min(ProcessInfo.processInfo.activeProcessorCount,
@@ -81,17 +100,23 @@ struct GatewayOwnerMaintenanceAssembly {
         let hostedRoomShards = configuration.fixedStorage.rooms.filter { hostedShardIDs.contains($0.shardID) }
         var seenRoomDBURLs: Set<String> = []
         var roomCDCWorkers: [PostgresRoomCDCWorker] = []
+        var roomCDCWorkKeys: [String] = []
         let orderedBuckets = configuration.userShardRoutes.map(\.bucket)
         for roomShard in hostedRoomShards {
             let roomDBURL = roomShard.databaseURL
             guard seenRoomDBURLs.insert(roomDBURL).inserted else { continue }
-            // Only the Core hosting the lexicographically first shard on a physical DB runs CDC for that DB,
-            // preventing replication slot contention when multiple Cores share one physical PostgreSQL database.
+            // In multi-Core deployments sharing a physical room DB, every Core instantiates
+            // the CDC worker and coordinates exclusivity via PostgresWorkerLeaderGate so a
+            // standby Core seamlessly takes over if the preferred Core crashes.
             let canonicalShardForURL = configuration.fixedStorage.rooms
                 .filter { $0.databaseURL == roomDBURL }
                 .map(\.shardID)
                 .min()
-            guard let canonicalShardForURL, hostedShardIDs.contains(canonicalShardForURL) else { continue }
+            let isPreferredCDC = canonicalShardForURL.map { hostedShardIDs.contains($0) } ?? true
+            let cdcWorkKey = Self.roomCDCWorkKey(databaseURL: roomDBURL)
+            if isMultiCore {
+                leaderWorkItems.append(.init(key: cdcWorkKey, preferred: isPreferredCDC))
+            }
             let cdcURL = roomDBURL == configuration.databaseURL ? configuration.roomCDCDatabaseURL : roomDBURL
             let roomMaintenanceDB = topology.database(forURL: roomDBURL, preferredRole: .maintenance)
             let roomDeliveryDB = topology.database(forURL: roomDBURL, preferredRole: .delivery)
@@ -135,15 +160,35 @@ struct GatewayOwnerMaintenanceAssembly {
                 concurrentWriters: concurrentWriters,
                 routedProjector: routedProjector
             ))
+            roomCDCWorkKeys.append(cdcWorkKey)
         }
+
+        let workerLeaderGate: PostgresWorkerLeaderGate
+        if isMultiCore {
+            workerLeaderGate = try PostgresWorkerLeaderGate.postgres(
+                url: configuration.databaseURL,
+                eventLoop: maintenanceDatabase.eventLoop,
+                policy: configuration.databasePolicy,
+                unixSocketPath: configuration.databasePoolUnixSocket,
+                applicationName: actorConfiguration.hostIdentity.map(ActorPostgresSessionIdentity.applicationName),
+                workItems: leaderWorkItems,
+                logger: maintenanceDatabase.logger
+            )
+        } else {
+            workerLeaderGate = .alwaysLeader()
+        }
+
         return .init(
             personalEventGCWorker: personalEventGCWorker,
             messageProjectionStateBodyCompactionWorker: messageProjectionStateBodyCompactionWorker,
             messageProjectionStateGCWorker: messageProjectionStateGCWorker,
             durableWorkMetrics: durableWorkMetrics,
             userShardWorks: userShardWorks,
+            userShardWorkKeys: userShardWorkKeys,
             userStateWorker: userStateWorker,
-            roomCDCWorkers: roomCDCWorkers
+            roomCDCWorkers: roomCDCWorkers,
+            roomCDCWorkKeys: roomCDCWorkKeys,
+            workerLeaderGate: workerLeaderGate
         )
     }
 }

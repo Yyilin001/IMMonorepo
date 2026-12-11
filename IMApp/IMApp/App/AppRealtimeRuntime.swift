@@ -1159,9 +1159,20 @@ struct AppRealtimeRuntime {
                 guard try await localStore.groupEventAccess(roomID: hint.roomID)?.isAuthorized == true else {
                     return false
                 }
+                let mayPromoteCapacity = hint.liveEvents.contains {
+                    $0.projectionKind == "membership" || $0.projectionKind == "room"
+                }
+                let previousCapacityClass = mayPromoteCapacity
+                    ? try await localStore.roomProfile(roomID: hint.roomID)?.capacityClass
+                    : nil
                 let caughtUp = try await groupEventSync.applyOnlineEvents(hint)
                 let persisted = try await localStore.groupEventCursor(roomID: hint.roomID)
                 try await transport.enqueueDeviceRoomProgress(roomID: hint.roomID, appliedThrough: min(persisted, hint.highWatermark))
+                if mayPromoteCapacity,
+                   previousCapacityClass != .large,
+                   try await localStore.roomProfile(roomID: hint.roomID)?.capacityClass == .large {
+                    await roomCatchUpWorker.requestCatchUp()
+                }
                 return caughtUp
             }, recoverAccountEvent: { hint in
                 // Only a gap that outlives the bounded online grace becomes
@@ -1220,10 +1231,9 @@ struct AppRealtimeRuntime {
                     await coverage.begin(loop)
                     await withTaskGroup(of: Void.self) { group in
                         group.addTask {
-                            while !Task.isCancelled {
-                                await coverage.updateSyncPhase(roomRecoveryEngine.phase, loop: loop)
-                                do { try await Task.sleep(for: .seconds(1)) }
-                                catch { return }
+                            for await phase in await roomRecoveryEngine.phaseStream() {
+                                guard !Task.isCancelled else { break }
+                                await coverage.updateSyncPhase(phase, loop: loop)
                             }
                         }
                         for await value in await connection.realtimeCoverageChanges() {

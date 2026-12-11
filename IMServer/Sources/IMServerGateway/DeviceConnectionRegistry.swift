@@ -58,6 +58,7 @@ public actor DeviceConnectionRegistry {
     private let connectionAdmissionPolicy: AuthenticatedConnectionAdmissionPolicy
     private let livePresenceRenewalConfiguration: LivePresenceRenewalBatcher.Configuration
     private var directory = ConnectionDirectory()
+    private var crossGatewayPresenceChecker: (@Sendable (UserID, Date) async throws -> Bool)?
     private nonisolated let onlineRoomStreams = Mutex<[UUID: GatewayByteStream]>([:])
     private var subscriptions = ConnectionSubscriptionState()
     private var hasStartedRegistrations = false
@@ -609,7 +610,7 @@ public actor DeviceConnectionRegistry {
             return
         }
         if !remainsOnline, directory.lifecycleByConnection[connectionID] == nil {
-            await routePresence(targetUserID: identity.userID, isOnline: false, expiresAt: Date())
+            await routeOfflinePresenceIfNotRemotelyOnline(connectionID: connectionID, userID: identity.userID)
         }
     }
 
@@ -1252,6 +1253,14 @@ public actor DeviceConnectionRegistry {
             })
     }
 
+    /// 配置跨网关在线检查器：当本地连接全部断开后，在广播全局离线状态前先咨询其他网关节点，
+    /// 避免多设备用户仍连在另一网关副本时触发误离线广播。
+    public func configureCrossGatewayPresenceChecker(
+        _ checker: (@Sendable (UserID, Date) async throws -> Bool)?
+    ) {
+        crossGatewayPresenceChecker = checker
+    }
+
     public func livePresenceRenewalMetrics() async -> LivePresenceRenewalBatcherSnapshot? {
         await leaseController?.metrics()
     }
@@ -1302,7 +1311,29 @@ public actor DeviceConnectionRegistry {
         remainsOnline: Bool) async {
         guard !remainsOnline, directory.lifecycleByConnection[connectionID] == nil,
               directory.streamsByUser[identity.userID] == nil else { return }
-        await routePresence(targetUserID: identity.userID, isOnline: false, expiresAt: Date())
+        await routeOfflinePresenceIfNotRemotelyOnline(connectionID: connectionID, userID: identity.userID)
+    }
+
+    private func routeOfflinePresenceIfNotRemotelyOnline(connectionID: UUID, userID: UserID) async {
+        guard directory.lifecycleByConnection[connectionID] == nil,
+              directory.streamsByUser[userID] == nil
+        else { return }
+        let now = Date()
+        if let checker = crossGatewayPresenceChecker {
+            do {
+                if try await checker(userID, now) {
+                    return
+                }
+            } catch {
+                // 跨网关查询失败不能证明用户全局离线；短期在线租约会自行收敛，
+                // 避免在故障期间发出误导性的全局离线状态转换。
+                return
+            }
+            guard directory.lifecycleByConnection[connectionID] == nil,
+                  directory.streamsByUser[userID] == nil
+            else { return }
+        }
+        await routePresence(targetUserID: userID, isOnline: false, expiresAt: now)
     }
 
     @discardableResult
@@ -1498,7 +1529,7 @@ public actor DeviceConnectionRegistry {
         guard !remainsOnline,
               directory.identityByConnection[connectionID] == nil
         else { return }
-        await routePresence(targetUserID: identity.userID, isOnline: false, expiresAt: Date())
+        await routeOfflinePresenceIfNotRemotelyOnline(connectionID: connectionID, userID: identity.userID)
     }
 
     private func removePresenceLease(

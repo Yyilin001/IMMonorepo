@@ -8,11 +8,15 @@ import IMCore
 public protocol AuthenticatedFrameTransport: Sendable {
     /// 发送完整请求帧并等待对应响应；关联管理、取消和连接错误由具体传输实现负责。
     func request(_ frame: Frame) async throws -> Frame
+    func request(_ frame: Frame, policy: TCPFramePolicy) async throws -> Frame
     func negotiatedProtocolVersion() async -> UInt8?
     func authenticatedConnectionID() async -> UUID?
 }
 
 public extension AuthenticatedFrameTransport {
+    func request(_ frame: Frame, policy: TCPFramePolicy) async throws -> Frame {
+        try await request(frame)
+    }
     func negotiatedProtocolVersion() async -> UInt8? { nil }
     func authenticatedConnectionID() async -> UUID? { nil }
 }
@@ -1229,8 +1233,14 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         outbound.requestID = requestID
         let activeVersion = await wire.negotiatedProtocolVersion() ?? protocolVersion
         outbound.protocolVersion = UInt32(activeVersion)
-        let response = try await wire.request(try ProtobufFrameCodec.encode(outbound, frameVersion: activeVersion,
-            maximumMessageSendUncompressedPayloadBytes: maximumMessageSendPayloadBytes))
+        let frame = try ProtobufFrameCodec.encode(outbound, frameVersion: activeVersion,
+            maximumMessageSendUncompressedPayloadBytes: maximumMessageSendPayloadBytes)
+        let response: Frame
+        if let body = outbound.body {
+            response = try await wire.request(frame, policy: TCPFramePolicy.policy(for: body))
+        } else {
+            response = try await wire.request(frame)
+        }
         let decoded = try ProtobufFrameCodec.decode(response,
             maximumMessageSendUncompressedPayloadBytes: maximumMessageSendPayloadBytes)
         guard decoded.requestID == requestID, decoded.protocolVersion == UInt32(activeVersion), response.version == activeVersion else { throw RealtimeTransportError.unexpectedResponse }

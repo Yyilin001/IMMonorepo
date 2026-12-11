@@ -13,7 +13,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
     var commandTimeAnchor: ServerTimeAnchor?
     public func useCommandTimeAnchor(_ anchor: ServerTimeAnchor) { commandTimeAnchor = anchor }
 
-    let databasePool: DatabasePool
+    nonisolated let databasePool: DatabasePool
     let projectionChangeHub = ProjectionChangeHub()
     /// 搜索使用刻意独立可写的派生数据库。
     ///
@@ -158,34 +158,34 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         }
     }
 
-    public func boundInstallationBinding() throws -> LocalInstallationBinding {
-        try databasePool.read { db in
+    public nonisolated func boundInstallationBinding() async throws -> LocalInstallationBinding {
+        try await databasePool.read { db in
             guard let value = try String.fetchOne(db, sql: "SELECT binding FROM local_installation WHERE singleton=1"), let id = UUID(uuidString:value) else {throw ClientLocalStorageError.installationBindingMismatch}
             return .init(value:id)
         }
     }
 
-    public func cursor() throws -> LocalSyncCursor? {
-        try databasePool.read { db in try Self.readCursor(db) }
+    public nonisolated func cursor() async throws -> LocalSyncCursor? {
+        try await databasePool.read { db in try Self.readCursor(db) }
     }
 
     /// 持久化一次恢复意图，但不擦除当前投影库与任何发件箱。
     ///
     /// - Throws: 数据库写入失败时抛出。
-    public func requestSnapshotRebuild() throws {
-        try databasePool.write { db in
+    public func requestSnapshotRebuild() async throws {
+        try await databasePool.write { db in
             try db.execute(sql: "INSERT OR IGNORE INTO sync_rebuild_requests (singleton) VALUES (1)")
         }
     }
 
-    public func requiresSnapshotRebuild() throws -> Bool {
-        try databasePool.read { db in
+    public nonisolated func requiresSnapshotRebuild() async throws -> Bool {
+        try await databasePool.read { db in
             try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM sync_rebuild_requests)") == true
         }
     }
 
-    public func discardSyncCapabilities(generation: UInt64) throws {
-        try databasePool.write { db in
+    public func discardSyncCapabilities(generation: UInt64) async throws {
+        try await databasePool.write { db in
             guard let cursor = try Self.readCursor(db), cursor.state == .ready else {
                 throw ClientSyncError.resetPending
             }

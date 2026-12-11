@@ -11,6 +11,7 @@ import IMServerGateway
 struct GatewayCommandAssembly {
     let handler: GatewayDomainCommandHandler
     let contentReviewWorker: ContentReviewWorker?
+    let clusterPresenceRegistration: ClusterPresenceNodeRegistration?
 
     /// 把房间、社交、同步与在线活动服务接入统一命令处理器。
     /// 此阶段还将在线状态能力接入连接注册表；错误由组合根回滚 Actor 与辅助服务。
@@ -43,7 +44,26 @@ struct GatewayCommandAssembly {
             contentReviewWorker = nil
         }
         let conversationCapabilities = roomServices.roomActorServices.administration
-        let liveActivityStore = try PostgresLiveActivityStore(database: topology.database)
+        let isMultiGateway = Set(prepared.roomOwners.actorConfiguration.realtimePeers.map(\.nodeID)).count > 1
+        let crossGatewayPresenceBridge: ClusterPresenceExpiryBridge? = isMultiGateway
+            ? ClusterPresenceExpiryBridge(localNodeID: configuration.gatewayNodeID)
+            : nil
+        let liveActivityStore = try PostgresLiveActivityStore(
+            database: topology.database,
+            crossGatewayPresenceQuery: crossGatewayPresenceBridge
+        )
+        let clusterPresenceRegistration: ClusterPresenceNodeRegistration?
+        if isMultiGateway {
+            clusterPresenceRegistration = ClusterPresencePeerRegistry.shared.registerLocalStore(
+                nodeID: configuration.gatewayNodeID,
+                store: liveActivityStore.presenceLeases
+            )
+            await frontdoor.connectionRegistry.configureCrossGatewayPresenceChecker { userID, now in
+                try await liveActivityStore.hasRemoteVisiblePresence(for: userID, now: now)
+            }
+        } else {
+            clusterPresenceRegistration = nil
+        }
         let liveActivity = LiveActivityService(store: liveActivityStore)
         await frontdoor.connectionRegistry.configureLivePresenceLeases(liveActivityStore)
         await frontdoor.connectionRegistry.configurePresenceReader(liveActivityStore)
@@ -73,6 +93,10 @@ struct GatewayCommandAssembly {
                 configuration.frameLimits.maximumPayloadBytes - 4_096
             )
         )
-        return .init(handler: handler, contentReviewWorker: contentReviewWorker)
+        return .init(
+            handler: handler,
+            contentReviewWorker: contentReviewWorker,
+            clusterPresenceRegistration: clusterPresenceRegistration
+        )
     }
 }

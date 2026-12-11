@@ -35,6 +35,7 @@ struct GatewayComposition {
     private let roomCoreAuthorities: [String: GatewaySingleRoomCoreAuthority]
     private let databaseTopology: GatewayDatabaseTopology
     private let resourceStorage: ResourceStorageAssembly?
+    private let clusterPresenceRegistration: ClusterPresenceNodeRegistration?
 
     var durableOwnerResources: RoomServerOwnerResources? {
         durableOwnerResourcesByShard.keys.sorted().first.flatMap { durableOwnerResourcesByShard[$0] }
@@ -68,6 +69,7 @@ struct GatewayComposition {
         var policies: GatewayPolicyAssembly?
         var roomCoreAuthorities: [String: GatewaySingleRoomCoreAuthority] = [:]
         var resourceStorage: ResourceStorageAssembly?
+        var clusterPresenceRegistration: ClusterPresenceNodeRegistration?
         do {
             // 1. 准备数据库拓扑、认证/限流、投影和房间归属资源，供后续装配阶段共享；
             // 此时尚未启动房间 Actor，也未绑定任何监听端口。
@@ -248,6 +250,7 @@ struct GatewayComposition {
                 roomRecovery: roomRecovery,
                 actors: actors
             )
+            clusterPresenceRegistration = commands.clusterPresenceRegistration
             // 7. 创建每条连接所需的会话工厂和 TLS 服务对象。构造期间加载 TLS 配置、
             // 创建 NIO 事件循环；公网端口直到 runServices 调用 server.bind() 才绑定。
             let server = try GatewayTransportAssembly.build(
@@ -301,7 +304,8 @@ struct GatewayComposition {
                 shutdownGrace: .milliseconds(configuration.shutdownGraceMilliseconds),
                 durableOwnerResourcesByShard: durableOwnerResourcesByShard,
                 policies: policies, roomCoreAuthorities: roomCoreAuthorities,
-                databaseTopology: prepared.topology, resourceStorage: resourceStorage
+                databaseTopology: prepared.topology, resourceStorage: resourceStorage,
+                clusterPresenceRegistration: clusterPresenceRegistration
             )
         } catch {
             if !roomCoreAuthorities.isEmpty, case RoomActorApplicationError.incompleteShutdown = error {
@@ -313,6 +317,7 @@ struct GatewayComposition {
             await Self.drainAuthors(authorPresentations, timeout: .milliseconds(configuration.shutdownGraceMilliseconds), logger: logger)
             try? await constructedServer?.shutdown()
             await preparedConnectionRegistry?.shutdownRealtimeRecovery()
+            clusterPresenceRegistration?.unregister()
             await Self.drainPolicies(policies, logger: logger)
             await Self.drainDurableOwners(durableOwnerResourcesByShard, logger: logger)
             if let actorRealtime {
@@ -348,6 +353,7 @@ struct GatewayComposition {
                 metadata: SafeLogMetadata.drainTimeout(stage: "gateway_registry_shutdown"))
             exit(EXIT_FAILURE)
         }
+        clusterPresenceRegistration?.unregister()
         logger.notice("IM auxiliary shutdown stage completed", metadata: ["stage": "registry"])
         logger.notice("IM auxiliary shutdown stage started", metadata: ["stage": "actor_realtime"])
         guard await actorRealtime.shutdown() else { exit(EXIT_FAILURE) }

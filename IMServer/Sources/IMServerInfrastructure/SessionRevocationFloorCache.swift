@@ -412,12 +412,13 @@ public final class SessionRevocationFloorCache: Sendable {
     ) async throws {
         do {
             let wallNow = referenceDate ?? now()
-            guard let retentionCutoff = postgresPastTimestamp(
-                now: wallNow,
-                interval: revocationRetentionWindow
-            ) else {
+            guard postgresTimestampCanEncode(wallNow) else {
                 throw GatewayAuthenticationError.corruptPersistenceState
             }
+            let retentionCutoff = postgresPastTimestamp(
+                now: wallNow,
+                interval: revocationRetentionWindow
+            ) ?? wallNow
 
             let disableRows = try await database.raw("""
                 /* im_gateway_revocation_cache_disables */

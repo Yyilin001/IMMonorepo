@@ -785,6 +785,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(recovered.expiresAt == base.addingTimeInterval(60))
             let control = try #require(try await sql.raw("SELECT latest_change_version::text AS value FROM im.realtime_device_control_versions WHERE user_id=\(bind: senderUUID) AND device_id=\(bind: device.uuidValue!)").first(decoding: StringValueRow.self))
             #expect(recovered.credentialControlVersion == Int64(control.value))
+            await gateway.flushActivityForTesting()
             let activity = try await sql.raw("SELECT last_active_at AS value FROM im.auth_devices WHERE device_id = \(bind: device.uuidValue!)").first(decoding: RevocationClockDateRow.self)
             #expect(activity?.value == base)
             #expect(try await count("im.device_revocation_events", on: sql) == 0)
@@ -811,6 +812,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await gateway.authenticateSession(accessToken: localInput, deviceID: device).userID == senderID)
                 clock.set([start.addingTimeInterval(61)])
                 #expect(try await gateway.authenticateSession(accessToken: localInput, deviceID: device).userID == senderID)
+                await gateway.flushActivityForTesting()
                 let activity = try await sql.raw("SELECT last_active_at AS value FROM im.auth_devices WHERE device_id = \(bind: device.uuidValue!)").first(decoding: RevocationClockDateRow.self)
                 #expect(activity?.value == start.addingTimeInterval(61))
             }

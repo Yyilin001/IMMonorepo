@@ -173,6 +173,14 @@ public enum SessionTicketCodec {
         _ ticket: String,
         key: AccessTokenHMACKey
     ) throws -> SessionTicketClaims {
+        try verify(ticket, keys: [key])
+    }
+
+    /// 按顺序使用主签发密钥与可选旧验证密钥（零停机轮换）执行恒定时间 MAC 校验并解码无状态会话票据。
+    public static func verify(
+        _ ticket: String,
+        keys: [AccessTokenHMACKey]
+    ) throws -> SessionTicketClaims {
         guard ticket.hasPrefix(wirePrefix) else {
             throw SessionTicketError.malformedTicket
         }
@@ -189,7 +197,7 @@ public enum SessionTicketCodec {
         var macInput = Data(capacity: domainSeparator.count + bodyByteCount)
         macInput.append(domainSeparator)
         macInput.append(body)
-        guard key.isValidAuthenticationCode(mac, authenticating: macInput) else {
+        guard keys.contains(where: { $0.isValidAuthenticationCode(mac, authenticating: macInput) }) else {
             throw SessionTicketError.invalidSignature
         }
 

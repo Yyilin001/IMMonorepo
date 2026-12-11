@@ -404,6 +404,16 @@ public struct PostgresLiveActivityStore: LiveActivityStore {
         try await presenceLeases.removePresenceBatch(requests, now: now)
     }
 
+    /// 查询其他网关节点是否仍持有该用户的未过期可见在线租约。
+    /// 单网关部署未配置 `crossGatewayPresenceQuery` 时直接返回 `false`。
+    public func hasRemoteVisiblePresence(for userID: UserID, now: Date) async throws -> Bool {
+        guard let crossGatewayPresenceQuery else { return false }
+        guard let expiry = try await crossGatewayPresenceQuery.latestVisibleExpiry(for: userID, now: now) else {
+            return false
+        }
+        return expiry > now
+    }
+
     // MARK: - 内部 SQL 辅助
 
     private func loadOnlinePresencePreference(userUUID: UUID) async throws -> Bool {

@@ -16,6 +16,7 @@ struct GatewayBackgroundWorkers {
     let durable: DurableWork?
 
     struct DurableWork {
+        let workerLeaderGate: PostgresWorkerLeaderGate
         let delivery: Delivery
         let projection: Projection
         let maintenance: Maintenance
@@ -24,6 +25,8 @@ struct GatewayBackgroundWorkers {
     struct Delivery {
         let forwardRuntimes: [ForwardDeliveryRuntime]
         let roomCDCWorkers: [PostgresRoomCDCWorker]
+        let roomCDCWorkKeys: [String]
+        let workerLeaderGate: PostgresWorkerLeaderGate
         let contentReviewWorker: ContentReviewWorker?
         let accountNotificationWorker: AccountNotificationWorker
     }
@@ -31,6 +34,8 @@ struct GatewayBackgroundWorkers {
     struct Projection {
         let userStateWorker: UserStateEventWorker?
         let userProjectionWorkers: [PostgresUserProjectionWorker]
+        let userShardWorkKeys: [String]
+        let workerLeaderGate: PostgresWorkerLeaderGate
         let databaseWorkAdmission: DatabaseWorkAdmissionController
         let messageWritesAreBusy: @Sendable () async -> Bool
         let snapshotArtifactBuilders: [PostgresSnapshotArtifactBuilder]
@@ -80,15 +85,20 @@ struct GatewayBackgroundWorkers {
             forwardDatabases.append(prepared.topology.deliveryDatabase)
         }
         return .init(
+            workerLeaderGate: ownerMaintenance.workerLeaderGate,
             delivery: .init(
                 forwardRuntimes: forwardDelivery,
                 roomCDCWorkers: ownerMaintenance.roomCDCWorkers,
+                roomCDCWorkKeys: ownerMaintenance.roomCDCWorkKeys,
+                workerLeaderGate: ownerMaintenance.workerLeaderGate,
                 contentReviewWorker: commands.contentReviewWorker,
                 accountNotificationWorker: maintenance.accountNotificationWorker
             ),
             projection: .init(
                 userStateWorker: ownerMaintenance.userStateWorker,
                 userProjectionWorkers: userShardWorks.map(\.userProjectionWorker),
+                userShardWorkKeys: ownerMaintenance.userShardWorkKeys,
+                workerLeaderGate: ownerMaintenance.workerLeaderGate,
                 databaseWorkAdmission: frontdoor.databaseWorkAdmission,
                 messageWritesAreBusy: {
                     guard let messageOwner else { return false }
@@ -128,6 +138,10 @@ struct GatewayBackgroundWorkers {
         let maintenanceCadence = try MaintenanceCadence(
             intervalMilliseconds: configuration.maintenancePollIntervalMilliseconds
         )
+        let leaderGate = durable.workerLeaderGate
+        workers.start {
+            await leaderGate.runElectionLoop()
+        }
         startRealtimeWorkers(on: workers)
         startProjectionWorkers(durable.projection, on: workers)
         startDeliveryWorkers(durable.delivery, on: workers)

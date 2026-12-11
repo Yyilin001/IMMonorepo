@@ -467,7 +467,17 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
         let envelope = try ProtobufFrameCodec.decode(frame, maximumMessageDepth: maximumProtobufMessageDepth,
             compression: negotiatedFrameCompression)
         guard let body = envelope.body else { throw TLSFrameConnectionError.unexpectedResponse }
-        let context = try TCPFramePolicy.policy(for: body).context(service: workService, scoped: NetworkWorkScope.context)
+        return try await request(frame, policy: TCPFramePolicy.policy(for: body))
+    }
+
+    /// 要求已认证且帧版本匹配后按已计算策略发送关联请求，避免对刚编码的出站帧重复解码。
+    public func request(_ frame: Frame, policy: TCPFramePolicy) async throws -> Frame {
+        if let requiredGeneration = MessageSendConnectionScope.generation,
+           connectionID != requiredGeneration {
+            throw MessageSendTransportError.unavailableBeforeSubmission
+        }
+        guard let version = authenticatedVersion, frame.version == version else { throw TLSFrameConnectionError.notConnected }
+        let context = try policy.context(service: workService, scoped: NetworkWorkScope.context)
         guard let workScheduler else { return try await sendAndAwaitResponse(frame) }
         let generation = connectionID
         let admissionDeadline = min(SyncRequestScope.deadline ?? .now.advanced(by: requestTimeout),

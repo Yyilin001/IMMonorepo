@@ -98,6 +98,8 @@ public struct GatewayRuntimeConfiguration: Sendable {
     public let tcpEventLoopThreads: Int
     public let groupInviteSecretIssuer: GroupInviteSecretIssuer
     public let accessTokenKey: AccessTokenHMACKey
+    /// 密钥轮换过渡期保留的旧验证密钥列表，仅用于验签历史会话票据。
+    public let accessTokenVerificationKeys: [AccessTokenHMACKey]
     public let capacityProfile: CapacityProfile
     public let messageLimits: MessageCommandLimits
     public let frameLimits: FrameLimits
@@ -374,6 +376,13 @@ public struct GatewayRuntimeConfiguration: Sendable {
         )
         groupInviteSecretIssuer = try .init(base64EncodedKey: requiredEnvironmentValue("IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64", environment: environment))
         accessTokenKey = try .init(base64Encoded: try requiredEnvironmentValue("IM_ACCESS_TOKEN_HMAC_KEY_BASE64", environment: environment))
+        do {
+            accessTokenVerificationKeys = try AccessTokenHMACKey.parseVerificationKeys(
+                commaSeparatedBase64: environment.value(for: "IM_ACCESS_TOKEN_HMAC_VERIFICATION_KEYS_BASE64")
+            )
+        } catch GatewayAuthenticationError.invalidKeyMaterial {
+            throw GatewayRuntimeConfigurationError.invalid("IM_ACCESS_TOKEN_HMAC_VERIFICATION_KEYS_BASE64")
+        }
         capabilityProfile = try requiredEnvironmentValue("IM_CAPABILITY_PROFILE", environment: environment)
         messageLimits = try .init(maxUTF8Bytes: try requiredEnvironmentInteger("IM_MAX_MESSAGE_UTF8_BYTES", environment: environment))
         frameLimits = try .init(maximumPayloadBytes: try requiredEnvironmentInteger("IM_MAX_FRAME_BYTES", environment: environment), acceptedVersions: [0, UInt8(IMProtocolVersion.current)])

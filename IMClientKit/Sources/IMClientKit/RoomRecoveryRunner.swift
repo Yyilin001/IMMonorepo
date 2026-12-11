@@ -92,7 +92,7 @@ public actor RoomRecoveryRunner {
                 maximumRooms: min(20, remaining - directory))
             let spent = result.directoryPages + result.processedRooms
             processed += spent
-            inserted = inserted || result.appliedEventCount > 0
+            inserted = inserted || result.appliedEventCount > 0 || result.updatedSummaryCount > 0
             remaining -= spent
             if spent == 0 { break }
         }

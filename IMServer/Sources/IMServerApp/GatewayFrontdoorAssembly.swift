@@ -31,7 +31,11 @@ struct GatewayFrontdoorAssembly {
         logger: Logger
     ) -> Self {
         let database = topology.database
-        let authenticator = PostgresGatewayAuthenticator(database: database, tokenKey: configuration.accessTokenKey)
+        let authenticator = PostgresGatewayAuthenticator(
+            database: database,
+            tokenKey: configuration.accessTokenKey,
+            verificationKeys: configuration.accessTokenVerificationKeys
+        )
         let commandRateLimiter = AuthenticatedGatewayCommandRateLimiter(
             policy: configuration.commandRateLimitPolicy
         )

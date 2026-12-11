@@ -10,7 +10,7 @@ import Testing
 
 @Suite("Pure read-diffusion mega-group room recovery", .timeLimit(.minutes(1)))
 struct ReadDiffusionRoomRecoveryTests {
-    @Test("reconnect refreshes advanced mega-group state, unread snapshot, conversation preview/sort, and events without room_head")
+    @Test("reconnect refreshes advanced mega-group state, unread snapshot, and conversation preview/sort with zero GroupEventPullBatch pulls")
     func reconnectRefreshesAdvancedReadDiffusionRoomWithoutRoomHead() async throws {
         let f = try await ReadDiffusionFixture.make()
         defer { try? FileManager.default.removeItem(at: f.directory) }
@@ -46,7 +46,8 @@ struct ReadDiffusionRoomRecoveryTests {
         await initialEngine.stop()
 
         // Confirm baseline state before disconnect: directory_complete == 1, work queue empty,
-        // zero account_room_heads, and standardRoom currently sorts above largeRoom.
+        // zero account_room_heads, standardRoom caught up content via GroupEventPullBatch,
+        // largeRoom only synced state + summary (zero background content download), and standardRoom sorts above largeRoom.
         #expect(try await f.store.databasePool.read {
             try Bool.fetchOne($0, sql: "SELECT directory_complete FROM room_recovery_scan WHERE singleton = 1")
         } == true)
@@ -56,26 +57,22 @@ struct ReadDiffusionRoomRecoveryTests {
         #expect(try await f.store.databasePool.read {
             try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM account_room_heads")
         } == 0)
-        #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 5)
+        #expect(try await f.store.groupEventCursor(roomID: f.standardRoom) == 2)
+        #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 0)
+        #expect(await f.wire.contentPulls == 1)
         #expect(try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom]?.displayedUnread == 0)
         let initialList = try await f.store.conversationListPage(isArchived: false)
         #expect(initialList.entries.map(\.roomID) == [f.standardRoom, f.largeRoom])
 
-        // While offline, mega-group receives messages 6...12 with ZERO 'room_head' records in user_sync_log.
-        let allLargeEvents = try Self.makeMessageEvents(
+        // While offline, unopened mega-group advances to head 500 with ZERO 'room_head' records in user_sync_log.
+        let latestOfflineEvent = try Self.makeMessageEvents(
             roomID: f.largeRoom,
             senderID: f.sender,
-            sequences: 1...5,
-            baseTimestampMs: 1_750_000_001_000,
-            prefix: "mega-initial"
-        ) + Self.makeMessageEvents(
-            roomID: f.largeRoom,
-            senderID: f.sender,
-            sequences: 6...12,
+            sequences: 500...500,
             baseTimestampMs: 1_750_000_010_000,
             prefix: "mega-offline"
         )
-        await f.wire.configureRoom(f.largeRoom, head: 12, readThrough: 5, events: allLargeEvents)
+        await f.wire.configureRoom(f.largeRoom, head: 500, readThrough: 5, events: latestOfflineEvent)
         await f.wire.resetCounters()
 
         // Reconnect: prepare() calls beginRoomRecoveryScan, which must force requires_state = 1
@@ -97,29 +94,29 @@ struct ReadDiffusionRoomRecoveryTests {
         let reconnectBudget = try await reconnectEngine.runBudget(userID: f.user, maximumDirectoryPages: 2, maximumRooms: 10)
         #expect(reconnectBudget.directoryPages == 0)
         #expect(reconnectBudget.directoryComplete)
-        #expect(reconnectBudget.appliedEventCount == 7)
+        #expect(reconnectBudget.appliedEventCount == 0)
+        #expect(reconnectBudget.updatedSummaryCount == 1)
         #expect(await f.wire.directoryPulls == 0)
         #expect(await f.wire.stateRequestedBatches == [[f.largeRoom]])
         #expect(await f.wire.summaryRequestedBatches == [[f.largeRoom]])
-        #expect(await f.wire.contentPulls == 1)
+        #expect(await f.wire.contentPulls == 0)
 
-        // Verify unread badge updated to 7 (head = 12, readThrough = 5).
+        // Verify unread badge updated to 495 (head = 500, readThrough = 5).
         let unread = try #require(try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom])
-        #expect(unread.head == 12)
-        #expect(unread.serverUnreadCount == 7)
-        #expect(unread.displayedUnread == 7)
+        #expect(unread.head == 500)
+        #expect(unread.serverUnreadCount == 495)
+        #expect(unread.displayedUnread == 495)
 
         // Verify conversation_list_entries preview & sort order promoted largeRoom above standardRoom.
         let refreshedList = try await f.store.conversationListPage(isArchived: false)
         #expect(refreshedList.entries.map(\.roomID) == [f.largeRoom, f.standardRoom])
         let largeEntry = try #require(refreshedList.entries.first)
-        #expect(largeEntry.latestVisible?.latest?.sequence == 12)
-        #expect(largeEntry.latestVisible?.latest?.preview == "mega-offline-12")
+        #expect(largeEntry.latestVisible?.latest?.sequence == 500)
+        #expect(largeEntry.latestVisible?.latest?.preview == "mega-offline-500")
 
-        // Verify events 6...12 caught up and recovery work finished cleanly.
-        #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 12)
-        #expect(try await f.store.messages(in: f.largeRoom).count == 12)
-        #expect(try await f.store.messages(in: f.largeRoom).last?.text == "mega-offline-12")
+        // Verify unopened mega-group did NOT download full history in background, and recovery work finished cleanly.
+        #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 0)
+        #expect(try await f.store.messages(in: f.largeRoom).isEmpty)
         #expect(try await f.store.databasePool.read {
             try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM room_recovery_work")
         } == 0)
@@ -217,7 +214,8 @@ struct ReadDiffusionRoomRecoveryTests {
             // Wait until initial recovery reaches .live at head = 12.
             let liveDeadline = ContinuousClock.now.advanced(by: .seconds(5))
             while true {
-                if await engine.phase == .live, (try await f.store.groupEventCursor(roomID: f.largeRoom)) == 12 {
+                if await engine.phase == .live,
+                   (try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom]?.head) == 12 {
                     break
                 }
                 guard ContinuousClock.now < liveDeadline else {
@@ -229,38 +227,47 @@ struct ReadDiffusionRoomRecoveryTests {
             #expect(await engine.phase == .live)
             let directoryPullsAtLive = await f.wire.directoryPulls
             #expect(directoryPullsAtLive == 1)
+            #expect(await f.wire.contentPulls == 0)
 
-            // Advance unopened mega-group head 12 -> 15 on server with NO account room change or personal sync log entry.
-            let updatedEvents = initialEvents + (try Self.makeMessageEvents(
+            // Advance unopened mega-group head 12 -> 500 on server with NO account room change or personal sync log entry.
+            let updatedEvents = try Self.makeMessageEvents(
                 roomID: f.largeRoom,
                 senderID: f.sender,
-                sequences: 13...15,
+                sequences: 500...500,
                 baseTimestampMs: 1_750_000_020_000,
                 prefix: "mega-polled"
-            ))
-            await f.wire.configureRoom(f.largeRoom, head: 15, readThrough: 12, events: updatedEvents)
+            )
+            await f.wire.configureRoom(f.largeRoom, head: 500, readThrough: 12, events: updatedEvents)
 
             let pollDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while (try await f.store.groupEventCursor(roomID: f.largeRoom)) < 15 {
+            while true {
+                let list = try await f.store.conversationListPage(isArchived: false)
+                let latestSeq = list.entries.first(where: { $0.roomID == f.largeRoom })?.latestVisible?.latest?.sequence
+                if latestSeq == 500,
+                   (try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom]?.head) == 500 {
+                    break
+                }
                 guard ContinuousClock.now < pollDeadline else {
-                    Issue.record("Timed out waiting for live read-diffusion refresh to catch up head 12 -> 15")
+                    Issue.record("Timed out waiting for live read-diffusion refresh to update head 12 -> 500")
                     break
                 }
                 try await Task.sleep(for: .milliseconds(15))
             }
 
-            // Directory was never restarted; unread badge, preview, and timeline caught up to 15.
+            // Directory was never restarted; unread badge and preview updated to 500 with ZERO GroupEventPullBatch pulls.
             #expect(await f.wire.directoryPulls == directoryPullsAtLive)
+            #expect(await f.wire.contentPulls == 0)
             let unread = try #require(try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom])
-            #expect(unread.head == 15)
-            #expect(unread.serverUnreadCount == 3)
-            #expect(unread.displayedUnread == 3)
+            #expect(unread.head == 500)
+            #expect(unread.serverUnreadCount == 488)
+            #expect(unread.displayedUnread == 488)
 
             let list = try await f.store.conversationListPage(isArchived: false)
             let largeEntry = try #require(list.entries.first(where: { $0.roomID == f.largeRoom }))
-            #expect(largeEntry.latestVisible?.latest?.sequence == 15)
-            #expect(largeEntry.latestVisible?.latest?.preview == "mega-polled-15")
-            #expect(try await f.store.messages(in: f.largeRoom).count == 15)
+            #expect(largeEntry.latestVisible?.latest?.sequence == 500)
+            #expect(largeEntry.latestVisible?.latest?.preview == "mega-polled-500")
+            #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 0)
+            #expect(try await f.store.messages(in: f.largeRoom).isEmpty)
         } catch {
             runnerTask.cancel()
             _ = await runnerTask.result
@@ -297,7 +304,8 @@ struct ReadDiffusionRoomRecoveryTests {
             defer { writer.finish() }
             let runner = RoomRecoveryRunner(engine: engine, source: ReadDiffusionChangeSource(stream: changes), personalSync: personal)
             _ = try await runner.runBounded(userID: f.user, maximumPages: 10)
-            #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 3)
+            #expect(try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom]?.head == 3)
+            #expect(await f.wire.contentPulls == 0)
         }
 
         let updatedEvents = initialEvents + (try Self.makeMessageEvents(
@@ -317,8 +325,12 @@ struct ReadDiffusionRoomRecoveryTests {
             let result = try await runner.runBounded(userID: f.user, maximumPages: 10)
             #expect(result.didCommitNewRecords)
             #expect(await f.wire.directoryPulls == 0)
-            #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 6)
+            #expect(await f.wire.contentPulls == 0)
+            #expect(try await f.store.groupEventCursor(roomID: f.largeRoom) == 0)
             #expect(try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom]?.displayedUnread == 3)
+            let list = try await f.store.conversationListPage(isArchived: false)
+            let largeEntry = try #require(list.entries.first(where: { $0.roomID == f.largeRoom }))
+            #expect(largeEntry.latestVisible?.latest?.preview == "bounded-bg-6")
         }
         try await f.store.close()
 
@@ -476,7 +488,8 @@ struct ReadDiffusionRoomRecoveryTests {
         do {
             let liveDeadline = ContinuousClock.now.advanced(by: .seconds(5))
             while true {
-                if await engine.phase == .live, (try await f.store.groupEventCursor(roomID: f.largeRoom)) == 5 {
+                if await engine.phase == .live,
+                   (try await f.store.roomUnreadSnapshot(roomIDs: [f.largeRoom])[f.largeRoom]?.head) == 5 {
                     break
                 }
                 guard ContinuousClock.now < liveDeadline else {

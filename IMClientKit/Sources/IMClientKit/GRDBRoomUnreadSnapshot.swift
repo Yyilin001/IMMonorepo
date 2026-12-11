@@ -5,7 +5,7 @@ import IMCore
 extension GRDBLocalSyncStore {
     /// Reads authority and optimistic read receipts in one SQLite snapshot.
     /// Missing or locally revoked states stay absent, rather than becoming zero.
-    public func roomUnreadSnapshot(roomIDs: [RoomID]) async throws -> [RoomID: ClientConversationUnreadRow] {
+    public nonisolated func roomUnreadSnapshot(roomIDs: [RoomID]) async throws -> [RoomID: ClientConversationUnreadRow] {
         let identifiers = Array(Set(roomIDs.map(\.rawValue)))
         guard identifiers.count <= 1_000 else { throw RoomRecoveryPersistenceError.invalidWork }
         guard !identifiers.isEmpty else { return [:] }

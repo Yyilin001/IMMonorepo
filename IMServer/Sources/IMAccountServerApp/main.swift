@@ -147,7 +147,8 @@ enum IMAccountServerApp {
             )
             let authenticator = PostgresGatewayAuthenticator(
                 database: database,
-                tokenKey: configuration.accessTokenKey
+                tokenKey: configuration.accessTokenKey,
+                verificationKeys: configuration.accessTokenVerificationKeys
             )
             let authenticatedAccountRoutes = app
                 .grouped(AuthenticatedAccountMiddleware(authenticator: authenticator))

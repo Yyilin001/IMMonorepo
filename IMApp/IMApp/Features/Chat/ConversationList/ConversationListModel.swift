@@ -53,8 +53,9 @@ final class ConversationListStore {
     private func reconcileDeliveredNotificationsForZeroUnreadRooms() {
         var newlyZeroUnread = Set<RoomID>()
         for item in collection {
-            guard let roomID = try? RoomID(item.id) else { continue }
-            if let unread = item.unreadCount, unread > 0 {
+            guard let roomID = try? RoomID(item.id),
+                  let unread = item.unreadCount else { continue }
+            if unread > 0 {
                 reconciledZeroUnreadRoomIDs.remove(roomID)
             } else if reconciledZeroUnreadRoomIDs.insert(roomID).inserted {
                 newlyZeroUnread.insert(roomID)
@@ -100,6 +101,7 @@ final class ConversationListStore {
         if entryPrefetchTask?.roomID == roomID { return }
         entryPrefetchTask?.task.cancel()
         let notifier = projectionChangeNotifier
+        let dataSource = self.dataSource
         let task = Task { [weak self] in
             defer {
                 Task { @MainActor [weak self] in
@@ -110,6 +112,33 @@ final class ConversationListStore {
             }
             guard !Task.isCancelled else { return }
             do {
+                if let tailSync = synchronizer as? any ActiveHybridGroupTailSynchronizing,
+                   let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID) {
+                    let applied = checkpoint.appliedRoomSequence ?? 0
+                    let isLarge = checkpoint.capacityClass == .large
+                    let shouldUseTailFirst: Bool
+                    if let knownHead = checkpoint.knownHead, knownHead > applied {
+                        shouldUseTailFirst = isLarge || (knownHead - applied > ConversationDetailStore.tailFirstLagThreshold)
+                    } else {
+                        shouldUseTailFirst = isLarge && applied == 0
+                    }
+                    if shouldUseTailFirst {
+                        if let result = try await tailSync.synchronizeTailPage(
+                            roomID: roomID,
+                            beforeRoomSequence: 0,
+                            pageSize: ConversationDetailStore.initialTimelinePageSize
+                        ), result.appliedEventCount > 0 {
+                            await notifier?.publish(
+                                .init(
+                                    scopes: [.conversationTimeline, .conversations],
+                                    requiresImmediateRefresh: true,
+                                    roomIDs: [roomID]
+                                )
+                            )
+                        }
+                        return
+                    }
+                }
                 if case .synchronized(let applied, _) = try await synchronizer.synchronizeOnePage(roomID: roomID),
                    applied > 0 {
                     await notifier?.publish(

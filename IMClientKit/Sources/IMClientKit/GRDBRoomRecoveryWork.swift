@@ -14,6 +14,7 @@ public struct RoomRecoveryWork: Equatable, Sendable {
     let personalGeneration: UInt64?
     let membershipFence: RoomRecoveryMembershipFence?
     let stateFence: RoomSynchronizationState?
+    let summaryOnly: Bool
 }
 
 struct RoomRecoveryMembershipFence: Equatable, Sendable {
@@ -33,8 +34,16 @@ extension GRDBLocalSyncStore {
         return try await databasePool.read { db in
             _ = try Self.requireRoomRecoveryScope(scope, db: db)
             let personalGeneration = try Self.readCursor(db)?.generation
-            let order = oldestFirst ? "last_served_order, enqueued_at, room_id" : "priority DESC, last_served_order, enqueued_at, room_id"
-            return try Row.fetchAll(try db.cachedStatement(sql: "SELECT * FROM room_recovery_work WHERE next_attempt_at <= ? ORDER BY \(order) LIMIT ?"),
+            let order = oldestFirst ? "w.last_served_order, w.enqueued_at, w.room_id" : "w.priority DESC, w.last_served_order, w.enqueued_at, w.room_id"
+            return try Row.fetchAll(try db.cachedStatement(sql: """
+                SELECT w.*, EXISTS(
+                    SELECT 1 FROM room_profile_projections AS p
+                    WHERE p.room_id = w.room_id AND p.capacity_class = 'large'
+                ) AS summary_only
+                FROM room_recovery_work AS w
+                WHERE w.next_attempt_at <= ?
+                ORDER BY \(order) LIMIT ?
+                """),
                 arguments: [now.timeIntervalSince1970, limit]).map { row in
                     try Self.validateRecoveryWorkValues(row)
                     guard let revision = UUID(uuidString: row["request_revision"]) else { throw RoomRecoveryPersistenceError.invalidWork }
@@ -44,7 +53,8 @@ extension GRDBLocalSyncStore {
                         priority: row["priority"], enqueuedAt: .init(timeIntervalSince1970: row["enqueued_at"]),
                         personalGeneration: personalGeneration,
                         membershipFence: try Self.readRecoveryMembershipFence(roomID: room, db: db),
-                        stateFence: try Self.readRoomSynchronizationState(roomID: room, db: db))
+                        stateFence: try Self.readRoomSynchronizationState(roomID: room, db: db),
+                        summaryOnly: row["summary_only"])
                 }
         }
     }
@@ -177,8 +187,14 @@ extension GRDBLocalSyncStore {
         }
         try db.cachedStatement(sql: """
             DELETE FROM room_recovery_work WHERE room_id = ? AND request_revision = ? AND requires_state = 0 AND requires_summary = 0
-                AND target_head <= COALESCE((SELECT applied_room_sequence FROM group_event_cursors WHERE room_id = ?), 0)
-            """).execute(arguments: [work.roomID.rawValue, work.requestRevision.uuidString, work.roomID.rawValue])
+                AND (
+                    target_head <= COALESCE((SELECT applied_room_sequence FROM group_event_cursors WHERE room_id = ?), 0)
+                    OR EXISTS (
+                        SELECT 1 FROM room_profile_projections
+                        WHERE room_id = ? AND capacity_class = 'large'
+                    )
+                )
+            """).execute(arguments: [work.roomID.rawValue, work.requestRevision.uuidString, work.roomID.rawValue, work.roomID.rawValue])
         return db.changesCount == 1
     }
 

@@ -89,15 +89,21 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
         let parsedRoomID = try RoomID(roomID)
         if let business {
             let value = try await business.readCheckpoint(in: parsedRoomID)
-            return .init(knownHead: value.knownHead, appliedRoomSequence: value.appliedRoomSequence)
+            return .init(
+                knownHead: value.knownHead,
+                appliedRoomSequence: value.appliedRoomSequence,
+                capacityClass: value.capacityClass
+            )
         }
         // Compatibility fixtures without an account facade retain their original facts.
         let applied = try await localStore.roomAppliedRoomSequence(roomID: parsedRoomID)
         // 状态未知时房间头未知：界面只按本地已应用序号推进，不会凭空跳到未知的 head。
         let states = try await localStore.roomUnreadSnapshot(roomIDs: [parsedRoomID])
+        let profile = try await localStore.roomProfile(roomID: parsedRoomID)
         return .init(
             knownHead: states[parsedRoomID]?.head,
-            appliedRoomSequence: applied > 0 ? applied : nil
+            appliedRoomSequence: applied > 0 ? applied : nil,
+            capacityClass: profile?.capacityClass
         )
     }
 

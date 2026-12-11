@@ -9,9 +9,17 @@ extension GatewayBackgroundWorkers {
         let configuration = self.configuration
         let logger = self.logger
         let contentReviewWorker = delivery.contentReviewWorker
-        for roomCDC in delivery.roomCDCWorkers {
+        let leaderGate = delivery.workerLeaderGate
+        for (cdcIndex, roomCDC) in delivery.roomCDCWorkers.enumerated() {
+            let cdcWorkKey = cdcIndex < delivery.roomCDCWorkKeys.count
+                ? delivery.roomCDCWorkKeys[cdcIndex]
+                : GatewayOwnerMaintenanceAssembly.roomCDCWorkKey(databaseURL: "\(cdcIndex)")
             _ = workers.start {
                 while !Task.isCancelled {
+                    guard leaderGate.isLeader(workKey: cdcWorkKey) else {
+                        do { try await Task.sleep(for: .milliseconds(500)) } catch { break }
+                        continue
+                    }
                     do { try await roomCDC.runStream() }
                     catch is CancellationError { break }
                     catch { ServiceLogging.logWorkerFailure(logger, worker: "room_cdc_stream", error: error) }
@@ -23,6 +31,11 @@ extension GatewayBackgroundWorkers {
                 var after: UUID?
                 var cadence = AdaptiveWorkerCadence(minimumIntervalMilliseconds: configuration.workerPollIntervalMilliseconds)
                 while !Task.isCancelled {
+                    guard leaderGate.isLeader(workKey: cdcWorkKey) else {
+                        after = nil
+                        do { try await sleep(for: .milliseconds(500)) } catch { break }
+                        continue
+                    }
                     var didWork = false
                     var completedPage = false
                     do {
@@ -48,6 +61,11 @@ extension GatewayBackgroundWorkers {
                 var after: UUID?
                 var cadence = AdaptiveWorkerCadence(minimumIntervalMilliseconds: configuration.workerPollIntervalMilliseconds)
                 while !Task.isCancelled {
+                    guard leaderGate.isLeader(workKey: cdcWorkKey) else {
+                        after = nil
+                        do { try await sleep(for: .milliseconds(500)) } catch { break }
+                        continue
+                    }
                     var didWork = false
                     do {
                         let discovered = try await roomCDC.discoverLargeRooms(after: after)
@@ -63,6 +81,7 @@ extension GatewayBackgroundWorkers {
                 while !Task.isCancelled {
                     do {
                         try await Task.sleep(for: .seconds(2))
+                        guard leaderGate.isLeader(workKey: cdcWorkKey) else { continue }
                         try await roomCDC.emitHeartbeat()
                     } catch is CancellationError { break }
                     catch { ServiceLogging.logWorkerFailure(logger, worker: "room_cdc_heartbeat", error: error) }

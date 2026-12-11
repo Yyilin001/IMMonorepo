@@ -83,13 +83,29 @@ public actor ConnectionLeaseController {
         } catch {
             if admissions[connectionID] == lifecycle { admissions.removeValue(forKey: connectionID) }
             // Unknown outcomes may have written a row. Ownership blocks UUID reuse until compensation settles.
-            _ = try? await store.removePresence(identity: identity, connectionID: connectionID, now: Date())
+            do {
+                _ = try await store.removePresence(identity: identity, connectionID: connectionID, now: Date())
+            } catch is CancellationError {
+            } catch let cleanupError {
+                logger.warning("Presence cleanup failed after admission error", metadata: [
+                    "connection_id": .string(connectionID.uuidString),
+                    "error": .string(String(describing: cleanupError)),
+                ])
+            }
             throw error
         }
         guard !closed, admissions[connectionID] == lifecycle,
               let deadline = Self.deadline(refresh, started: started, date: date), deadline > .now else {
             if admissions[connectionID] == lifecycle { admissions.removeValue(forKey: connectionID) }
-            _ = try? await store.removePresence(identity: identity, connectionID: connectionID, now: Date())
+            do {
+                _ = try await store.removePresence(identity: identity, connectionID: connectionID, now: Date())
+            } catch is CancellationError {
+            } catch let cleanupError {
+                logger.warning("Presence cleanup failed after expired or superseded admission", metadata: [
+                    "connection_id": .string(connectionID.uuidString),
+                    "error": .string(String(describing: cleanupError)),
+                ])
+            }
             return nil
         }
         admissions.removeValue(forKey: connectionID)
@@ -216,7 +232,17 @@ public actor ConnectionLeaseController {
         guard retainedConnections.contains(connectionID) else {
             begin(connectionID)
             defer { end(connectionID) }
-            return try? await store.removePresence(identity: identity, connectionID: connectionID, now: Date())
+            do {
+                return try await store.removePresence(identity: identity, connectionID: connectionID, now: Date())
+            } catch is CancellationError {
+                return nil
+            } catch {
+                logger.warning("Presence cleanup failed for non-retained connection", metadata: [
+                    "connection_id": .string(connectionID.uuidString),
+                    "error": .string(String(describing: error)),
+                ])
+                return nil
+            }
         }
         return await withCheckedContinuation { waiter in
             scheduleCleanup(identity: identity, connectionID: connectionID, waiter: waiter)
@@ -256,6 +282,13 @@ public actor ConnectionLeaseController {
                 remaining.removeAll { results[$0.connectionID] != nil }
             } catch {
                 // A lost reply can follow a committed delete. Retry with the original IDs.
+                if !(error is CancellationError) {
+                    logger.warning("Presence cleanup batch attempt failed", metadata: [
+                        "attempt": "\(attempt + 1)",
+                        "count": "\(remaining.count)",
+                        "error": .string(String(describing: error)),
+                    ])
+                }
             }
             if !remaining.isEmpty {
                 logger.warning("Presence cleanup batch incomplete", metadata: [

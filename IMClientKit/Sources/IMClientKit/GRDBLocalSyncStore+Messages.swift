@@ -12,8 +12,8 @@ extension GRDBLocalSyncStore {
     /// - Parameter roomID: 目标房间。
     /// - Returns: 该房间的消息投影列表。
     /// - Throws: 数据库读取失败时抛出。
-    public func messages(in roomID: RoomID) throws -> [ClientMessageProjection] {
-        try databasePool.read { db in
+    public nonisolated func messages(in roomID: RoomID) async throws -> [ClientMessageProjection] {
+        try await databasePool.read { db in
             try Row.fetchAll(db, sql: "SELECT * FROM message_projections WHERE room_id = ? ORDER BY timeline_sequence, message_id", arguments: [roomID.rawValue]).map(Self.decodeMessageProjection)
         }
     }
@@ -454,14 +454,14 @@ public struct DeliveredNotificationProjectionStatus: Equatable, Sendable {
 
 extension GRDBLocalSyncStore {
     /// 按通知中心当前已送达提醒中的候选房间与消息主键，读取本机已读水位与撤回状态。
-    public func deliveredNotificationProjectionStatus(
+    public nonisolated func deliveredNotificationProjectionStatus(
         roomIDs: Set<RoomID>,
         messageIDs: Set<MessageID>
-    ) throws -> DeliveredNotificationProjectionStatus {
+    ) async throws -> DeliveredNotificationProjectionStatus {
         guard !roomIDs.isEmpty || !messageIDs.isEmpty else {
             return .init()
         }
-        return try databasePool.read { db in
+        return try await databasePool.read { db in
             var readThroughByRoom: [RoomID: UInt64] = [:]
             if !roomIDs.isEmpty {
                 let rawRooms = roomIDs.map(\.rawValue)

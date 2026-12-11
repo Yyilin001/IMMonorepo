@@ -126,27 +126,27 @@ extension GRDBLocalSyncStore {
     /// - Parameter limit: 本页最多返回的条目数。
     /// - Returns: 时间线分页。
     /// - Throws: 参数越界或数据库读取失败时抛出。
-    public func conversationTimelinePage(
+    public nonisolated func conversationTimelinePage(
         in roomID: RoomID,
         before cursor: ClientTimelineCursor? = nil,
         limit: Int,
         presentationUserID: UserID? = nil
-    ) throws -> ClientConversationTimelinePage {
+    ) async throws -> ClientConversationTimelinePage {
         guard (1 ... 10_000).contains(limit) else { throw ClientProjectionError.invalidMessagePayload }
-        return try databasePool.read { db in
+        return try await databasePool.read { db in
             try Self.readTimelinePage(db: db, roomID: roomID, cursor: cursor, limit: limit, userID: presentationUserID)
         }
     }
 
     /// One SQLite read version for a visible chat: a projected send cannot vanish
     /// from the journal without its matching timeline version being read as well.
-    public func conversationSendTimeline(in roomID: RoomID, for userID: UserID, before cursor: ClientTimelineCursor?,
-                                         limit: Int, pendingPage: Int, requiresAuthorization: Bool) throws
+    public nonisolated func conversationSendTimeline(in roomID: RoomID, for userID: UserID, before cursor: ClientTimelineCursor?,
+                                                     limit: Int, pendingPage: Int, requiresAuthorization: Bool) async throws
         -> (timeline: ClientConversationTimelinePage, pending: PendingResourceSendSnapshot) {
         guard (1...10_000).contains(limit), (0...(Int.max / 200 - 1)).contains(pendingPage) else {
             throw ClientProjectionError.invalidMessagePayload
         }
-        return try databasePool.read { db in
+        return try await databasePool.read { db in
             if requiresAuthorization, try !Self.roomAllowsLocalRead(roomID: roomID, db: db) {
                 return (.init(messages: [], activities: [], pinnedMessageIDs: [],
                               directReadReceipt: nil, olderCursor: nil),
@@ -175,17 +175,17 @@ extension GRDBLocalSyncStore {
     ///   - limit: 窗口内最多返回的条目数。
     /// - Returns: 目标消息所在的时间线窗口。
     /// - Throws: 参数越界或数据库读取失败时抛出。
-    public func conversationTimelineWindow(
+    public nonisolated func conversationTimelineWindow(
         in roomID: RoomID,
         for userID: UserID,
         around messageID: MessageID,
         before: Int,
         after: Int
-    ) throws -> ClientTimelineLocation {
+    ) async throws -> ClientTimelineLocation {
         guard (0..<800).contains(before), (0..<800).contains(after), before + after + 1 <= 800 else {
             throw ClientProjectionError.invalidMessagePayload
         }
-        return try databasePool.read { db in
+        return try await databasePool.read { db in
             guard let storedUser = try String.fetchOne(db, sql: "SELECT user_id FROM local_installation WHERE singleton = 1"),
                   storedUser == userID.rawValue || (userID.uuidValue != nil && UUID(uuidString: storedUser) == userID.uuidValue),
                   let row = try Row.fetchOne(db, sql: "SELECT * FROM message_projections WHERE message_id = ? AND room_id = ?", arguments: [messageID.rawValue, roomID.rawValue])
@@ -291,21 +291,21 @@ extension GRDBLocalSyncStore {
         )
     }
 
-    public func timelineActivities(in roomID: RoomID) throws -> [ClientTimelineActivityProjection] {
-        try databasePool.read { db in
+    public nonisolated func timelineActivities(in roomID: RoomID) async throws -> [ClientTimelineActivityProjection] {
+        try await databasePool.read { db in
             try Row.fetchAll(db, sql: "SELECT source_event_id, room_id, timeline_sequence, event_type, server_created_at FROM timeline_activity_projections WHERE room_id = ? ORDER BY timeline_sequence, source_event_id", arguments: [roomID.rawValue]).map(Self.decodeTimelineActivity)
         }
     }
 
-    public func directSendingCapability(roomID: RoomID) throws -> ClientDirectSendingCapability? {
-        try databasePool.read { db in
+    public nonisolated func directSendingCapability(roomID: RoomID) async throws -> ClientDirectSendingCapability? {
+        try await databasePool.read { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT room_id, can_send, state_version, updated_at FROM direct_sending_capabilities WHERE room_id = ?", arguments: [roomID.rawValue]) else { return nil }
             return .init(roomID: try .init(row["room_id"] as String), canSend: row["can_send"], stateVersion: try Self.storageUnsigned(row, column: "state_version"), updatedAt: Date(timeIntervalSince1970: row["updated_at"] as Double))
         }
     }
 
-    public func conversationState(roomID: RoomID) throws -> ClientConversationState? {
-        try databasePool.read { db in
+    public nonisolated func conversationState(roomID: RoomID) async throws -> ClientConversationState? {
+        try await databasePool.read { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT room_id, is_pinned, is_archived, mute_until, updated_at, revision FROM conversation_states WHERE room_id = ?", arguments: [roomID.rawValue]) else { return nil }
             return try Self.decodeConversationState(row)
         }
@@ -317,8 +317,8 @@ extension GRDBLocalSyncStore {
     ///
     /// - Returns: 按房间标识索引的会话状态。
     /// - Throws: 数据库读取失败时抛出。
-    func conversationStates() throws -> [RoomID: ClientConversationState] {
-        try databasePool.read { db in
+    nonisolated func conversationStates() async throws -> [RoomID: ClientConversationState] {
+        try await databasePool.read { db in
             let states = try Row.fetchAll(
                 db,
                 sql: "SELECT room_id, is_pinned, is_archived, mute_until, updated_at, revision FROM conversation_states"
@@ -334,13 +334,14 @@ extension GRDBLocalSyncStore {
     /// - Parameter roomIDs: 本页涉及的房间列表。
     /// - Returns: 房间到标题的映射。
     /// - Throws: 数据库读取失败时抛出。
-    public func conversationTitles(for roomIDs: [RoomID]) throws -> [RoomID: String] {
+    public nonisolated func conversationTitles(for roomIDs: [RoomID]) async throws -> [RoomID: String] {
         guard roomIDs.count <= 100 else { throw ClientProjectionError.invalidMessagePayload }
         let unique = Array(Set(roomIDs)).sorted()
         guard !unique.isEmpty else { return [:] }
         let placeholders = Array(repeating: "?", count: unique.count).joined(separator: ",")
-        let arguments = StatementArguments(unique.map(\.rawValue))
-        return try databasePool.read { db in
+        let rawRoomIDs = unique.map(\.rawValue)
+        return try await databasePool.read { db in
+            let arguments = StatementArguments(rawRoomIDs)
             var titles: [RoomID: String] = [:]
             for row in try Row.fetchAll(
                 db,
@@ -369,13 +370,14 @@ extension GRDBLocalSyncStore {
 
     /// Reads at most one page in a single SQLite snapshot. Direct profile text
     /// is deliberately excluded: these facts select a lookup, not display access.
-    public func conversationLookupContexts(for roomIDs: [RoomID]) throws -> [RoomID: ClientConversationLookupContext] {
+    public nonisolated func conversationLookupContexts(for roomIDs: [RoomID]) async throws -> [RoomID: ClientConversationLookupContext] {
         guard roomIDs.count <= 100 else { throw ClientProjectionError.invalidMessagePayload }
         let unique = Array(Set(roomIDs)).sorted()
         guard !unique.isEmpty else { return [:] }
         let placeholders = Array(repeating: "?", count: unique.count).joined(separator: ",")
-        let arguments = StatementArguments(unique.map(\.rawValue))
-        return try databasePool.read { db in
+        let rawRoomIDs = unique.map(\.rawValue)
+        return try await databasePool.read { db in
+            let arguments = StatementArguments(rawRoomIDs)
             var contexts: [RoomID: ClientConversationLookupContext] = [:]
             for table in ["direct_room_identities", "direct_room_profile_projections"] {
                 for row in try Row.fetchAll(db,
@@ -392,8 +394,8 @@ extension GRDBLocalSyncStore {
     }
 
     /// Read the complete ordered list from a single database snapshot.
-    public func allConversationListEntries(isArchived: Bool) throws -> [ClientConversationListEntry] {
-        try databasePool.read { db in
+    public nonisolated func allConversationListEntries(isArchived: Bool) async throws -> [ClientConversationListEntry] {
+        try await databasePool.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT room_id, last_activity, is_pinned, is_archived, mute_until
                 FROM conversation_list_entries WHERE is_archived = ?
@@ -412,10 +414,10 @@ extension GRDBLocalSyncStore {
     ///
     /// 若某个房间已被删除或切换到了另一归档视图，则不会出现在结果中，
     /// 调用方据此可将其从当前内存视图中移除。
-    public func conversationListEntries(roomIDs: [RoomID], isArchived: Bool) throws -> [ClientConversationListEntry] {
+    public nonisolated func conversationListEntries(roomIDs: [RoomID], isArchived: Bool) async throws -> [ClientConversationListEntry] {
         guard !roomIDs.isEmpty else { return [] }
         let uniqueRoomIDs = Array(Set(roomIDs.map(\.rawValue)))
-        return try databasePool.read { db in
+        return try await databasePool.read { db in
             var matchedRows: [Row] = []
             for offset in stride(from: 0, to: uniqueRoomIDs.count, by: 100) {
                 let slice = Array(uniqueRoomIDs[offset..<min(offset + 100, uniqueRoomIDs.count)])
@@ -453,13 +455,13 @@ extension GRDBLocalSyncStore {
     ///   - limit: 本页最多返回的条数。
     /// - Returns: 会话列表分页。
     /// - Throws: 参数越界或数据库读取失败时抛出。
-    public func conversationListPage(
+    public nonisolated func conversationListPage(
         isArchived: Bool,
         before cursor: ClientConversationListCursor? = nil,
         limit: Int = 50
-    ) throws -> ClientConversationListPage {
+    ) async throws -> ClientConversationListPage {
         guard (1 ... 100).contains(limit) else { throw ClientProjectionError.invalidMessagePayload }
-        return try databasePool.read { db in
+        return try await databasePool.read { db in
             let predicate: String
             let arguments: StatementArguments
             if let cursor {

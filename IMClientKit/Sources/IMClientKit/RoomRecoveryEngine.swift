@@ -10,6 +10,7 @@ public struct RoomRecoveryBudgetResult: Equatable, Sendable {
     public let processedRooms: Int
     public let directoryComplete: Bool
     public var appliedEventCount: Int = 0
+    public var updatedSummaryCount: Int = 0
 }
 
 public enum RoomRecoveryEngineError: Error, Equatable, Sendable {
@@ -48,7 +49,32 @@ public actor RoomRecoveryEngine {
     private var batches = 0
     private var stopping = false
     private var coverageValid = true
-    public private(set) var phase: RoomRecoveryPhase = .idle
+    public private(set) var phase: RoomRecoveryPhase = .idle {
+        didSet {
+            guard phase != oldValue else { return }
+            let current = phase
+            for continuation in phaseContinuations.values {
+                continuation.yield(current)
+            }
+        }
+    }
+    private var phaseContinuations: [UUID: AsyncStream<RoomRecoveryPhase>.Continuation] = [:]
+
+    public func phaseStream() -> AsyncStream<RoomRecoveryPhase> {
+        let id = UUID()
+        let current = phase
+        let (stream, continuation) = AsyncStream<RoomRecoveryPhase>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        phaseContinuations[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removePhaseContinuation(id) }
+        }
+        continuation.yield(current)
+        return stream
+    }
+
+    private func removePhaseContinuation(_ id: UUID) {
+        phaseContinuations.removeValue(forKey: id)
+    }
 
     public init(transport: any ClientRoomRecoveryTransport, latestVisible: any ClientRoomLatestVisibleTransport, store: GRDBLocalSyncStore,
                 groupEvents: GroupEventSyncEngine, contentRecoveryBatchSize: Int = 16,
@@ -322,6 +348,7 @@ public actor RoomRecoveryEngine {
             }
         }
         if !needingState.isEmpty { report(.commitState, since: stageStart) }
+        var updatedSummaries = 0
         let summaryWork = try await store.roomRecoveryWork(scope: scope, limit: rooms,
             oldestFirst: batches % 4 == 0, now: now()).filter { $0.requiresSummary && !$0.requiresState }
         if !summaryWork.isEmpty {
@@ -337,6 +364,7 @@ public actor RoomRecoveryEngine {
                 if case .snapshot(let snapshot) = result { return (snapshot, item) }; return nil
             }
             let accepted: Set<RoomID> = valid.isEmpty ? [] : try await store.commitRoomLatestVisibleBatch(valid, request: request)
+            updatedSummaries += accepted.count
             for item in summaryWork {
                 switch snapshots[item.roomID] {
                 case .snapshot:
@@ -363,9 +391,14 @@ public actor RoomRecoveryEngine {
         for item in eligible {
             try Task.checkCancellation()
             if finished.contains(item.roomID) {
-                // Unchanged rooms finished without advancing applied_room_sequence;
+                // Unchanged or summary-only (.large) rooms finished without advancing applied_room_sequence;
                 // skip didPersistProgress to avoid redundant enqueueDeviceRoomProgress writes.
                 processed += 1; continue
+            }
+            if item.summaryOnly {
+                // Background recovery never downloads full event history for unopened .large mega-groups;
+                // they catch up on demand via tail-first pull when the user enters the room.
+                continue
             }
             contentWork.append(item)
         }
@@ -418,7 +451,7 @@ public actor RoomRecoveryEngine {
         let scan = try await store.roomRecoveryScan(scope: scope)
         // Directory completion alone cannot establish live: the personal stream
         // and all delayed/unfinished work must also be proven complete.
-        return .init(directoryPages: scanned, processedRooms: processed, directoryComplete: scan.directoryComplete, appliedEventCount: appliedEvents)
+        return .init(directoryPages: scanned, processedRooms: processed, directoryComplete: scan.directoryComplete, appliedEventCount: appliedEvents, updatedSummaryCount: updatedSummaries)
     }
 }
 

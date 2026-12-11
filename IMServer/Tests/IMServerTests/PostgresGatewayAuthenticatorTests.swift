@@ -221,6 +221,124 @@ struct PostgresGatewayAuthenticatorTests {
         }
     }
 
+    @Test("SessionTicketCodec zero-downtime key rotation accepts old keys during transition and rejects after removal")
+    func sessionTicketKeyRotationAndVerificationKeyParsing() throws {
+        let oldKeyRaw = Data(repeating: 0x11, count: 32)
+        let newKeyRaw = Data(repeating: 0x22, count: 32)
+        let unrelatedKeyRaw = Data(repeating: 0x33, count: 32)
+        let oldKey = try AccessTokenHMACKey(rawBytes: oldKeyRaw)
+        let newKey = try AccessTokenHMACKey(rawBytes: newKeyRaw)
+        let unrelatedKey = try AccessTokenHMACKey(rawBytes: unrelatedKeyRaw)
+        let userID = try UserID("11223344-5566-7788-99aa-bbccddeeff00")
+        let deviceID = try DeviceID("00ffeedd-ccbb-aa99-8877-665544332211")
+        let issuedMicros: Int64 = 803_315_200_123_456
+        let expiresMicros: Int64 = 803_316_100_123_456
+
+        let oldTicket = try SessionTicketCodec.issue(
+            userID: userID,
+            deviceID: deviceID,
+            issuedAtMicroseconds: issuedMicros,
+            expiresAtMicroseconds: expiresMicros,
+            credentialControlVersion: 7,
+            key: oldKey
+        )
+        let newTicket = try SessionTicketCodec.issue(
+            userID: userID,
+            deviceID: deviceID,
+            issuedAtMicroseconds: issuedMicros,
+            expiresAtMicroseconds: expiresMicros,
+            credentialControlVersion: 8,
+            key: newKey
+        )
+
+        // During rotation: primary = newKey, verificationKeys = [oldKey]. Both tickets validate.
+        let rotationKeys = [newKey, oldKey]
+        let verifiedOld = try SessionTicketCodec.verify(oldTicket, keys: rotationKeys)
+        #expect(verifiedOld.userID == userID)
+        #expect(verifiedOld.deviceID == deviceID)
+        #expect(verifiedOld.credentialControlVersion == 7)
+
+        let verifiedNew = try SessionTicketCodec.verify(newTicket, keys: rotationKeys)
+        #expect(verifiedNew.credentialControlVersion == 8)
+
+        // Unrelated key still fails.
+        #expect(throws: SessionTicketError.invalidSignature) {
+            _ = try SessionTicketCodec.verify(oldTicket, keys: [newKey, unrelatedKey])
+        }
+
+        // After rotation completes and oldKey is removed, oldTicket is rejected while newTicket still passes.
+        #expect(throws: SessionTicketError.invalidSignature) {
+            _ = try SessionTicketCodec.verify(oldTicket, keys: [newKey])
+        }
+        #expect(try SessionTicketCodec.verify(newTicket, keys: [newKey]).credentialControlVersion == 8)
+        #expect(throws: SessionTicketError.invalidSignature) {
+            _ = try SessionTicketCodec.verify(newTicket, keys: [])
+        }
+
+        // Comma-separated env parsing for IM_ACCESS_TOKEN_HMAC_VERIFICATION_KEYS_BASE64.
+        #expect(try AccessTokenHMACKey.parseVerificationKeys(commaSeparatedBase64: nil).isEmpty)
+        #expect(try AccessTokenHMACKey.parseVerificationKeys(commaSeparatedBase64: "   ").isEmpty)
+        let parsed = try AccessTokenHMACKey.parseVerificationKeys(
+            commaSeparatedBase64: " \(oldKeyRaw.base64EncodedString()) , \(unrelatedKeyRaw.base64EncodedString()) "
+        )
+        #expect(parsed.count == 2)
+        #expect(try SessionTicketCodec.verify(oldTicket, keys: [newKey] + parsed).credentialControlVersion == 7)
+
+        #expect(throws: GatewayAuthenticationError.invalidKeyMaterial) {
+            _ = try AccessTokenHMACKey.parseVerificationKeys(
+                commaSeparatedBase64: "\(oldKeyRaw.base64EncodedString()),"
+            )
+        }
+        #expect(throws: GatewayAuthenticationError.invalidKeyMaterial) {
+            _ = try AccessTokenHMACKey.parseVerificationKeys(
+                commaSeparatedBase64: Data(repeating: 0xAA, count: 16).base64EncodedString()
+            )
+        }
+    }
+
+    @Test("DeviceActivityBatchFlusher coalesces per-device timestamps, bounds capacity, and counts SQL errors")
+    func deviceActivityBatchFlusherCoalescesBoundsAndCountsErrors() async throws {
+        let db = StubActivityBatchSQLDatabase()
+        let flusher = DeviceActivityBatchFlusher(
+            maxPendingDevices: 2,
+            maxBatchSize: 256,
+            flushThreshold: 128,
+            flushInterval: .seconds(60)
+        )
+        let user = UUID()
+        let dev1 = UUID()
+        let dev2 = UUID()
+        let dev3 = UUID()
+        let t1 = Date(timeIntervalSince1970: 1_750_000_000)
+        let t2 = t1.addingTimeInterval(30)
+        let t3 = t1.addingTimeInterval(60)
+
+        // Coalesce dev1 to max(t1, t2) = t2, then add dev2 and dev3 which evicts oldest (dev1).
+        flusher.enqueue(database: db, schema: "im", userID: user, deviceID: dev1, lastActiveAt: t1)
+        flusher.enqueue(database: db, schema: "im", userID: user, deviceID: dev1, lastActiveAt: t2)
+        flusher.enqueue(database: db, schema: "im", userID: user, deviceID: dev2, lastActiveAt: t2)
+        flusher.enqueue(database: db, schema: "im", userID: user, deviceID: dev3, lastActiveAt: t3)
+        #expect(flusher.droppedCount == 1)
+
+        await flusher.flushForTesting()
+        #expect(flusher.pendingCount == 0)
+        #expect(flusher.flushedBatchCount == 1)
+        #expect(flusher.errorCount == 0)
+        let batches = db.recordedBatches()
+        #expect(batches.count == 1)
+        #expect(batches[0].sql.contains("im_gateway_touch_activity"))
+        #expect(batches[0].sql.contains("unnest("))
+        #expect(batches[0].deviceIDs.count == 2)
+        #expect(Set(batches[0].deviceIDs) == Set([dev2, dev3]))
+
+        // Non-cancellation SQL errors increment errorCount cleanly instead of swallowing silently.
+        db.setFailNext(true)
+        flusher.enqueue(database: db, schema: "im", userID: user, deviceID: dev1, lastActiveAt: t3)
+        await flusher.flushForTesting()
+        #expect(flusher.errorCount == 1)
+        #expect(flusher.flushedBatchCount == 1)
+    }
+
     @Test("InMemoryLivePresenceStore enforces per-user/device caps, 0-DB renewal, publication suppression, and batch removal")
     func inMemoryLivePresenceStoreLifecycle() async throws {
         let base = Date(timeIntervalSince1970: 1_750_000_000)
@@ -683,5 +801,68 @@ private struct StubSQLRow: SQLRow, @unchecked Sendable {
         var intValue: Int? { nil }
         init(stringValue: String) { self.stringValue = stringValue }
         init?(intValue: Int) { nil }
+    }
+}
+
+private final class StubActivityBatchSQLDatabase: SQLDatabase, @unchecked Sendable {
+    struct BatchRecord: Sendable {
+        let sql: String
+        let deviceIDs: [UUID]
+    }
+
+    private struct State: Sendable {
+        var failNext: Bool = false
+        var batches: [BatchRecord] = []
+    }
+
+    private struct SyntheticFailure: Error {}
+
+    let logger = Logger(label: "StubActivityBatchSQLDatabase")
+    let eventLoop: any EventLoop = EmbeddedEventLoop()
+    let dialect: any SQLDialect = PostgresDialect()
+    let queryLogLevel: Logger.Level? = nil
+
+    private let state = Mutex(State())
+
+    func setFailNext(_ value: Bool) {
+        state.withLock { $0.failNext = value }
+    }
+
+    func recordedBatches() -> [BatchRecord] {
+        state.withLock { $0.batches }
+    }
+
+    func execute(
+        sql query: any SQLExpression,
+        _ onRow: @escaping @Sendable (any SQLRow) -> ()
+    ) -> EventLoopFuture<Void> {
+        do {
+            try record(query: query)
+            return eventLoop.makeSucceededFuture(())
+        } catch {
+            return eventLoop.makeFailedFuture(error)
+        }
+    }
+
+    func execute(
+        sql query: any SQLExpression,
+        _ onRow: @escaping @Sendable (any SQLRow) -> ()
+    ) async throws {
+        try record(query: query)
+    }
+
+    private func record(query: any SQLExpression) throws {
+        var serializer = SQLSerializer(database: self)
+        query.serialize(to: &serializer)
+        let sql = serializer.sql
+        let uuidArrays = serializer.binds.compactMap { $0 as? [UUID] }
+        let deviceIDs = uuidArrays.count >= 2 ? uuidArrays[1] : []
+        try state.withLock { state in
+            if state.failNext {
+                state.failNext = false
+                throw SyntheticFailure()
+            }
+            state.batches.append(BatchRecord(sql: sql, deviceIDs: deviceIDs))
+        }
     }
 }

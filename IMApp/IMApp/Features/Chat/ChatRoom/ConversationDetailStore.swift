@@ -7,10 +7,10 @@ import UIKit
 @MainActor
 @Observable
 final class ConversationDetailStore {
-    private static let initialTimelinePageSize = 80
+    static let initialTimelinePageSize = 80
     private static let timelinePageSize = 80
     /// 触发 1-RTT Tail-First 倒序首屏的最小未拉取缺口阈值。
-    private static let tailFirstLagThreshold: UInt64 = 200
+    static let tailFirstLagThreshold: UInt64 = 200
     /// 混合大群恢复宽限期。
     ///
     /// 仅含元数据的修复唤醒与完整前台载荷可能来自不同的网关发布者。
@@ -992,11 +992,17 @@ final class ConversationDetailStore {
     /// 若服务端尚未支持 `GroupEventTailPull`，静默回退到常规正向拉取。
     private func attemptTailFirstEntryIfNeeded(_ synchronizer: any ActiveHybridGroupSynchronizing) async -> Bool {
         guard let tailSync = synchronizer as? any ActiveHybridGroupTailSynchronizing,
-              let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID),
-              let knownHead = checkpoint.knownHead
+              let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID)
         else { return false }
         let applied = checkpoint.appliedRoomSequence ?? 0
-        guard knownHead > applied, knownHead - applied > Self.tailFirstLagThreshold else { return false }
+        let isLarge = checkpoint.capacityClass == .large
+        let shouldUseTailFirst: Bool
+        if let knownHead = checkpoint.knownHead, knownHead > applied {
+            shouldUseTailFirst = isLarge || (knownHead - applied > Self.tailFirstLagThreshold)
+        } else {
+            shouldUseTailFirst = isLarge && applied == 0
+        }
+        guard shouldUseTailFirst else { return false }
         do {
             guard let result = try await tailSync.synchronizeTailPage(
                 roomID: roomID,

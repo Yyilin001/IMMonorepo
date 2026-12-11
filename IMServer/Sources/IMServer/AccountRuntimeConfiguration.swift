@@ -41,6 +41,8 @@ public struct AccountRuntimeConfiguration: Sendable {
     public let listener: AccountListenerConfiguration
     /// 访问令牌 HMAC 密钥。
     public let accessTokenKey: AccessTokenHMACKey
+    /// 密钥轮换过渡期保留的旧验证密钥列表，仅用于验签历史会话票据。
+    public let accessTokenVerificationKeys: [AccessTokenHMACKey]
     /// 凭据重放信封密钥。
     public let replayEnvelopeKey: CredentialReplayEnvelopeKey
     /// 推送端点信封密钥。
@@ -98,6 +100,13 @@ public struct AccountRuntimeConfiguration: Sendable {
             port: requiredEnvironmentInteger("IM_ACCOUNT_LISTEN_PORT", environment: environment)
         )
         accessTokenKey = try .init(base64Encoded: requiredEnvironmentValue("IM_ACCESS_TOKEN_HMAC_KEY_BASE64", environment: environment))
+        do {
+            accessTokenVerificationKeys = try AccessTokenHMACKey.parseVerificationKeys(
+                commaSeparatedBase64: environment.value(for: "IM_ACCESS_TOKEN_HMAC_VERIFICATION_KEYS_BASE64")
+            )
+        } catch GatewayAuthenticationError.invalidKeyMaterial {
+            throw GatewayRuntimeConfigurationError.invalid("IM_ACCESS_TOKEN_HMAC_VERIFICATION_KEYS_BASE64")
+        }
         replayEnvelopeKey = try .init(base64Encoded: requiredEnvironmentValue("IM_CREDENTIAL_REPLAY_ENVELOPE_KEY_BASE64", environment: environment))
         pushEndpointEnvelopeKey = try .init(base64Encoded: requiredEnvironmentValue("IM_PUSH_ENDPOINT_ENVELOPE_KEY_BASE64", environment: environment))
         edgeAuthorizationSecret = try .init(base64Encoded: requiredEnvironmentValue("IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64", environment: environment))

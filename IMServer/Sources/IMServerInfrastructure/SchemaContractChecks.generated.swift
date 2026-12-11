@@ -48,7 +48,7 @@ enum SchemaContractChecks {
                   AND EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                     WHERE n.nspname='{{schema}}' AND p.proname='enqueue_user_projection_v8'
                       AND p.proconfig @> ARRAY['enable_seqscan=off','jit=off']
-                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='0ff70a81f821565afb83927a8f69a3bcfb9d042123948159a65e20b1646d4434') AS ok
+                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='bde4059c33d891aa1bc9a9263f18d20c2a4d85e42f83a68c96b259517ff4ef00') AS ok
                 """#
         ),
         .init(
