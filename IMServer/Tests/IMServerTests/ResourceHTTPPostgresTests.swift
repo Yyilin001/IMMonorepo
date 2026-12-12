@@ -132,37 +132,49 @@ struct ResourceHTTPPostgresTests {
             // Ready-resource downloads use the verified placement even when staging is gone.
             let stagingCleanup=ResourceStagingCleanupWorker(database:database,service:service)
             try await stagingCleanup.runOnce(limit:16)
-            try await app.testing { client in
-                let components=try #require(URLComponents(url:target.url,resolvingAgainstBaseURL:false))
-                let uri=URI(string:components.percentEncodedPath+"?"+(components.percentEncodedQuery ?? ""))
-                let etag="\""+SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined()+"\""
-                let response=try await client.send(.get,to:uri)
-                #expect(response.status == .ok)
-                #expect(response.headers[.eTag] == etag)
-                #expect(response.headers[.acceptRanges] == "bytes")
-                #expect(try await response.body.data() == bytes)
-                let partial=try await client.send(.get,headers:[.range:"bytes=2-7",.ifRange:etag],to:uri)
-                #expect(partial.status == .partialContent)
-                #expect(partial.headers[.eTag] == etag)
-                #expect(partial.headers[.contentRange] == "bytes 2-7/\(bytes.count)")
-                #expect(partial.headers[.contentLength] == "6")
-                #expect(try await partial.body.data() == bytes.subdata(in:2..<8))
-                // If-Range is checked before range satisfiability: an old validator
-                // restarts the full object, even when the saved offset is too large.
-                let restarted=try await client.send(.get,headers:[.range:"bytes=999-",.ifRange:"\"old-content\""],to:uri)
-                #expect(restarted.status == .ok)
-                #expect(restarted.headers[.contentRange] == nil)
-                #expect(try await restarted.body.data() == bytes)
-                let beyond=try await client.send(.get,headers:[.range:"bytes=999-",.ifRange:etag],to:uri)
-                #expect(beyond.status == .rangeNotSatisfiable)
-                #expect(beyond.headers[.contentRange] == "bytes */\(bytes.count)")
-                let beyondBytes=try await beyond.body.data() ?? Data()
-                #expect(beyondBytes.isEmpty)
-                let denied=try await client.send(.get,headers:[.range:"bytes=999-"],
-                    to:URI(string:components.percentEncodedPath+"?cap=invalid"))
-                #expect(denied.status == .notFound)
-                #expect(denied.headers[.eTag] == nil && denied.headers[.contentRange] == nil)
-                #expect(denied.headers[.acceptRanges] == nil)
+            if let cloudClient {
+                #expect(target.url.host == cloudClient.configuration.clientEndpoint.host)
+                let (full, response) = try await URLSession.shared.data(from: target.url)
+                #expect((response as? HTTPURLResponse)?.statusCode == 200)
+                #expect(full == bytes)
+                var part = URLRequest(url: target.url)
+                part.setValue("bytes=2-7", forHTTPHeaderField: "Range")
+                let (partial, headers) = try await URLSession.shared.data(for: part)
+                #expect((headers as? HTTPURLResponse)?.statusCode == 206)
+                #expect(partial == bytes.subdata(in: 2..<8))
+            } else {
+                try await app.testing { client in
+                    let components=try #require(URLComponents(url:target.url,resolvingAgainstBaseURL:false))
+                    let uri=URI(string:components.percentEncodedPath+"?"+(components.percentEncodedQuery ?? ""))
+                    let etag="\""+SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined()+"\""
+                    let response=try await client.send(.get,to:uri)
+                    #expect(response.status == .ok)
+                    #expect(response.headers[.eTag] == etag)
+                    #expect(response.headers[.acceptRanges] == "bytes")
+                    #expect(try await response.body.data() == bytes)
+                    let partial=try await client.send(.get,headers:[.range:"bytes=2-7",.ifRange:etag],to:uri)
+                    #expect(partial.status == .partialContent)
+                    #expect(partial.headers[.eTag] == etag)
+                    #expect(partial.headers[.contentRange] == "bytes 2-7/\(bytes.count)")
+                    #expect(partial.headers[.contentLength] == "6")
+                    #expect(try await partial.body.data() == bytes.subdata(in:2..<8))
+                    // If-Range is checked before range satisfiability: an old validator
+                    // restarts the full object, even when the saved offset is too large.
+                    let restarted=try await client.send(.get,headers:[.range:"bytes=999-",.ifRange:"\"old-content\""],to:uri)
+                    #expect(restarted.status == .ok)
+                    #expect(restarted.headers[.contentRange] == nil)
+                    #expect(try await restarted.body.data() == bytes)
+                    let beyond=try await client.send(.get,headers:[.range:"bytes=999-",.ifRange:etag],to:uri)
+                    #expect(beyond.status == .rangeNotSatisfiable)
+                    #expect(beyond.headers[.contentRange] == "bytes */\(bytes.count)")
+                    let beyondBytes=try await beyond.body.data() ?? Data()
+                    #expect(beyondBytes.isEmpty)
+                    let denied=try await client.send(.get,headers:[.range:"bytes=999-"],
+                        to:URI(string:components.percentEncodedPath+"?cap=invalid"))
+                    #expect(denied.status == .notFound)
+                    #expect(denied.headers[.eTag] == nil && denied.headers[.contentRange] == nil)
+                    #expect(denied.headers[.acceptRanges] == nil)
+                }
             }
             await #expect(throws:MediaStoreError.uploadNotAuthorized) {
                 _ = try await service.status(.init(home:.room(.init(uuid:UUID())),sessionID:session.locator.sessionID),actor:user,device:device)

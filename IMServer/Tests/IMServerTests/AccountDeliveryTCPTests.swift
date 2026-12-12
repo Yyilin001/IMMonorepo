@@ -700,7 +700,7 @@ private struct TCPProgressStates: RoomStateReading {
             let permits = await authority.captureOnlinePermits(roomID: room)
             result[room] = permits.contains { $0.userID == actorUserID }
                 ? .state(try .init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-                    head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)) : .unavailable
+                    head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)) : .unavailable
         }
         return result
     }

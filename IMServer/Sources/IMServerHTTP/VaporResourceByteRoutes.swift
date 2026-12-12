@@ -20,22 +20,20 @@ public struct VaporResourceByteRoutes: Sendable {
             do {
                 // Authorization and the immutable storage facts are checked before any
                 // range response, including 416. Never derive an ETag from modification time.
-                let stream = try await delivery.stream(placementID: id, capability: cap)
+                let validator = request.headers[.ifRange]
+                let requested = request.headers[.range]
+                let stream = try await delivery.stream(placementID: id, capability: cap) { size, etag in
+                    if let validator, validator != etag { return .full }
+                    return resourceResponseRange(requested, byteCount: size)
+                }
                 var headers = HTTPFields()
                 headers[.contentType] = "application/octet-stream"
                 headers[HTTPField.Name("X-Content-Type-Options")!] = "nosniff"
                 headers[.cacheControl] = "private, no-store"
                 headers[.eTag] = stream.etag
                 headers[.acceptRanges] = "bytes"
-                let range: ResourceResponseRange
-                if let validator = request.headers[.ifRange], validator != stream.etag {
-                    // Weak validators and dates cannot identify these immutable byte facts.
-                    range = .full
-                } else {
-                    range = resourceResponseRange(request.headers[.range], byteCount: stream.byteCount)
-                }
                 let start: Int64, end: Int64, status: HTTPResponse.Status
-                switch range {
+                switch stream.range {
                 case .unsatisfiable:
                     await stream.close()
                     headers[.contentRange] = "bytes */\(stream.byteCount)"
@@ -49,18 +47,9 @@ public struct VaporResourceByteRoutes: Sendable {
                 do {
                     return try .init(status: status, headers: headers, body: .init(stream: { writer in
                         do {
-                            var offset: Int64 = 0
                             while let chunk = try await stream.bytes.next() {
                                 try Task.checkCancellation()
-                                let nextOffset = offset + Int64(chunk.count)
-                                let lower = max(offset, start), upper = min(nextOffset, end)
-                                if lower < upper {
-                                    let slice = chunk.subdata(in: Int(lower-offset)..<Int(upper-offset))
-                                    try await writer.write(slice)
-                                }
-                                offset = nextOffset
-                                // The storage port is sequential: discard the prefix and
-                                // drain the suffix through EOF to retain the full SHA check.
+                                try await writer.write(chunk)
                             }
                             await stream.close()
                         } catch {
@@ -100,12 +89,6 @@ public struct VaporResourceByteRoutes: Sendable {
             }
         }
     }
-}
-
-enum ResourceResponseRange {
-    case full
-    case selected(Int64, Int64) // Exclusive upper bound.
-    case unsatisfiable
 }
 
 /// Unsupported units, malformed values and multipart requests are ignored (200).

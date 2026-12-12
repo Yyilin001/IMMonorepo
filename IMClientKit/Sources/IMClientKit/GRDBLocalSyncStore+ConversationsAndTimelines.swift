@@ -159,7 +159,26 @@ extension GRDBLocalSyncStore {
 
     private static func readTimelinePage(db: Database, roomID: RoomID, cursor: ClientTimelineCursor?, limit: Int,
                                          userID: UserID?) throws -> ClientConversationTimelinePage {
-        let candidates = try timelineCandidates(db: db, roomID: roomID, cursor: cursor, newer: false, limit: limit + 1)
+        var candidates = try timelineCandidates(db: db, roomID: roomID, cursor: cursor, newer: false, limit: limit + 1)
+        // The cache may already contain older history on the far side of a tail gap.
+        // Convert the room boundary to a timeline boundary using an actual message.
+        // Private activities have no room sequence and cannot establish coverage.
+        if let gapEnd = try Int64.fetchOne(db, sql: """
+            SELECT MAX(end_seq) FROM room_event_gaps
+            WHERE room_id = ? AND end_seq < COALESCE((
+                SELECT room_sequence FROM message_projections
+                WHERE room_id = ? AND timeline_sequence >= ? ORDER BY timeline_sequence LIMIT 1
+            ), 9223372036854775807)
+            """, arguments: [roomID.rawValue, roomID.rawValue, try cursor.map { try storageInteger($0.timelineSequence) }]) {
+            let firstAfterGap = try Int64.fetchOne(db, sql: """
+                SELECT timeline_sequence FROM message_projections
+                WHERE room_id = ? AND room_sequence > ? ORDER BY room_sequence LIMIT 1
+                """, arguments: [roomID.rawValue, gapEnd])
+            candidates = Array(candidates.prefix { item in
+                if let message = item.message { return message.roomSequence > gapEnd }
+                return firstAfterGap.map { item.timelineSequence >= $0 } ?? false
+            })
+        }
         return try timelinePage(db: db, roomID: roomID, selected: Array(candidates.prefix(limit).reversed()),
                                 hasOlder: candidates.count > limit, presentationUserID: userID)
     }

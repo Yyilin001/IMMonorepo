@@ -88,8 +88,10 @@ private extension GatewayBackgroundWorkers.Maintenance {
         try await maintenanceStep("moderation_audit_retention_worker", logger: logger) {
             _ = try await moderationAuditRetentionWorker.runOnce(limit: limit)
         }
-        try await maintenanceStep("media_retention_worker", logger: logger) {
-            _ = try await mediaRetentionWorker.runOnce(limit: limit)
+        for worker in mediaRetentionWorkers {
+            try await maintenanceStep("media_retention_worker", logger: logger) {
+                _ = try await worker.runOnce(limit: limit)
+            }
         }
         for roomMaintenanceWorker in roomMaintenanceWorkers {
             try await maintenanceStep("room_log_retention_worker", logger: logger) {

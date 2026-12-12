@@ -26,7 +26,7 @@
 | 消息发送、成功记录及结果恢复 | [当前发送合同](../../docs/reviews/message-send-contract.md) |
 | 当前 Actor 发送链路的性能测量 | [运行与优化记录](../../docs/reviews/send-throughput-5000-20261008.zh-CN.md) |
 | 隔离 PostgreSQL 测量发送前置链路 | [压测边界与复现命令](09-capacity/volatile-send-benchmark.md) |
-| 规划多 Gateway、单 Core 的发送额度与过载处理 | [EventLoop 额度、Core 发送窗口与故障恢复](09-capacity/fixed-core-room-lifecycle-plan.md#gateway-core-send-flow-control) · [定向回归与吞吐实测](09-capacity/gateway-core-window-2026-12-04.md) |
+| 规划多 Gateway、单 Core 的发送额度与过载处理 | [EventLoop 额度、Core 发送窗口与故障恢复](09-capacity/fixed-core-room-lifecycle-plan.md#gateway-core-send-flow-control) · [预生成发送耗时实测](09-capacity/prepared-gateway-core-traces-2026-12-04.md) |
 | 规划 Gateway 接入与 RoomActor 生命周期解耦 | [固定 Core 的命令寻址、房间回收和容量验收](09-capacity/fixed-core-room-lifecycle-plan.md) · [前置链路实测](09-capacity/fixed-core-front-path-2026-12-04.md) |
 | 设计单 Room Core 的房间写入、合批与反压 | [Single Writer 设计指导](09-capacity/room-core-single-writer-guide.md) · [Fan-in、合批与反压设计指导](09-capacity/room-core-fan-in-guide.md) |
 

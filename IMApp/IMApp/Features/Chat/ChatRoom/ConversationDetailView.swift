@@ -44,6 +44,9 @@ struct ConversationDetailView: View {
     }
 
     @Environment(\.userInteractionContext) private var userContext
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var timelineIsPresented = false
+    @State private var visibleMessage: VisibleConversationMessage?
     @State private var userProfile: UserProfileTarget?
     @State private var peerActions: UserProfileActionStore?
     @Bindable var store: ConversationDetailStore
@@ -387,6 +390,19 @@ struct ConversationDetailView: View {
         .task(id: store.composer.pendingResourceSendPage) { await store.observeResourceSends() }
         .task(id: store.composer.observesUploads) { await store.composer.observeUploadProgress() }
         .task { await store.observeReadSync() }
+        .onAppear { timelineIsPresented = true }
+        .task(id: readableMessage) {
+            if let readableMessage {
+                await store.reportVisibleMessage(readableMessage)
+            } else {
+                store.stopReportingVisibleMessages()
+            }
+        }
+        .onDisappear {
+            timelineIsPresented = false
+            store.stopReportingVisibleMessages()
+            visibleMessage = nil
+        }
         .task { await store.observeMessageMutations() }
         .task { await store.groupManagement.observeMessageRemoval() }
         .task {
@@ -488,9 +504,18 @@ struct ConversationDetailView: View {
         }
     }
 
+    private var readableMessage: VisibleConversationMessage? {
+        guard timelineIsPresented, scenePhase == .active, presentedSheetBinding.wrappedValue == nil,
+              activeConfirmation == nil, !isPresentingAttachmentImporter,
+              !isPresentingPhotoPicker, !isPresentingCamera else { return nil }
+        return visibleMessage
+    }
+
     private var conversationTimeline: some View {
         ChatTimelineScroll(
-            snapshot: .init(timeline: store.timeline, pending: store.composer.pendingResourceSends),
+            snapshot: .init(timeline: store.timeline, pending: store.composer.pendingResourceSends,
+                            revision: store.timelineRevision),
+            roomID: store.roomID, visibleMessage: $visibleMessage,
             historical: store.isBrowsingHistoricalTimeline, focusedMessageID: $focusedMessageID,
             followsOwnSend: $followsOwnSend, latestRequest: latestScrollRequest,
             canLoadOlder: store.canLoadOlderTimeline && !store.isLoadingOlderTimeline && !store.isLoadingNewerTimeline && !store.isReturningToLatestTimeline,
@@ -521,8 +546,8 @@ struct ConversationDetailView: View {
                         .frame(height: 28)
                         .accessibilityLabel("正在加载更早消息")
                         .accessibilityIdentifier("im.message.loading-older")
-                } else if store.olderTimelineLoadFailed, store.canLoadOlderTimeline {
-                    Button("加载更早消息失败，轻点重试") {
+                } else if store.canLoadOlderTimeline {
+                    Button(store.olderTimelineLoadFailed ? "加载更早消息失败，轻点重试" : "加载更早消息") {
                         Task { await store.loadOlderTimeline() }
                     }
                     .font(.footnote)

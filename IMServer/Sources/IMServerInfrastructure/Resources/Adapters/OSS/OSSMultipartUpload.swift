@@ -14,7 +14,7 @@ extension OSSUploadTransport: MultipartUploadTransport {
         return Int((byteCount + Self.partBytes - 1) / Self.partBytes)
     }
 
-    private func partKey(mediaID: MediaID, checksum: ResourceChecksum, number: Int) -> String {
+    func partKey(mediaID: MediaID, checksum: ResourceChecksum, number: Int) -> String {
         client.configuration.prefix + "uploads/" + mediaID.description + "/parts/" + checksum.value + "/" + String(number)
     }
 

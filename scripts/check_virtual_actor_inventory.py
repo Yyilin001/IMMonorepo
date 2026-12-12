@@ -157,6 +157,26 @@ def main() -> int:
             for replacement in item["replacedBy"]:
                 if replacement not in active_dto_names:
                     errors.append(f"retired DTO replacement absent from index: {item['name']} -> {replacement}")
+    # A feature removed in full has no replacement DTO. Its source deletion
+    # must be recorded in the ownership manifest and its types must stay absent.
+    removed_sources = {item["retiredPath"] for item in owners["files"] if "removedIn" in item}
+    removed_types: set[str] = set()
+    for feature in dto_index.get("removedFeatures", []):
+        if feature["retiredPath"] not in removed_sources or not feature["types"]:
+            errors.append(f"removed feature lacks source deletion evidence: {feature['retiredPath']}")
+        for name in feature["types"]:
+            if name in removed_types or name in dto_names:
+                errors.append(f"duplicate removed DTO: {name}")
+            removed_types.add(name)
+    if removed_types:
+        declarations = re.compile(
+            r"\b(?:struct|enum|actor|class|protocol|typealias)\s+("
+            + "|".join(re.escape(name) for name in sorted(removed_types)) + r")\b"
+        )
+        for root in ("IMCore/Sources", "IMServer/Sources"):
+            for source in (ROOT / root).rglob("*.swift"):
+                for name in declarations.findall(source.read_text(encoding="utf-8")):
+                    errors.append(f"removed DTO still declared: {name}: {source.relative_to(ROOT)}")
     for name in sorted(signature_types - active_dto_names):
         errors.append(f"signature type absent from DTO index: {name}")
 

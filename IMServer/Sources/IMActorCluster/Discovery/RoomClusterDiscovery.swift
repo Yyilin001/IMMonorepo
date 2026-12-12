@@ -79,21 +79,7 @@ public struct RoomDiscoveryConfiguration: Sendable {
         self.failedHostGrace = failedHostGrace
         self.maximumCandidatesPerHost = maximumCandidatesPerHost
         self.maximumConcurrentProbes = maximumConcurrentProbes
-        self.peerProvider = peerProvider ?? Self.makeEnvironmentPeerProvider()
-    }
-
-    /// 当环境变量配置了 `IM_CLUSTER_DISCOVERY_PEERS_FILE`（支持 Kubernetes ConfigMap / 本地文件热更新）
-    /// 时，自动按文件修改时间热重载最新 `[RoomDiscoveryPeer]` 拓扑。
-    private static func makeEnvironmentPeerProvider(
-        _ environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> PeerProvider? {
-        guard let rawPath = environment["IM_CLUSTER_DISCOVERY_PEERS_FILE"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawPath.isEmpty else { return nil }
-        return {
-            let data = try Data(contentsOf: URL(fileURLWithPath: rawPath))
-            return try JSONDecoder().decode([RoomDiscoveryPeer].self, from: data)
-        }
+        self.peerProvider = peerProvider
     }
 }
 

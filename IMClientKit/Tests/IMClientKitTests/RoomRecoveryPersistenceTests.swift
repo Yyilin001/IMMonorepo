@@ -35,11 +35,11 @@ struct RoomRecoveryPersistenceTests {
         let scope = try await store.beginRoomRecoveryScan(userID: user), room = RoomID(uuid: UUID())
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 5, priority: 0, scope: scope, now: .now)
         let initial = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
-        _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 5, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: initial, now: .now)
+        _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 5, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: initial, now: .now)
         let captured = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         if change != "uncaptured" {
             _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: change == "owner" ? 2 : 1,
-                viewerMembershipRevision: change == "membership" ? 2 : 1, head: 6, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: captured, now: .now)
+                viewerMembershipRevision: change == "membership" ? 2 : 1, head: 6, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: captured, now: .now)
         }
         let page = try ClientGroupEventPage(roomID: room, events: [], nextRoomSequence: 5, hasMore: false)
         if change == "head" {
@@ -62,7 +62,7 @@ struct RoomRecoveryPersistenceTests {
         try await store.databasePool.write { try $0.execute(sql: "INSERT INTO sync_cursor(singleton,state,generation,applied_sequence,server_acknowledged_sequence,sync_token) VALUES (1,'ready',1,0,0,'initial')") }
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 5, priority: 0, scope: scope, now: .now)
         let initial = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
-        _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 5, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: initial, now: .now)
+        _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 5, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: initial, now: .now)
         let old = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         let oldSummaryRequest = try await store.beginRoomLatestVisibleRequest(scope: scope)
         let oldSummary = try RoomLatestVisible(roomID: room, ownerEpoch: 1, membershipRevision: 1, head: 5,
@@ -84,7 +84,7 @@ struct RoomRecoveryPersistenceTests {
         }
         _ = try await store.apply(.init(generation: 1, records: records, nextSyncToken: .init("rejoined"), receipt: .init("receipt"), hasMore: false, capabilityProfile: "base"))
         let pending = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
-        _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 3, head: 5, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: pending, now: .now)
+        _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 3, head: 5, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: pending, now: .now)
         let current = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         #expect(try await !store.commitRoomLatestVisible(oldSummary, request: oldSummaryRequest, work: summaryHasWork ? old : nil))
         #expect(try await store.roomLatestVisible(roomID: room, scope: scope) == nil)
@@ -247,14 +247,14 @@ struct RoomRecoveryPersistenceTests {
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 8, priority: 1, scope: scope, now: .now)
         let first = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 8,
-            trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: first, now: .now)
+            trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: first, now: .now)
         let summary = try await store.beginRoomLatestVisibleRequest(scope: scope)
         #expect(try await store.commitRoomLatestVisible(.init(roomID: room, ownerEpoch: 1, membershipRevision: 1, head: 8, latest: nil), request: summary))
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 9, priority: 1, scope: scope, now: .now)
         let captured = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         if newerHint { try await store.enqueueRoomRecovery(roomID: room, targetHead: 10, priority: 1, scope: scope, now: .now) }
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 9,
-            trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: captured, now: .now)
+            trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: captured, now: .now)
         let pending = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         #expect(pending.requiresSummary)
         #expect(pending.requiresState == newerHint)
@@ -274,7 +274,7 @@ struct RoomRecoveryPersistenceTests {
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 8, priority: 0, scope: scope, now: .now)
         let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 8, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: work, now: .now)
+            head: 8, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: work, now: .now)
         let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
         #expect(try await store.commitRoomLatestVisible(.init(roomID: room, ownerEpoch: 1, membershipRevision: 1, head: 8, latest: nil), request: request))
         try await store.databasePool.write { db in
@@ -304,7 +304,7 @@ struct RoomRecoveryPersistenceTests {
         try await store.enqueueRoomLatestVisible(roomID: room, scope: scope, now: .now)
         let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 8, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: work, now: .now)
+            head: 8, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: work, now: .now)
         let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
         let snapshot = try RoomLatestVisible(roomID: room, ownerEpoch: 1, membershipRevision: 1, head: 8, latest: nil)
         #expect(try await store.commitRoomLatestVisible(snapshot, request: request))
@@ -400,7 +400,7 @@ struct RoomRecoveryPersistenceTests {
         #expect(try await store.groupEventCursor(roomID: room) == 0)
     }
 
-    @Test(arguments: ["owner_epoch", "membership_revision", "head", "trimmed_through", "read_through", "latest_own_sequence", "member", "watermark", "pending", "intent"], [1.5, Double(Int64.max)])
+    @Test(arguments: ["owner_epoch", "membership_revision", "head", "trimmed_through", "read_through", "latest_own_sequence", "unread_count", "member", "watermark", "pending", "intent"], [1.5, Double(Int64.max)])
     func unreadSnapshotStorageTypes(field: String, value: Double) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "unread-storage-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -411,7 +411,7 @@ struct RoomRecoveryPersistenceTests {
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 12, priority: 1, scope: scope, now: .now)
         let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 12, trimmedThrough: 0, readThrough: 3, latestOwnMessageSequence: 7), work: work, now: .now)
+            head: 12, trimmedThrough: 0, readThrough: 3, latestOwnMessageSequence: 7, unreadCount: 5), work: work, now: .now)
         let initial = try await store.roomUnreadSnapshot(roomIDs: [room])
         #expect(initial[room]?.localReadWatermark == nil)
         #expect(initial[room]?.displayedUnread == 5)
@@ -432,7 +432,7 @@ struct RoomRecoveryPersistenceTests {
         default: table = "room_sync_states"; column = field; key = "room_id"; identifier = room.rawValue
         }
         // Bypass only the head/child relationship CHECK for otherwise unreachable fixtures.
-        let bypass = ["pending","intent"].contains(field) || (field == "head" && value < 7) || (["trimmed_through", "read_through", "latest_own_sequence"].contains(field) && value > 12)
+        let bypass = ["pending","intent"].contains(field) || (field == "head" && value < 7) || (["trimmed_through", "read_through", "latest_own_sequence", "unread_count"].contains(field) && value > 12)
         let original = try await store.databasePool.write { db in
             let original = try #require(try Int64.fetchOne(db, sql: "SELECT \(column) FROM \(table) WHERE \(key) = ?", arguments: [identifier]))
             if bypass { try db.execute(sql: "PRAGMA ignore_check_constraints = ON") }
@@ -459,6 +459,56 @@ struct RoomRecoveryPersistenceTests {
         try await store.close()
     }
 
+    @Test func completionOfAnEmptyDirectoryPublishesTheFirstAccountBadge() async throws {
+        let (store, _, _, user) = try fixture()
+        let scope = try await store.beginRoomRecoveryScan(userID: user)
+        let scan = try await store.roomRecoveryScan(scope: scope)
+        let subscription = await store.projectionChanges()
+        _ = subscription.hub.take(subscription.identifier)
+        #expect(try await store.accountUnreadBadgeCount(accountID: user) == nil)
+        let page = try ClientUserRoomPage(rooms: [], nextCursor: nil, topologyGeneration: "empty")
+        try await store.commitRoomRecoveryDirectoryPage(page, expectedCursor: nil, request: scan, now: .now)
+        #expect(subscription.hub.take(subscription.identifier)?.scopes.contains(.conversations) == true)
+        #expect(try await store.accountUnreadBadgeCount(accountID: user) == 0)
+        try await store.close()
+    }
+
+    @Test func accountBadgeIsIndependentOfListVisibilityAndCappedAcrossRooms() async throws {
+        let (store, _, _, user) = try fixture()
+        let service = ConversationService(accountID: user, store: store)
+        let active = RoomID(uuid: UUID()), muted = RoomID(uuid: UUID()), archived = RoomID(uuid: UUID())
+        let now = Date()
+        #expect(try await service.accountUnreadBadgeCount(now: now) == nil)
+        let scope = try await store.beginRoomRecoveryScan(userID: user)
+        let scan = try await store.roomRecoveryScan(scope: scope)
+        let page = try ClientUserRoomPage(rooms: [active, muted, archived].map {
+            try .init(roomID: $0, kind: .group, viewerMembershipRevision: 1, ownerEpoch: 1)
+        }, nextCursor: nil, topologyGeneration: "topology")
+        try await store.commitRoomRecoveryDirectoryPage(page, expectedCursor: nil, request: scan, now: now)
+        #expect(try await service.accountUnreadBadgeCount(now: now) == nil)
+        let work = try await store.roomRecoveryWork(scope: scope, limit: 3, oldestFirst: true, now: now)
+        for item in work {
+            let reply = item.roomID == active
+            _ = try await store.commitRoomRecoveryState(.init(roomID: item.roomID, ownerEpoch: 1, viewerMembershipRevision: 1,
+                head: reply ? 3 : 600, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: reply ? 3 : 0,
+                unreadCount: reply ? 2 : 499), work: item, now: now)
+        }
+        try await store.databasePool.write { db in
+            try db.execute(sql: """
+                INSERT INTO conversation_states VALUES (?, 0, 1, 0, 1, 1), (?, 0, 0, ?, 1, 1)
+                """, arguments: [archived.rawValue, muted.rawValue, now.addingTimeInterval(60).timeIntervalSince1970])
+        }
+        #expect(try await service.accountUnreadBadgeCount(now: now) == 2)
+        #expect(try await service.accountUnreadBadgeCount(now: now.addingTimeInterval(60)) == 500)
+        #expect(try await store.accountUnreadBadgeCount(accountID: .init(uuid: UUID()), now: now) == nil)
+        try await store.databasePool.write { db in
+            try db.execute(sql: "INSERT INTO room_membership_states VALUES (?, 2, 'removed', 0)", arguments: [active.rawValue])
+        }
+        #expect(try await service.accountUnreadBadgeCount(now: now) == 0)
+        await service.close()
+        try await store.close()
+    }
+
     @Test func unreadSnapshotUsesStateAndRejectsRevokedOrForeignAccountRows() async throws {
         let (store, _, _, user) = try fixture()
         let scope = try await store.beginRoomRecoveryScan(userID: user)
@@ -467,7 +517,7 @@ struct RoomRecoveryPersistenceTests {
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 12, priority: 1, scope: scope, now: .now)
         let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 12, trimmedThrough: 0, readThrough: 3, latestOwnMessageSequence: 7), work: work, now: .now)
+            head: 12, trimmedThrough: 0, readThrough: 3, latestOwnMessageSequence: 7, unreadCount: 5), work: work, now: .now)
         let first = try await store.roomUnreadSnapshot(roomIDs: [room, room, unknown])
         #expect(first.count == 1)
         #expect(first[room]?.serverUnreadCount == 5)
@@ -566,7 +616,7 @@ struct RoomRecoveryPersistenceTests {
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 1, priority: 1, scope: scope, now: .now)
         let initialWork = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: initialWork, now: .now)
+            head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: initialWork, now: .now)
         let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: false, now: .now).first(where: { $0.roomID == room }))
         let payload = try testRoomEventPayloadData([
             "event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": 1,
@@ -603,7 +653,7 @@ struct RoomRecoveryPersistenceTests {
         let initial = try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: false, now: .now)
         var work = try #require(initial.first)
         let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 10, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            head: 10, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         #expect(try await store.commitRoomRecoveryState(state, work: work, now: .now) == .advance)
         work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: false, now: .now).first(where: { $0.roomID == room }))
         #expect(try await !store.finishRoomRecoveryWork(work))
@@ -613,7 +663,7 @@ struct RoomRecoveryPersistenceTests {
         var newer = try #require(pending.first)
         #expect(newer.targetHead == 12 && newer.requestRevision != work.requestRevision && newer.requiresState)
         let current = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 12, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            head: 12, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         _ = try await store.commitRoomRecoveryState(current, work: newer, now: .now)
         newer = try #require(try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: false, now: .now).first(where: { $0.roomID == room }))
         _ = try await store.applyRoomRecoveryPage(.init(roomID: room, events: [], nextRoomSequence: 12, hasMore: false), work: newer)
@@ -628,10 +678,10 @@ struct RoomRecoveryPersistenceTests {
         let pending = try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now)
         let work = try #require(pending.first)
         let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 10, trimmedThrough: 0, readThrough: 8, latestOwnMessageSequence: 0)
+            head: 10, trimmedThrough: 0, readThrough: 8, latestOwnMessageSequence: 0, unreadCount: 0)
         _ = try await store.commitRoomRecoveryState(state, work: work, now: .now)
         let mixed = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 12, trimmedThrough: 0, readThrough: 7, latestOwnMessageSequence: 0)
+            head: 12, trimmedThrough: 0, readThrough: 7, latestOwnMessageSequence: 0, unreadCount: 0)
         #expect(try await store.commitRoomRecoveryState(mixed, work: work, now: .now) == .reconcile)
         #expect(try await store.roomSynchronizationState(roomID: room, scope: scope) == state)
         try await store.databasePool.write { try $0.execute(sql: "INSERT INTO room_membership_states VALUES (?, 2, 'removed', 0)", arguments: [room.rawValue]) }
@@ -674,7 +724,7 @@ struct RoomRecoveryPersistenceTests {
         var work = try #require(selected.first)
         #expect(work.roomID == hot)
         let state = try RoomSynchronizationState(roomID: hot, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 100, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            head: 100, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         _ = try await store.commitRoomRecoveryState(state, work: work, now: .now)
         work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: false, now: .now).first(where: { $0.roomID == hot }))
         try await store.enqueueRoomRecovery(roomID: hot, targetHead: 101, priority: 2, scope: scope, now: .now)
@@ -696,7 +746,7 @@ struct RoomRecoveryPersistenceTests {
         let initial = try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: false, now: .now)
         var first = try #require(initial.first)
         let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-            head: 8, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            head: 8, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         _ = try await store.commitRoomRecoveryState(state, work: first, now: .now)
         first = try #require(try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: false, now: .now).first(where: { $0.roomID == room }))
         try await store.enqueueRoomRecovery(roomID: room, targetHead: 9, priority: 1, scope: scope, now: .now)
@@ -710,7 +760,7 @@ struct RoomRecoveryPersistenceTests {
             try await store.databasePool.write { try $0.execute(sql: "INSERT INTO room_membership_states VALUES (?, 3, 'rejoined', 1)", arguments: [room.rawValue]) }
         case 3:
             let newer = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
-                head: 10, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+                head: 10, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
             _ = try await store.commitRoomRecoveryState(newer, work: work, now: .now)
         default: break
         }
@@ -768,7 +818,7 @@ struct RoomRecoveryPersistenceTests {
         let bad = work.last!.roomID
         let table = stage == "state" ? "room_sync_states" : stage == "summary" ? "room_latest_visible" : "message_projections"
         let states = try work.map { item in (state: try RoomSynchronizationState(roomID: item.roomID, ownerEpoch: 1,
-            viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: item) }
+            viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: item) }
         if stage != "state" { try await store.commitRoomRecoveryStates(states, now: .now) }
         work = try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: true, now: .now)
         let captured = work
@@ -812,7 +862,7 @@ struct RoomRecoveryPersistenceTests {
         for _ in 0..<2 { try await store.enqueueRoomRecovery(roomID: .init(uuid: UUID()), targetHead: 1, priority: 1, scope: scope, now: .now) }
         let initial = try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: true, now: .now)
         try await store.commitRoomRecoveryStates(initial.map { (state: try .init(roomID: $0.roomID, ownerEpoch: 1,
-            viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: $0) }, now: .now)
+            viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: $0) }, now: .now)
         let captured = try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: true, now: .now)
         let last = captured.last!.roomID
         try await store.databasePool.write { db in

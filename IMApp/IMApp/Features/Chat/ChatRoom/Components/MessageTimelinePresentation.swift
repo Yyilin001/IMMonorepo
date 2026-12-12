@@ -25,6 +25,7 @@ final class MessageTimelinePresentation {
     struct Snapshot: Equatable {
         let timeline: [ConversationTimelineItem]
         let pending: [DurableConversationSendService.Pending]
+        var revision: UInt64 = 0
     }
 
     private(set) var rowIDs: [String] = []
@@ -166,8 +167,8 @@ struct PendingMessageRow: View {
                     ForEach(pending.fileUploads, id: \.jobID) { upload in
                         PendingFileUploadCard(targetProgress: pending.jobProgress[upload.jobID] ?? 0)
                     }
-                    ForEach(0..<max(0, pending.total - pending.uploads.count), id: \.self) { _ in
-                        Label("正在准备附件", systemImage: "paperclip")
+                    ForEach(0..<max(0, pending.total - pending.images.count - pending.fileUploads.count), id: \.self) { _ in
+                        PendingFileUploadCard(targetProgress: nil)
                     }
                 }
                 .foregroundStyle(.white)
@@ -248,29 +249,31 @@ struct UploadProgressOverlayBar: View, @preconcurrency Animatable {
 }
 
 private struct PendingFileUploadCard: View {
-    let targetProgress: Double
+    let targetProgress: Double?
     @State private var displayedProgress: Double
 
-    init(targetProgress: Double) {
+    init(targetProgress: Double?) {
         self.targetProgress = targetProgress
-        _displayedProgress = State(initialValue: min(1.0, max(0.0, targetProgress)))
+        _displayedProgress = State(initialValue: min(1.0, max(0.0, targetProgress ?? 0)))
     }
 
     var body: some View {
-        let clampedTarget = min(1.0, max(0.0, targetProgress))
+        let clampedTarget = min(1.0, max(0.0, targetProgress ?? 0))
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "paperclip")
                     .font(.body.weight(.medium))
                     .foregroundStyle(.white.opacity(0.9))
-                Text(displayedProgress >= 1 ? "附件已上传" : "正在上传附件")
+                Text(targetProgress == nil ? "正在准备附件" : (displayedProgress >= 1 ? "附件已上传" : "正在上传附件"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                Text("\(Int(displayedProgress * 100))%")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                if targetProgress != nil {
+                    Text("\(Int(displayedProgress * 100))%")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
             }
             DitherProgressBar(
                 progress: displayedProgress,
@@ -284,10 +287,11 @@ private struct PendingFileUploadCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 12)
         .frame(width: 220)
+        .frame(minHeight: 84)
         .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("待发送附件")
-        .accessibilityValue("\(Int(displayedProgress * 100))%")
+        .accessibilityValue(targetProgress == nil ? "正在准备附件" : "\(Int(displayedProgress * 100))%")
         .onChange(of: clampedTarget) { _, next in
             guard next != displayedProgress else { return }
             withAnimation(.easeOut(duration: 0.22)) {

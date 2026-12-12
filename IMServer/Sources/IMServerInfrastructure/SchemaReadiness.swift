@@ -9,7 +9,7 @@ public enum SchemaReadinessError: Error, Equatable, Sendable { case unavailableT
 /// 才发现缺表或关键结构漂移。所有检查均从 `IM/sql/schema.sql` 与
 /// `IM/sql/schema_contract.sql` 单一真源生成，见 `scripts/sync_schema_contract.py`。
 public enum SchemaReadiness {
-    public static let currentSchemaID = "im-current-105"
+    public static let currentSchemaID = "im-current-106"
 
     public static func verify(database: any Database, schema: String = "im") async throws {
         guard database is any SQLDatabase else { throw SchemaReadinessError.unsupportedDatabase }

@@ -374,14 +374,36 @@ public actor GroupEventSyncEngine {
             if pageFlights[roomID]?.id == previous.id { pageFlights[roomID] = nil }
         }
         try Task.checkCancellation()
-        let resultBox = Task { () throws -> GroupEventTailApplyResult in
+        let resultBox = Task { [transport, store] () throws -> GroupEventTailApplyResult in
             let page = try await tailTransport.pullGroupEventTail(
                 roomID: roomID,
                 beforeRoomSequence: beforeRoomSequence,
                 pageSize: pageSize
             )
             try Task.checkCancellation()
-            return try await tailStore.applyGroupEventTailPage(page)
+            guard page.roomID == roomID, beforeRoomSequence == 0 || page.newestReturnedSequence < beforeRoomSequence
+            else { throw RealtimeTransportError.unexpectedResponse }
+            let result = try await tailStore.applyGroupEventTailPage(page)
+            guard result.remainingGaps.isEmpty, result.appliedContinuousCursor < result.targetHead else { return result }
+            // Keep this room's flight while catching up to the fixed observation, never
+            // chase a moving head. The tail commit has already persisted the retry target.
+            var through = result.appliedContinuousCursor
+            var count = result.appliedEventCount
+            while through < result.targetHead {
+                try Task.checkCancellation()
+                let size = min(pageSize, Int(result.targetHead - through))
+                let next = try await transport.pullGroupEvents(roomID: roomID, afterRoomSequence: through, pageSize: size)
+                try Task.checkCancellation()
+                guard next.roomID == roomID, next.nextRoomSequence > through, next.events.count <= size
+                else { throw RealtimeTransportError.unexpectedResponse }
+                let commit = try await store.applyGroupEventPageReportingChanges(next)
+                count += commit.insertedEventCount
+                through = commit.appliedThrough
+                if !next.hasMore { break }
+            }
+            return .init(appliedEventCount: count, remainingGaps: [], appliedContinuousCursor: through,
+                         tailAppliedCursor: through, historyIncomplete: result.historyIncomplete,
+                         targetHead: max(through, result.targetHead))
         }
         let flight = PageFlight(id: UUID(), task: Task {
             let applied = try await resultBox.value

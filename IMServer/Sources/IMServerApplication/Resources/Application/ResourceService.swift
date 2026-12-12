@@ -7,7 +7,7 @@ public struct ResourceService: Sendable {
     private let resolve: ResourceStoreResolving
     private let registry: ResourceStorageRegistry
     private let transports: [StorageBinding: any UploadTransport]
-    private let allocate: @Sendable (StorageBinding) throws -> StoredObjectReference
+    let allocate: @Sendable (StorageBinding) throws -> StoredObjectReference
     private let maximumBytes: Int64
     private let maximumImageBytes: Int64?
     private let supportsAvatars: Bool
@@ -44,6 +44,7 @@ public struct ResourceService: Sendable {
             maximumImageBytes: maximumImageBytes.map { min($0, limit) })
     }
     public func create(_ request: ResourceUploadRequest, actor: UserID, device: DeviceID) async throws -> ResourceUploadSession {
+        guard request.clientPreviews == nil else { throw ResourceValidationError.invalidUploadRequest }
         let home = request.usage.home(actorUserID: actor)
         let store = try await resolve(home, request.usage, actor, device)
         let now = Date()
@@ -74,6 +75,39 @@ public struct ResourceService: Sendable {
         } else { parts = [] }
         return try session(row, home: locator.home, parts: parts)
     }
+    public func previews(_ input: ResourcePreviewSubmission, actor: UserID, device: DeviceID) async throws -> ResourcePreviewTargets {
+        let (store, row, request) = try await context(input.locator, actor: actor, device: device)
+        let deadline = min(row.expiresAt, store.authorizationExpiresAt ?? row.expiresAt, Date().addingTimeInterval(120))
+        guard row.generation == input.generation, [.created, .uploading].contains(row.phase), deadline > Date(),
+              let manifest = request.previewManifest, let dimensions = request.clientImageDimensions,
+              let reservations = store as? any ResourcePreviewReserving
+        else { throw ResourceProviderError.preconditionFailed }
+        let storage = try registry.storage(for: row.placement.binding)
+        if let previews = input.previews {
+            guard !(storage is any DirectPreviewUploading), previews.matches(dimensions),
+                  try ResourcePreviewManifest(previews) == manifest else { throw ResourceProviderError.integrityMismatch }
+        } else if !(storage is any DirectPreviewUploading) { return .supply }
+
+        let outputs = try await reservations.reservePreviews(for: row, actor: uuid(actor), device: uuid(device), allocate: allocate)
+        guard let thumbnail = outputs[320], let poster = outputs[1280],
+              thumbnail.binding == row.placement.binding, poster.binding == row.placement.binding,
+              Set([thumbnail.placementID, poster.placementID, row.placement.placementID]).count == 3
+        else { throw ResourceProviderError.configurationInvalid }
+        let result: ResourcePreviewTargets
+        if let direct = storage as? any DirectPreviewUploading {
+            result = .direct(
+                thumbnail: try await direct.previewPlan(thumbnail, part: manifest.thumbnail, expiresAt: deadline),
+                poster: try await direct.previewPlan(poster, part: manifest.poster, expiresAt: deadline))
+        } else if let previews = input.previews {
+            _ = try await ResourcePreviewWriter.storePreviews(previews, outputs: outputs, registry: registry)
+            result = .stored
+        } else { throw ResourceProviderError.preconditionFailed }
+        let current = try await store.upload(session: row.sessionID, actor: uuid(actor), device: uuid(device))
+        guard current.generation == row.generation, [.created, .uploading].contains(current.phase), deadline > Date()
+        else { throw ResourceProviderError.preconditionFailed }
+        return result
+    }
+
     public func targets(_ input: ResourceUploadTargetsRequest, actor: UserID, device: DeviceID) async throws -> [ResourceTransferPlan] {
         try Task.checkCancellation()
         let locator = input.locator
@@ -145,19 +179,23 @@ public struct ResourceService: Sendable {
         }
         guard let transport = transports[claim.placement.binding] else { throw ResourceProviderError.configurationInvalid }
         let storage = try registry.storage(for: claim.placement.binding)
-        let digest = Data(stride(from: 0, to: request.checksum.value.count, by: 2).map {
-            let start = request.checksum.value.index(request.checksum.value.startIndex, offsetBy: $0)
-            return UInt8(request.checksum.value[start..<request.checksum.value.index(start, offsetBy: 2)], radix: 16)!
-        })
+        let digest = try request.checksum.sha256WireBytes()
         // The destination is persisted before I/O. A lost response is reconciled against it.
         let facts: StoredObjectFacts
         do {
             facts = try await storage.inspect(claim.placement)
         } catch ResourceProviderError.notFound {
-            let stream: ResourceByteStream
-            if let multipart { stream = try await multipart.completedParts(mediaID: request.mediaID, byteCount: request.byteCount, checksum: request.checksum, parts: input.parts) }
-            else { stream = try await transport.completedBytes(mediaID: request.mediaID, byteCount: request.byteCount) }
-            facts = try await storage.write(claim.placement, byteCount: request.byteCount, sha256: digest, bytes: stream)
+            // A transport may stage for a different storage adapter. Both
+            // ends must support native copy before bypassing storage.write.
+            if storage is any NativeObjectCopying, let native = transport as? any NativeUploadPublishing {
+                let expected = try StoredObjectFacts(reference: claim.placement, byteCount: request.byteCount, sha256: digest)
+                facts = try await native.publish(mediaID: request.mediaID, parts: input.parts, expected: expected)
+            } else {
+                let stream: ResourceByteStream
+                if let multipart { stream = try await multipart.completedParts(mediaID: request.mediaID, byteCount: request.byteCount, checksum: request.checksum, parts: input.parts) }
+                else { stream = try await transport.completedBytes(mediaID: request.mediaID, byteCount: request.byteCount) }
+                facts = try await storage.write(claim.placement, byteCount: request.byteCount, sha256: digest, bytes: stream)
+            }
         }
         // Both reconciliation and a fresh write must honor the same provider-independent contract.
         // A successful adapter call alone cannot publish a different object or different bytes.
@@ -200,12 +238,13 @@ public struct ResourceService: Sendable {
     }
     private func context(_ locator: ResourceUploadLocator, actor: UserID, device: DeviceID) async throws -> (any ResourceLifecyclePort,ResourceUploadSnapshot,ResourceUploadRequest) {
         let lookup = try await resolve(locator.home, nil, actor, device)
-        let row = try await lookup.upload(session: uuid(locator.sessionID), actor: uuid(actor), device: uuid(device))
-        let request = row.request
-        guard request.usage.home(actorUserID: actor) == locator.home else { throw MediaStoreError.uploadNotAuthorized }
-        let store = try await resolve(locator.home, request.usage, actor, device)
-        let current = try await store.upload(session: row.sessionID, actor: uuid(actor), device: uuid(device))
-        return (store,current,request)
+        let sessionID = try uuid(locator.sessionID)
+        let usage = try await lookup.uploadUsage(session: sessionID, actor: uuid(actor), device: uuid(device))
+        guard usage.home(actorUserID: actor) == locator.home else { throw MediaStoreError.uploadNotAuthorized }
+        let store = try await resolve(locator.home, usage, actor, device)
+        let current = try await store.upload(session: sessionID, actor: uuid(actor), device: uuid(device))
+        guard current.request.usage == usage else { throw MediaStoreError.uploadNotAuthorized }
+        return (store, current, current.request)
     }
     private func session(_ row: ResourceUploadSnapshot, home: ResourceHome, parts: [ResourceUploadPart] = []) throws -> ResourceUploadSession {
         let state: ResourceUploadSessionState

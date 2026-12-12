@@ -12,6 +12,28 @@ import Testing
 
 @Suite("Room actor deployment configuration rejects absent or invalid trust boundaries")
 struct RoomActorApplicationConfigurationTests {
+    @Test("application assembly reloads a validated discovery file and excludes the local Host")
+    func discoveryFileReload() async throws {
+        func peer(port: Int) throws -> RoomDiscoveryPeer {
+            try .init(hostID: .init(uuid: UUID()), serviceID: .init("core"), address: "localhost",
+                port: port, accessibleShardIDs: ["rooms"], maximumRooms: 256)
+        }
+        let local = try peer(port: 9001), remote = try peer(port: 9002), replacement = try peer(port: 9003)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(RoomActorApplicationConfiguration.discoveryPeerProvider(path: "  ", excluding: nil) == nil)
+        let provider = try #require(RoomActorApplicationConfiguration.discoveryPeerProvider(
+            path: url.path, excluding: local.hostID))
+        try ServerJSON.encode([local, remote]).write(to: url)
+        #expect(try await provider() == [remote])
+        try ServerJSON.encode([replacement]).write(to: url)
+        #expect(try await provider() == [replacement])
+        try ServerJSON.encode([remote, remote]).write(to: url)
+        await #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) { try await provider() }
+        try Data(repeating: 0, count: 1_048_577).write(to: url)
+        await #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) { try await provider() }
+    }
+
     @Test func configurationIsRequired() throws {
         #expect(throws: RoomActorApplicationConfigurationError.missingConfiguration) {
             try RoomActorApplicationConfiguration(environment: EmptyEnvironment(),

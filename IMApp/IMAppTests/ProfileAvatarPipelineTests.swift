@@ -90,7 +90,11 @@ struct ProfileAvatarPipelineTests {
         let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: 96)
         let row = Task { await node.observe(pixels: 96) }
         defer { row.cancel() }
-        try await waitForProfilePage { node.image != nil }
+        // Local pixels can be visible before the first online lease is published.
+        // Start the expiry check only after both facts have arrived.
+        try await waitForProfilePage {
+            node.image != nil && scope.cachedSnapshot(key: f.key, pixels: 96, pipeline: pipeline) != nil
+        }
         let old = try #require(scope.cachedSnapshot(key: f.key, pixels: 96, pipeline: pipeline)?.deadline)
         if offline { await f.reader.setOffline() }
         try #require(old < ContinuousClock.now + .seconds(3))

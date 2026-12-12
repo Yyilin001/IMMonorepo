@@ -9,7 +9,7 @@ struct DeviceRoomProgressValidatorTests {
     func unopenedRoom() async throws {
         let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID())
         let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1,
-            viewerMembershipRevision: 3, head: 9, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            viewerMembershipRevision: 3, head: 9, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         let reader = ProgressStateReader(expectedUser: user, values: [room: .state(state)])
         let validator = DeviceRoomProgressValidator(states: reader)
         #expect(try await validator.validate(userID: user, reports: [(room, 9)]).first?.appliedThrough == 9)

@@ -62,6 +62,9 @@ struct ChatHistoryBuffer {
 /// and reuse the pure SwiftUI `row` view builder.
 struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     let snapshot: MessageTimelinePresentation.Snapshot
+    let roomID: String
+    @Binding var visibleMessage: VisibleConversationMessage?
+    @State private var presentedRevision: UInt64 = 0
     let historical: Bool
     @Binding var focusedMessageID: String?
     @Binding var followsOwnSend: Bool
@@ -83,6 +86,8 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
 
     init(
         snapshot: MessageTimelinePresentation.Snapshot,
+        roomID: String,
+        visibleMessage: Binding<VisibleConversationMessage?>,
         historical: Bool,
         focusedMessageID: Binding<String?>,
         followsOwnSend: Binding<Bool>,
@@ -96,6 +101,8 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         @ViewBuilder composer: () -> Composer
     ) {
         self.snapshot = snapshot
+        self.roomID = roomID
+        _visibleMessage = visibleMessage
         self.historical = historical
         _focusedMessageID = focusedMessageID
         _followsOwnSend = followsOwnSend
@@ -112,7 +119,9 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     var body: some View {
         Group {
             if hasInitialWindow {
-                if model.rowIDs.isEmpty {
+                if model.rowIDs.isEmpty, canLoadOlder {
+                    header
+                } else if model.rowIDs.isEmpty {
                     ConversationEmptyState(
                         title: "暂无消息",
                         symbol: "bubble",
@@ -125,6 +134,9 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
                     #if os(iOS)
                     NativeChatTimelineView(
                         rowIDs: model.rowIDs,
+                        roomID: roomID,
+                        revision: presentedRevision,
+                        visibleMessage: $visibleMessage,
                         model: model,
                         historical: historical,
                         focusedMessageID: $focusedMessageID,
@@ -183,6 +195,7 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
             defer { hasInitialWindow = true }
             guard let rows = model.prepare(next.timeline, pending: next.pending) else { return }
             model.publish(rows)
+            presentedRevision = next.revision
         }
         .onChange(of: followsOwnSend) { _, shouldFollow in
             if shouldFollow && !historical {
@@ -279,6 +292,9 @@ private final class TimelineCollectionViewController: UIViewController {
 
 private struct NativeChatTimelineView<Header: View, Row: View>: UIViewControllerRepresentable {
     let rowIDs: [String]
+    let roomID: String
+    let revision: UInt64
+    @Binding var visibleMessage: VisibleConversationMessage?
     let model: MessageTimelinePresentation
     let historical: Bool
     @Binding var focusedMessageID: String?
@@ -332,6 +348,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
         collectionView.onLayoutMetricsChanged = nil
         collectionView.dataSource = nil
         collectionView.delegate = nil
+        coordinator.cancelVisibilityUpdate()
         coordinator.collectionView = nil
     }
 
@@ -366,6 +383,35 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
         private var lastFocusedRowID: String?
         private var didTriggerNearTop = false
         private var didTriggerNearBottom = false
+        private var visibilityUpdate: Task<Void, Never>?
+
+        func cancelVisibilityUpdate() {
+            visibilityUpdate?.cancel()
+            visibilityUpdate = nil
+        }
+
+        // The hosting cells can be prefetched. Read UIKit's actual viewport after the
+        // current layout / anchor restoration, excluding the composer and top bar.
+        private func scheduleVisibilityUpdate() {
+            guard visibilityUpdate == nil else { return }
+            visibilityUpdate = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.visibilityUpdate = nil
+                guard let view = self.collectionView, view.window != nil, self.hasCompletedInitialScroll else { return }
+                let viewport = view.bounds.inset(by: view.adjustedContentInset)
+                var visible: VisibleConversationMessage?
+                for path in view.indexPathsForVisibleItems.sorted(by: >) where path.section == 1 {
+                    guard self.displayedRowIDs.indices.contains(path.item), self.parent.model.rows.indices.contains(path.item),
+                          let rect = view.layoutAttributesForItem(at: path)?.frame,
+                          rect.intersection(viewport).height >= min(24, rect.height),
+                          self.parent.model.rows[path.item].id == self.displayedRowIDs[path.item],
+                          case .committed(.message(let message, _)) = self.parent.model.rows[path.item] else { continue }
+                    visible = .init(roomID: self.parent.roomID, timelineRevision: self.parent.revision, messageID: message.id)
+                    break
+                }
+                if self.parent.visibleMessage != visible { self.parent.visibleMessage = visible }
+            }
+        }
 
         init(parent: NativeChatTimelineView) {
             self.parent = parent
@@ -378,6 +424,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
             self.parent = parent
             guard let collectionView else { return }
 
+            defer { scheduleVisibilityUpdate() }
             let nextRowIDs = parent.rowIDs
             let structuralUpdate = ChatTimelineStructuralUpdate.classify(
                 previous: displayedRowIDs,
@@ -420,7 +467,12 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
             collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
         }
 
+        func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            scheduleVisibilityUpdate()
+        }
+
         func handleLayoutMetricsChanged() {
+            defer { scheduleVisibilityUpdate() }
             guard let collectionView, !suppressScrollCallbacks,
                   collectionView.bounds.height > 0, !displayedRowIDs.isEmpty else { return }
             if !hasCompletedInitialScroll {
@@ -603,6 +655,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !suppressScrollCallbacks, hasCompletedInitialScroll else { return }
+            scheduleVisibilityUpdate()
             let height = scrollView.bounds.height
             guard height > 0, scrollView.contentSize.height > height else { return }
 

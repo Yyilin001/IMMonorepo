@@ -13,7 +13,9 @@ public enum ResourceStorageReadiness {
         guard let sql = database as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
         let rows = try await sql.raw("""
             SELECT storage_binding_id AS id, storage_configuration_revision AS revision
-            FROM im.resource_upload_sessions
+            FROM im.resource_upload_sessions u
+            LEFT JOIN im.resource_catalog c USING(media_id)
+            WHERE c.storage_purged_at IS NULL
             UNION
             SELECT reference_json->'binding'->>'id',
                 (reference_json->'binding'->>'configurationRevision')::integer
@@ -25,7 +27,8 @@ public enum ResourceStorageReadiness {
             UNION
             SELECT reference_json->'binding'->>'id',
                 (reference_json->'binding'->>'configurationRevision')::integer
-            FROM im.resource_forward_outputs
+            FROM im.resource_forward_outputs o LEFT JOIN im.resource_catalog c ON c.media_id=o.target_media_id
+            WHERE c.storage_purged_at IS NULL
             UNION
             SELECT reference_json->'binding'->>'id',
                 (reference_json->'binding'->>'configurationRevision')::integer

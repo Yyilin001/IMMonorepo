@@ -48,7 +48,8 @@ extension GRDBLocalSyncStore {
         CREATE INDEX background_transfer_job ON background_transfer_tasks(job_id);
         CREATE UNIQUE INDEX background_transfer_active_job ON background_transfer_tasks(job_id) WHERE state='active';
         CREATE TABLE send_intents (
-            intent_id TEXT PRIMARY KEY, client_message_id TEXT NOT NULL UNIQUE,
+            freeze_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            intent_id TEXT NOT NULL UNIQUE, client_message_id TEXT NOT NULL UNIQUE,
             room_id TEXT NOT NULL, text TEXT NOT NULL,
             mentions TEXT NOT NULL, entities TEXT NOT NULL, reply_to TEXT,
             stage TEXT NOT NULL CHECK(stage IN ('preparing','handedOff','cancelled')),
@@ -60,6 +61,8 @@ extension GRDBLocalSyncStore {
             created_at REAL NOT NULL
         );
         CREATE INDEX send_intents_room_stage ON send_intents(stage,room_id,created_at);
+        CREATE INDEX send_intents_pending_order ON send_intents(room_id,freeze_sequence)
+            WHERE stage='preparing' AND attempts<5;
         CREATE UNIQUE INDEX send_intent_replacement ON send_intents(replacement_of) WHERE replacement_of IS NOT NULL;
         CREATE TABLE send_intent_dependencies (
             intent_id TEXT NOT NULL REFERENCES send_intents(intent_id),
@@ -238,6 +241,11 @@ extension GRDBLocalSyncStore {
             guard let intent = try Self.readSendIntent(id, db: db) else { throw ResourceJournalError.invalidRecord }
             if intent.stage == .handedOff { return intent.clientMessageID }
             guard intent.stage == .preparing else { throw ResourceJournalError.conflict }
+            if intent.attachmentJobIDs.isEmpty,
+               try Bool.fetchOne(db, sql: "SELECT \(Self.earlierTextPending) FROM send_intents s WHERE s.intent_id=?",
+                                 arguments: [id.uuidString]) == true {
+                throw ResourceJournalError.dependencyNotReady
+            }
             var media: [MediaReference] = []
             let importDependencies = try Self.sendImportDependencyIDs(id, db: db)
             for job in intent.attachmentJobIDs {

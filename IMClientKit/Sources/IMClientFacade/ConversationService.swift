@@ -80,6 +80,13 @@ public actor ConversationService {
         }
     }
 
+    /// Returns nil while the account lacks a complete initial unread snapshot.
+    public func accountUnreadBadgeCount(now: Date = Date()) async throws -> Int? {
+        try await perform { [store, accountID] in
+            try await store.accountUnreadBadgeCount(accountID: accountID, now: now)
+        }
+    }
+
     private func decorate(_ page: ClientConversationListPage) async throws -> ConversationListSnapshot {
         var allowed: [ClientConversationListEntry] = []
         for entry in page.entries {
@@ -119,12 +126,13 @@ public actor ConversationService {
     /// Locally verified facts used by the native viewport's existing read policy.
     public func readCheckpoint(in room: RoomID) async throws -> ConversationReadCheckpoint {
         try await perform { [store] in
-            let applied = try await store.roomAppliedRoomSequence(roomID: room)
+            let (applied, latest) = try await store.roomReadProgress(roomID: room)
             let states = try await store.roomUnreadSnapshot(roomIDs: [room])
             let profile = try await store.roomProfile(roomID: room)
             return .init(
                 knownHead: states[room]?.head,
                 appliedRoomSequence: applied > 0 ? applied : nil,
+                latestMessageSequence: latest,
                 capacityClass: profile?.capacityClass
             )
         }
@@ -330,11 +338,14 @@ public struct ConversationWindowUpdates: AsyncSequence, Sendable {
 public struct ConversationReadCheckpoint: Sendable {
     public let knownHead: UInt64?
     public let appliedRoomSequence: UInt64?
+    public let latestMessageSequence: UInt64?
     public let capacityClass: GroupCapacityClass?
 
-    public init(knownHead: UInt64?, appliedRoomSequence: UInt64?, capacityClass: GroupCapacityClass? = nil) {
+    public init(knownHead: UInt64?, appliedRoomSequence: UInt64?, latestMessageSequence: UInt64? = nil,
+                capacityClass: GroupCapacityClass? = nil) {
         self.knownHead = knownHead
         self.appliedRoomSequence = appliedRoomSequence
+        self.latestMessageSequence = latestMessageSequence
         self.capacityClass = capacityClass
     }
 }

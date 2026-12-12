@@ -18,6 +18,90 @@ struct ResourceUploadContractTests {
     enum HomeMismatch: CaseIterable, Sendable { case otherScope, wrongKind }
     enum LocatorMismatch: CaseIterable, Sendable { case home, session }
 
+    @Test(arguments: ["supply", "stored", "completed", "invalidConfirmation"])
+    func previewNegotiationOnlySuppliesBytesWhenRequested(_ route: String) async throws {
+        let f = try Fixture(previews: true)
+        let result = try f.session(ready: route == "completed")
+        let response: ResourcePreviewTargets = route == "stored" ? .stored : .supply
+        let confirmation: ResourcePreviewTargets = route == "invalidConfirmation" ? .supply : .stored
+        let http = try UploadContractHTTP(data: JSONEncoder().encode(result), subsequent: [
+            JSONEncoder().encode(response), JSONEncoder().encode(confirmation)
+        ])
+        let client = try f.client(http)
+        if route == "invalidConfirmation" {
+            await #expect(throws: ClientMediaTransferError.invalidMediaEdgeResponse) {
+                try await client.create(f.request)
+            }
+        } else {
+            #expect(try await client.create(f.request) == result)
+        }
+        let sent = await http.sent
+        #expect(sent.count == (route == "completed" ? 1 : route == "stored" ? 2 : 3))
+        let declaration = try #require(sent.first?.httpBody)
+        #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: declaration) == f.request.uploadDeclaration())
+        #expect(!String(decoding: declaration, as: UTF8.self).contains("clientPreviews"))
+        for (index, request) in sent.dropFirst().enumerated() {
+            #expect(request.url?.path == "/api/resource-uploads/previews")
+            #expect(request.httpMethod == "POST")
+            let submission = try JSONDecoder().decode(ResourcePreviewSubmission.self, from: #require(request.httpBody))
+            #expect(submission.locator == result.locator)
+            #expect(submission.generation == result.generation)
+            #expect(submission.previews == (index == 0 ? nil : f.request.clientPreviews))
+        }
+    }
+
+    @Test(arguments: ["direct", "replay", "token", "header", "checksum", "size", "method", "expired", "denied"])
+    func previewPUTBindsBothPartsBeforeSendingAndIsolatesAccountCredentials(_ mode: String) async throws {
+        let f = try Fixture(previews: true), result = try f.session()
+        let manifest = try #require(f.request.previewManifest)
+        let thumbnail = try ResourceTransferPlan(mode: .httpPut, url: #require(URL(string: "https://oss.invalid/thumb/\(mode)")),
+            expiresAt: .distantFuture, expectedByteCount: manifest.thumbnail.byteCount, checksum: manifest.thumbnail.checksum)
+        let headers: [ResourceTransferHeader] = mode == "header" ? [try .init(name: "X-IM-Device-ID", value: "leak")] : []
+        let poster = try ResourceTransferPlan(mode: mode == "method" ? .httpGet : .httpPut,
+            url: #require(URL(string: "https://oss.invalid/poster/\(mode)" + (mode == "token" ? "?key=f%69xture" : ""))),
+            headers: headers, expiresAt: mode == "expired" ? .distantPast : .distantFuture,
+            expectedByteCount: manifest.poster.byteCount + (mode == "size" ? 1 : 0),
+            checksum: mode == "checksum" ? manifest.thumbnail.checksum : manifest.poster.checksum)
+        let plans = ResourcePreviewTargets.direct(thumbnail: thumbnail, poster: poster)
+        let http = try UploadContractHTTP(data: JSONEncoder().encode(result), subsequent: [JSONEncoder().encode(plans)])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PreviewObjectProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let diagnostics = NetworkDiagnostics()
+        let client = try f.client(http, executor: .init(session: session, diagnostics: diagnostics))
+        switch mode {
+        case "direct", "replay":
+            #expect(try await client.create(f.request) == result)
+            #expect(diagnostics.snapshot().resources.count == 2)
+        case "denied":
+            await #expect(throws: HTTPFailure.self) { try await client.create(f.request) }
+            #expect(diagnostics.snapshot().resources.count == 1)
+        default:
+            let expected: ClientMediaTransferError = mode == "expired" ? .targetExpired : .invalidTarget
+            await #expect(throws: expected) { try await client.create(f.request) }
+            #expect(diagnostics.snapshot().resources.isEmpty)
+        }
+        let sent = await http.sent
+        #expect(sent.count == 2)
+        #expect(sent.allSatisfy { !String(decoding: $0.httpBody ?? Data(), as: UTF8.self).contains("JPEG") })
+    }
+
+    @Test func cancelWithoutASavedSessionNeverUploadsPreviews() async throws {
+        let f = try await StoreFixture(usage: .attachment, previews: true)
+        let http = try UploadContractHTTP(data: JSONEncoder().encode(f.context.session()),
+            subsequent: [JSONEncoder().encode(f.context.session(cancelled: true))])
+        let engine = try ResourceTransferEngine(store: f.store, control: f.context.client(http),
+                                                executor: URLSessionResourcePlanExecutor(), resources: f.center)
+        try await engine.cancel(id: f.job)
+        #expect(try await engine.resume(id: f.job).stage == .cancelled)
+        let sent = await http.sent
+        #expect(sent.map { $0.url?.path } == ["/api/resource-uploads", "/api/resource-uploads/cancel"])
+        #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: #require(sent.first?.httpBody)) == f.context.request.uploadDeclaration())
+        await engine.close()
+        try await f.close()
+    }
+
     @Test(arguments: Action.allCases)
     func matchingResponsePreservesAdvancedGenerationAndCompletion(action: Action) async throws {
         let f = try Fixture(), result = try f.session(generation: 3, ready: true)
@@ -111,15 +195,21 @@ struct ResourceUploadContractTests {
         let user = UserID(uuid: UUID()), room = RoomID(uuid: UUID())
         let request: ResourceUploadRequest
         let locator: ResourceUploadLocator
-        init(usage: Usage = .attachment) throws {
+        init(usage: Usage = .attachment, previews: Bool = false) throws {
             let target: ResourceUsage = switch usage {
             case .attachment: .messageAttachment(room)
             case .personalAvatar: .userAvatar
             case .groupAvatar: .groupAvatar(room)
             }
+            let variants: ResourceClientPreviews? = if previews {
+                try ResourceClientPreviews(
+                    thumbnailJPEG: #require(Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAQAAkBAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKAD/9k=")),
+                    posterJPEG: #require(Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAgABIBAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKAAAAP/2Q==")))
+            } else { nil }
             request = try .init(operationID: .init(uuid: UUID()), mediaID: .init(uuid: UUID()), usage: target,
                 contentType: "image/png", byteCount: Int64(Self.bytes.count),
-                checksum: .init(value: SHA256.hash(data: Self.bytes).map { String(format: "%02x", $0) }.joined()), displayName: .init("upload.png"))
+                checksum: .init(value: SHA256.hash(data: Self.bytes).map { String(format: "%02x", $0) }.joined()), displayName: .init("upload.png"),
+                clientImageDimensions: variants?.posterDimensions, clientPreviews: variants)
             locator = .init(home: target.home(actorUserID: user), sessionID: .init(uuid: UUID()))
         }
         func wrongHome(_ mismatch: HomeMismatch) -> ResourceHome {
@@ -137,9 +227,9 @@ struct ResourceUploadContractTests {
                 state: cancelled ? .cancelled : ready ? .completed : .created, resourceState: ready ? .ready : .pending,
                 expiresAt: .distantFuture, bindableUntil: ready ? .distantFuture : nil)
         }
-        func client(_ http: UploadContractHTTP) throws -> HTTPResourceUploadClient {
+        func client(_ http: UploadContractHTTP, executor: URLSessionResourcePlanExecutor = .init()) throws -> HTTPResourceUploadClient {
             try .init(endpoint: #require(URL(string: "https://account.invalid/api/resource-uploads")),
-                credentials: UploadContractCredentials(), transport: http)
+                credentials: UploadContractCredentials(), transport: http, previewExecutor: executor)
         }
         func perform(_ action: Action, client: HTTPResourceUploadClient) async throws -> ResourceUploadSession {
             switch action {
@@ -156,8 +246,8 @@ struct ResourceUploadContractTests {
         let context: Fixture
         let store: GRDBLocalSyncStore
         let center: ResourceCenter
-        init(usage: Usage) async throws {
-            context = try Fixture(usage: usage)
+        init(usage: Usage, previews: Bool = false) async throws {
+            context = try Fixture(usage: usage, previews: previews)
             store = try .init(databaseURL: root.appending(path: "IM.sqlite"), installationBinding: .init(value: UUID()), userID: context.user)
             center = try await makeResourceTestCenter(store: store, root: root)
             let purpose: LocalResourceAssetPurpose = switch context.request.usage {
@@ -166,7 +256,8 @@ struct ResourceUploadContractTests {
             case .userAvatar: .personalAvatar
             }
             let asset = try await center.importLocal(data: Fixture.bytes, displayName: context.request.displayName,
-                contentType: .init(context.request.contentType), purpose: purpose)
+                contentType: .init(context.request.contentType), purpose: purpose,
+                imageDimensions: context.request.clientImageDimensions, previews: context.request.clientPreviews)
             _ = try await store.prepareResourceTransfer(id: job, request: context.request, localAssetID: asset.id)
         }
         func close() async throws { await center.close(); try await store.close(); try FileManager.default.removeItem(at: root) }
@@ -176,13 +267,35 @@ private struct UploadContractCredentials: ClientMediaEdgeCredentialProvider {
     func mediaEdgeCredentials() -> ClientMediaEdgeCredentials { .init(accessToken: "fixture", deviceID: .init(uuid: UUID())) }
 }
 private actor UploadContractHTTP: ClientMediaEdgeHTTPTransport {
-    let data: Data
-    var last: URLRequest?
-    init(data: Data) { self.data = data }
+    var responses: [Data]
+    var sent: [URLRequest] = []
+    var last: URLRequest? { sent.last }
+    init(data: Data, subsequent: [Data] = []) { responses = [data] + subsequent }
     func data(for request: URLRequest) throws -> (Data, HTTPURLResponse) {
-        last = request
+        sent.append(request)
+        guard !responses.isEmpty else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
         let url = try #require(request.url)
         let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]))
-        return (data, response)
+        return (responses.removeFirst(), response)
     }
+}
+
+private final class PreviewObjectProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        #expect(url.host == "oss.invalid" && request.httpMethod == "PUT")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.value(forHTTPHeaderField: "X-IM-Device-ID") == nil)
+        let status = switch url.lastPathComponent {
+        case "replay": url.path.contains("thumb") ? 409 : 412
+        case "denied": 403
+        default: 200
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [:])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

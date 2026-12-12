@@ -43,7 +43,8 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
     public let clientImageDimensions: ResourcePixelDimensions?
     /// Client-measured timed-media duration in milliseconds for video/audio uploads.
     public let clientDurationMilliseconds: Int64?
-    /// A thumbnail and poster belong to one chat attachment.
+    public let previewManifest: ResourcePreviewManifest?
+    /// Only the sender's local journal may retain bytes with an upload request.
     public let clientPreviews: ResourceClientPreviews?
 
     public init(operationID: MediaUploadOperationID, mediaID: MediaID, usage: ResourceUsage,
@@ -51,7 +52,8 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
                 clientModes: [ResourceTransferMode] = [.httpPut], displayName: ResourceDisplayName = .attachment,
                 clientImageDimensions: ResourcePixelDimensions? = nil,
                 clientDurationMilliseconds: Int64? = nil,
-                clientPreviews: ResourceClientPreviews? = nil) throws {
+                clientPreviews: ResourceClientPreviews? = nil,
+                previewManifest: ResourcePreviewManifest? = nil) throws {
         let isImage = contentType.hasPrefix("image/")
         let isVideo = contentType.hasPrefix("video/")
         let isAudio = contentType.hasPrefix("audio/")
@@ -59,6 +61,7 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
         let validDuration = clientDurationMilliseconds.map {
             (isVideo || isAudio) && (1...Self.maximumClientDurationMilliseconds).contains($0)
         } ?? true
+        let computed = try clientPreviews.map(ResourcePreviewManifest.init)
         let validPreviews = clientPreviews.map { previews in
             isMessageAttachment && (isImage || isVideo)
                 && clientImageDimensions.map(previews.matches) == true
@@ -68,6 +71,8 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
               Set(clientModes).count == clientModes.count, clientModes.allSatisfy(\.isUpload),
               clientImageDimensions == nil || isImage || isVideo,
               validDuration,
+              previewManifest == nil || (isMessageAttachment && (isImage || isVideo) && clientImageDimensions != nil),
+              computed == nil || previewManifest == nil || computed == previewManifest,
               validPreviews
         else { throw ResourceValidationError.invalidUploadRequest }
         self.operationID = operationID
@@ -81,11 +86,19 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
         self.clientImageDimensions = clientImageDimensions
         self.clientDurationMilliseconds = clientDurationMilliseconds
         self.clientPreviews = clientPreviews
+        self.previewManifest = computed ?? previewManifest
+    }
+
+    public func uploadDeclaration() throws -> Self {
+        try Self(operationID: operationID, mediaID: mediaID, usage: usage, contentType: contentType,
+                 byteCount: byteCount, checksum: checksum, clientModes: clientModes, displayName: displayName,
+                 clientImageDimensions: clientImageDimensions, clientDurationMilliseconds: clientDurationMilliseconds,
+                 previewManifest: previewManifest)
     }
 
     private enum CodingKeys: String, CodingKey {
         case operationID, mediaID, usage, contentType, byteCount, checksum, clientModes, displayName
-        case clientImageDimensions, clientDurationMilliseconds, clientPreviews
+        case clientImageDimensions, clientDurationMilliseconds, clientPreviews, previewManifest
     }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -96,7 +109,8 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
                       displayName: values.decode(ResourceDisplayName.self, forKey: .displayName),
                       clientImageDimensions: values.decodeIfPresent(ResourcePixelDimensions.self, forKey: .clientImageDimensions),
                       clientDurationMilliseconds: values.decodeIfPresent(Int64.self, forKey: .clientDurationMilliseconds),
-                      clientPreviews: values.decodeIfPresent(ResourceClientPreviews.self, forKey: .clientPreviews))
+                      clientPreviews: values.decodeIfPresent(ResourceClientPreviews.self, forKey: .clientPreviews),
+                      previewManifest: values.decodeIfPresent(ResourcePreviewManifest.self, forKey: .previewManifest))
     }
 }
 

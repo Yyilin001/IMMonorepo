@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 /// Both variants are produced and decoded by the sending client. The wire
@@ -26,7 +27,7 @@ public struct ResourceClientPreviews: Equatable, Codable, Sendable {
         posterDimensions = poster
     }
 
-    func matches(_ original: ResourcePixelDimensions) -> Bool {
+    public func matches(_ original: ResourcePixelDimensions) -> Bool {
         let originalEdge = max(original.width, original.height)
         let thumbnailEdge = max(thumbnailDimensions.width, thumbnailDimensions.height)
         let posterEdge = max(posterDimensions.width, posterDimensions.height)
@@ -91,4 +92,53 @@ public struct ResourceClientPreviews: Equatable, Codable, Sendable {
             return nil
         }
     }
+}
+
+/// The durable upload identity contains only the two immutable byte commitments.
+public struct ResourcePreviewManifest: Equatable, Codable, Sendable {
+    public struct Part: Equatable, Codable, Sendable {
+        public let byteCount: Int64
+        public let checksum: ResourceChecksum
+
+        fileprivate init(_ bytes: Data) throws {
+            byteCount = Int64(bytes.count)
+            checksum = try ResourceChecksum(sha256WireBytes: Data(SHA256.hash(data: bytes)))
+        }
+    }
+
+    public let thumbnail: Part
+    public let poster: Part
+
+    public init(_ previews: ResourceClientPreviews) throws {
+        thumbnail = try Part(previews.thumbnailJPEG)
+        poster = try Part(previews.posterJPEG)
+    }
+
+    private enum CodingKeys: CodingKey { case thumbnail, poster }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        thumbnail = try values.decode(Part.self, forKey: .thumbnail)
+        poster = try values.decode(Part.self, forKey: .poster)
+        guard (1...Int64(ResourceClientPreviews.maximumThumbnailBytes)).contains(thumbnail.byteCount),
+              (1...Int64(ResourceClientPreviews.maximumPosterBytes)).contains(poster.byteCount)
+        else { throw ResourceValidationError.invalidUploadRequest }
+    }
+}
+
+public struct ResourcePreviewSubmission: Codable, Sendable {
+    public let locator: ResourceUploadLocator
+    public let generation: Int64
+    public let previews: ResourceClientPreviews?
+
+    public init(session: ResourceUploadSession, previews: ResourceClientPreviews? = nil) {
+        locator = session.locator
+        generation = session.generation
+        self.previews = previews
+    }
+}
+
+public enum ResourcePreviewTargets: Codable, Sendable {
+    case direct(thumbnail: ResourceTransferPlan, poster: ResourceTransferPlan)
+    case supply
+    case stored
 }

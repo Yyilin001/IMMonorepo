@@ -72,6 +72,12 @@ public protocol ObjectStorage: Sendable {
     func delete(_ reference: StoredObjectReference) async throws
 }
 
+/// Opens an immutable version and seeks to the requested interval without
+/// rehashing the prefix. The recipient verifies the final assembled file.
+public protocol RangeReadableStorage: ObjectStorage {
+    func read(_ facts: StoredObjectFacts, range: Range<Int64>) async throws -> ResourceByteStream
+}
+
 public struct ResourceStorageRegistry: Sendable {
     private let storages: [StorageBinding: any ObjectStorage]
     public let defaultBinding: StorageBinding
@@ -89,5 +95,31 @@ public struct ResourceStorageRegistry: Sendable {
     }
     public func verifyReferencedBindings(_ bindings: Set<StorageBinding>) throws {
         for binding in bindings { _ = try storage(for: binding) }
+    }
+}
+
+/// An independent immutable destination, copied within a single binding.
+public protocol NativeObjectCopying: ObjectStorage {
+    func copy(_ source: StoredObjectFacts, to destination: StoredObjectReference) async throws -> StoredObjectFacts
+}
+
+public extension ResourceStorageRegistry {
+    /// Catalog facts have already been admitted. Require a new destination
+    /// identity and use provider-side copy within the same immutable binding.
+    func copyVerified(_ source: StoredObjectFacts, to destination: StoredObjectReference) async throws -> StoredObjectFacts {
+        guard source.reference != destination else { throw ResourceProviderError.integrityMismatch }
+        let origin = try storage(for: source.reference.binding)
+        let copy: StoredObjectFacts
+        if source.reference.binding == destination.binding, let native = origin as? any NativeObjectCopying {
+            copy = try await native.copy(source, to: destination)
+        } else {
+            guard try await origin.inspect(source.reference) == source else { throw ResourceProviderError.integrityMismatch }
+            let bytes = try await origin.read(source.reference)
+            copy = try await storage(for: destination.binding).write(destination,
+                byteCount: source.byteCount, sha256: source.sha256, bytes: bytes)
+        }
+        guard copy.reference == destination, copy.byteCount == source.byteCount, copy.sha256 == source.sha256
+        else { throw ResourceProviderError.integrityMismatch }
+        return copy
     }
 }

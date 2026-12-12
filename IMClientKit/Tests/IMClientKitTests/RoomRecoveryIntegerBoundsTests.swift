@@ -149,7 +149,7 @@ struct RoomRecoveryIntegerBoundsTests {
             let room = RoomID(uuid: UUID()), now = Date(timeIntervalSince1970: 100)
             try await store.enqueueRoomRecovery(roomID: room, targetHead: 30, priority: 0, scope: scope, now: now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now).first)
-            let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 30, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1, head: 30, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
             _ = try await store.commitRoomRecoveryState(state, work: work, now: now)
             try await store.applyGroupEventPage(.init(roomID: room, events: [], nextRoomSequence: 30, hasMore: false))
             let table = column == "target_head" ? "room_recovery_work" : "group_event_cursors"
@@ -175,7 +175,7 @@ struct RoomRecoveryIntegerBoundsTests {
             try await store.enqueueRoomLatestVisible(roomID: room, scope: scope, now: now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now).first)
             let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
-            let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 2, viewerMembershipRevision: 2, head: 30, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 2, viewerMembershipRevision: 2, head: 30, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
             let summary = try RoomLatestVisible(roomID: room, ownerEpoch: 2, membershipRevision: 2, head: 30, latest: nil)
             let original = try await store.databasePool.write { db in
                 let original = try Int64.fetchOne(db, sql: "SELECT \(column) FROM room_recovery_work")
@@ -321,7 +321,7 @@ struct RoomRecoveryIntegerBoundsTests {
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now).first)
             let state = try RoomSynchronizationState(roomID: room, ownerEpoch: maximum,
                 viewerMembershipRevision: maximum, head: maximum, trimmedThrough: maximum,
-                readThrough: maximum, latestOwnMessageSequence: maximum)
+                readThrough: maximum, latestOwnMessageSequence: maximum, unreadCount: 0)
             #expect(try await store.commitRoomRecoveryState(state, work: work, now: now) == .advance)
             #expect(try await store.roomSynchronizationState(roomID: room, scope: scope) == state)
             let before = try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now)
@@ -332,7 +332,7 @@ struct RoomRecoveryIntegerBoundsTests {
             }
             #expect(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now) == before)
             // Test actual schema constraints rather than disabling them to create corrupt rows.
-            for column in ["owner_epoch", "membership_revision", "head", "trimmed_through", "read_through", "latest_own_sequence"] {
+            for column in ["owner_epoch", "membership_revision", "head", "trimmed_through", "read_through", "latest_own_sequence", "unread_count"] {
                 await #expect(throws: DatabaseError.self) {
                     try await store.databasePool.write { db in
                         try db.execute(sql: "UPDATE room_sync_states SET \(column) = -1")
@@ -352,7 +352,7 @@ struct RoomRecoveryIntegerBoundsTests {
             try await store.enqueueRoomRecovery(roomID: room, targetHead: 1, priority: 0, scope: scope, now: now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now).first)
             let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
             _ = try await store.commitRoomRecoveryState(state, work: work, now: now)
             let table = column == "target_head" ? "room_recovery_work"
                 : column == "service_sequence" ? "room_recovery_scan" : "room_sync_states"
@@ -390,7 +390,7 @@ struct RoomRecoveryIntegerBoundsTests {
             try await store.enqueueRoomRecovery(roomID: room, targetHead: 1, priority: 0, scope: scope, now: now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: now).first)
             let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
             _ = try await store.commitRoomRecoveryState(state, work: work, now: now)
             try await store.databasePool.write {
                 try $0.execute(sql: "INSERT INTO room_membership_states VALUES (?, ?, 'source', 1)", arguments: [room.rawValue, value])

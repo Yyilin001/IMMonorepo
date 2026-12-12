@@ -33,6 +33,52 @@ import IMCore
         try await f.close()
     }
 
+    @Test func reconnectHonorsFifoEvenWhenTheFirstTextIsBackingOff() async throws {
+        let f = try Fixture()
+        try await f.seed()
+        let clock = ServerTimeAnchor()
+        await f.store.useCommandTimeAnchor(clock)
+        let first = try await f.service.send(in: f.room, text: "A")
+        let now = Date()
+        try await f.store.deferPreparedSendIntent(first, now: now, consumeAttempt: false)
+        try clock.observe(milliseconds: Int64(now.timeIntervalSince1970 * 1_000))
+        let second = try await f.service.send(in: f.room, text: "B")
+        #expect(try await f.store.duePreparedSendIntents(now: now).isEmpty)
+        #expect(try await f.store.dueOperationWork(now: now, kinds: [.sendMessage]).isEmpty)
+        await #expect(throws: ResourceJournalError.dependencyNotReady) {
+            try await f.store.handOffSendIntent(second)
+        }
+        let later = now.addingTimeInterval(3)
+        #expect(try await f.store.duePreparedSendIntents(now: later).map(\.id) == [first])
+        try await f.store.handOffSendIntent(first, now: later)
+        #expect(try await f.store.duePreparedSendIntents(now: later).map(\.id) == [second])
+        try await f.store.handOffSendIntent(second, now: later)
+        let due = try await f.store.dueOperationWork(now: later, kinds: [.sendMessage])
+        #expect(due.map(\.intentID) == [first])
+        let work = try #require(due.first)
+        try await f.store.cancelUnsubmittedOperation(id: work.id, now: later)
+        #expect(try await f.store.dueOperationWork(now: later, kinds: [.sendMessage]).map(\.intentID) == [second])
+        try await f.close()
+    }
+
+    @Test(arguments: ["cancelled", "attention"])
+    func stoppedPreparationDoesNotHoldLaterText(_ reason: String) async throws {
+        let f = try Fixture()
+        try await f.seed()
+        let clock = ServerTimeAnchor()
+        await f.store.useCommandTimeAnchor(clock)
+        let first = try await f.service.send(in: f.room, text: "A")
+        if reason == "cancelled" {
+            try await f.store.cancelSendIntent(first)
+        } else {
+            for _ in 0..<5 { try await f.store.deferPreparedSendIntent(first) }
+        }
+        try clock.observe(milliseconds: Int64(Date().timeIntervalSince1970 * 1_000))
+        let second = try await f.service.send(in: f.room, text: "B")
+        #expect(try await f.store.dueOperationWork(now: Date(), kinds: [.sendMessage]).map(\.intentID) == [second])
+        try await f.close()
+    }
+
     @Test func messageTextLimitIsCheckedInBytesBeforeFreezingSendsAndEdits() async throws {
         let f = try Fixture()
         try await f.seed()

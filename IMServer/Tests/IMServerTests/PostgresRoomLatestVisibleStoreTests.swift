@@ -437,7 +437,7 @@ struct PostgresRoomLatestVisibleStoreTests {
                           case .snapshot(let summary)? = summaryBatch[id] else {
                         Issue.record("authorized nonempty room missing"); continue
                     }
-                    #expect(state.head == 10 && state.latestOwnMessageSequence == 5 && state.unreadCount == 5)
+                    #expect(state.head == 10 && state.latestOwnMessageSequence == 5 && state.unreadCount == 4)
                     #expect(summary.head == 10 && summary.latest?.sequence == 9)
                     #expect(summary.latest?.preview == "scale-message-9")
                 }

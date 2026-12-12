@@ -7,6 +7,7 @@ import HTTPTypes
 import IMActorContracts
 import IMActorRuntime
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 import SQLKit
@@ -188,15 +189,24 @@ struct ResourceGroupAvatarPostgresTests {
             #expect(try await fixture.apply(.init(operationID: command.operationID, roomID: fixture.room,
                 expectedRevision: 0, mutation: .set(second))) == .idempotencyConflict)
             #expect(try await fixture.apply(fixture.command(media: second)) == .revisionConflict)
-            let events = try await fixture.sql.raw("SELECT payload::text AS value FROM im.room_events WHERE room_id=\(bind:fixture.room.uuidValue!) ORDER BY room_sequence").all(decoding: AvatarStringRow.self)
+            let events = try await fixture.sql.raw("SELECT payload AS value FROM im.room_events WHERE room_id=\(bind:fixture.room.uuidValue!) ORDER BY room_sequence").all(decoding: AvatarPayloadRow.self)
             #expect(events.count == 2)
             let page = try await PostgresGroupEventLogStore(database: fixture.database).pull(roomID: fixture.room,
                 actorUserID: fixture.member, afterRoomSequence: 0, pageSize: 10)
             #expect(page.events.count == 2 && page.nextRoomSequence == 2)
             #expect(page.events.allSatisfy { $0.projectionKind == "group_capability" })
-            for event in events {
-                let payload = try #require(JSONSerialization.jsonObject(with: Data(event.value.utf8)) as? [String: Any])
-                #expect(Set(payload.keys) == ["event_type", "room_id", "revision", "room_sequence", "server_created_at_ms"])
+            for (index, event) in events.enumerated() {
+                let envelope = try IMRoomEventPayload(serializedBytes: event.value)
+                let wire = envelope.groupAvatarChanged
+                var expected = IMRoomGroupAvatarChangedPayload()
+                expected.roomID = try #require(fixture.room.uuidValue).wireBytes
+                expected.revision = UInt64(index + 1)
+                expected.roomSequence = UInt64(index + 1)
+                expected.serverCreatedAtMs = wire.serverCreatedAtMs
+                #expect(expected.serverCreatedAtMs > 0)
+                var publicEvent = IMRoomEventPayload()
+                publicEvent.groupAvatarChanged = expected
+                #expect(envelope == publicEvent)
             }
             await #expect(throws: (any Error).self) {
                 try await fixture.sql.raw("UPDATE im.resource_group_avatar_operations SET resulting_revision=99 WHERE operation_id=\(bind:command.operationID.uuidValue!)").run()
@@ -587,6 +597,7 @@ struct AvatarFixture: Sendable {
     }
 }
 
+private struct AvatarPayloadRow: Decodable { let value: Data }
 private struct AvatarStringRow: Decodable { let value: String }
 private struct AvatarCountRow: Decodable { let value: Int64 }
 private struct AvatarBoolRow: Decodable { let value: Bool }

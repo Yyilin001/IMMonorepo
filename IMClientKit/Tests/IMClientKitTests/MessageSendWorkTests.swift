@@ -426,6 +426,7 @@ struct MessageSendWorkTests {
             #expect(try await f.store.replaceProvenUnsentSendIntent(intent.id) == replacement)
             let replacementIntent = try await f.store.databasePool.read { try GRDBLocalSyncStore.readSendIntent(replacement, db: $0) }
             #expect(replacementIntent?.clientMessageID != intent.clientMessageID)
+            try await f.store.cancelSendIntent(replacement)
             // Independently exercise discard using another proven-unsent intent.
             let discarded = try f.intent("discard proposal")
             try await f.store.freezeMetadataSendIntent(discarded, now: Date().addingTimeInterval(-90_000))

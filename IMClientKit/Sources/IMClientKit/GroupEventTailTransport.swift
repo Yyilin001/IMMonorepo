@@ -54,6 +54,7 @@ extension ProtobufSyncTransport: ClientGroupEventTailTransport {
               page.headRoomSequence <= UInt64(Int64.max),
               page.oldestReturnedSequence <= UInt64(Int64.max),
               page.newestReturnedSequence <= UInt64(Int64.max),
+              beforeRoomSequence == 0 || page.newestReturnedSequence < beforeRoomSequence,
               page.logTrimmedThroughRoomSequence <= UInt64(Int64.max)
         else {
             throw RealtimeTransportError.unexpectedResponse

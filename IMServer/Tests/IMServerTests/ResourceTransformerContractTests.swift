@@ -44,7 +44,7 @@ struct ResourceTransformerContractTests {
         }
         let previews = try ResourceClientPreviews(thumbnailJPEG: jpeg(320), posterJPEG: jpeg(1280))
         let outputs = try [320: storage.allocate(), 1280: storage.allocate()]
-        let receipts = try await ResourceVariantProcessor.storePreviews(previews, outputs: outputs, registry: registry)
+        let receipts = try await ResourcePreviewWriter.storePreviews(previews, outputs: outputs, registry: registry)
         #expect(receipts.count == 2)
         for (size, bytes) in [(320, previews.thumbnailJPEG), (1280, previews.posterJPEG)] {
             let receipt = try #require(receipts[size])

@@ -15,6 +15,15 @@ struct OSSSignerTests {
             let transport = OSSUploadTransport(client: client), media = MediaID(uuid: UUID())
             let storage = OSSObjectStorage(client: client)
             let registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: configuration.binding)
+            let downloadStorage = try storage.allocate()
+            let delivery = try SignedResourceDelivery(registry: registry, baseURL: URL(string: "https://edge.example")!,
+                keyID: "test", keys: ["test": Data(repeating: 1, count: 32)])
+            let direct = try await delivery.issue(.init(facts: .init(reference: downloadStorage, byteCount: 42,
+                sha256: Data(repeating: 7, count: 32)), expiresAt: Date().addingTimeInterval(60)))
+            #expect(direct.url.host == configuration.endpoint.host)
+            #expect(direct.url.path == "/" + (try storage.key(downloadStorage)))
+            #expect(direct.url.query?.contains("x-oss-signature=") == true)
+            #expect(direct.expectedByteCount == 42 && direct.mode == .httpGet)
             let service = try ResourceService(resolve: { _,_,_,_ in throw ResourceProviderError.configurationInvalid },
                 registry: registry, transports: [transport], maximumBytes: transport.capabilities.maximumBytes,
                 allocate: { _ in try storage.allocate() })

@@ -252,7 +252,9 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
     @ObservationIgnored private let restoration = SessionRestoration()
     @ObservationIgnored private let authenticationObserver = AuthenticationStateObserver()
 
-    private(set) var route: Route
+    private(set) var route: Route {
+        didSet { notificationRouting.updateIdentity(route) }
+    }
     private(set) var authenticationMessage: String?
     @ObservationIgnored private var accountAttachmentUploader: ForegroundConversationAttachmentUploader?
     @ObservationIgnored private var accountAttachmentStager: FileConversationAttachmentStager?
@@ -272,7 +274,8 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
     private(set) var publicIdentitySettingsStore: PublicIdentitySettingsStore?
     private(set) var deviceSessionsStore: DeviceSessionsStore?
     private(set) var groupInvitationStore: GroupInvitationStore?
-    private(set) var pendingNotificationRoute: ConversationRoute?
+    private var notificationRouting = AccountNotificationRouting()
+    var pendingNotificationRoute: PushNotificationAlertPayload? { notificationRouting.pending }
     @ObservationIgnored private var visibleConversationPresentation: (roomID: RoomID, token: UUID)?
 
     init(
@@ -826,7 +829,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
         groupInvitationStore = nil
         visibleConversationPresentation = nil
         if clearsLocalDisplay {
-            pendingNotificationRoute = nil
+            notificationRouting = .init()
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             deliveredNotifications.removeAllDelivered()
             Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
@@ -1644,21 +1647,18 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
         }
     }
 
-    func shouldPresentForegroundNotification(for roomID: RoomID?) -> Bool {
-        guard isApplicationActive, case .signedIn = route, let roomID else {
-            return true
-        }
-        return visibleConversationPresentation?.roomID != roomID
+    func shouldPresentForegroundNotification(_ alert: PushNotificationAlertPayload) -> Bool {
+        notificationRouting.shouldPresent(alert, identity: route,
+                                          visibleRoom: isApplicationActive ? visibleConversationPresentation?.roomID : nil)
     }
 
-    func openConversationFromNotification(roomID: RoomID, messageID: MessageID?) {
-        pendingNotificationRoute = ConversationRoute(roomID: roomID, messageID: messageID)
+    func openConversationFromNotification(_ alert: PushNotificationAlertPayload) {
+        notificationRouting.receive(alert, identity: route)
     }
 
-    func consumePendingNotificationRoute(_ route: ConversationRoute) {
-        if pendingNotificationRoute == route {
-            pendingNotificationRoute = nil
-        }
+    func consumePendingNotificationRoute(for store: ConversationListStore) -> ConversationRoute? {
+        guard conversationStore === store else { return nil }
+        return notificationRouting.takeDestination(identity: route)
     }
 
     private func cleanupLiveLocalAccountE2ETestScope() async {
@@ -1752,4 +1752,37 @@ private final class InvitationUnlockWakeups:@unchecked Sendable {
         #endif
     }
     deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+}
+
+/// Keep the APNs recipient bound to the target until the signed-in root actually navigates.
+struct AccountNotificationRouting {
+    private(set) var pending: PushNotificationAlertPayload?
+
+    private func accepts(_ alert: PushNotificationAlertPayload, identity: AppStore.Route) -> Bool {
+        switch identity {
+        case .launching, .protectedDataUnavailable: true
+        case .signedIn(let userID): userID == alert.userID.rawValue
+        default: false
+        }
+    }
+
+    mutating func updateIdentity(_ identity: AppStore.Route) {
+        if let pending, !accepts(pending, identity: identity) { self.pending = nil }
+    }
+
+    mutating func receive(_ alert: PushNotificationAlertPayload, identity: AppStore.Route) {
+        if accepts(alert, identity: identity) { pending = alert }
+    }
+
+    func shouldPresent(_ alert: PushNotificationAlertPayload, identity: AppStore.Route, visibleRoom: RoomID?) -> Bool {
+        guard case .signedIn = identity else { return false }
+        return accepts(alert, identity: identity) && visibleRoom != alert.roomID
+    }
+
+    mutating func takeDestination(identity: AppStore.Route) -> ConversationRoute? {
+        updateIdentity(identity)
+        guard case .signedIn = identity, let pending else { return nil }
+        self.pending = nil
+        return .init(roomID: pending.roomID, messageID: pending.messageID)
+    }
 }

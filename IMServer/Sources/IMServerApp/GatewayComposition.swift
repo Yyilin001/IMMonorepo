@@ -98,19 +98,13 @@ struct GatewayComposition {
                 durableOwnerResourcesByShard = policies.resourcesByShard
             }
 
-            var actorFactories: [String: RoomServerActivationFactory] = [:]
+            let actorFactories: RoomServerActivationFactories?
             if actorConfiguration.hostIdentity != nil {
                 guard !durableOwnerResourcesByShard.isEmpty else { throw RoomActorApplicationError.invalidRole }
-                for shardID in durableOwnerResourcesByShard.keys.sorted() {
-                    guard let resourcesForShard = durableOwnerResourcesByShard[shardID] else {
-                        throw RoomActorApplicationError.invalidRole
-                    }
-                    actorFactories[shardID] = try RoomServerActivationFactory(
-                        shardID: shardID,
-                        resources: resourcesForShard,
-                        safetyActorUserID: configuration.contentReviewSafetyActorUserID
-                    )
-                }
+                actorFactories = try RoomServerActivationFactories(resources: durableOwnerResourcesByShard,
+                    safetyActorUserID: configuration.contentReviewSafetyActorUserID)
+            } else {
+                actorFactories = nil
             }
             let nodeID = configuration.gatewayNodeID
             let serviceQualification = try ActorServiceQualification(localNodeID: nodeID)
@@ -173,7 +167,7 @@ struct GatewayComposition {
             let roomShardRouter = prepared.projection.roomShardRouter
             let actors = try await RoomActorApplication.start(
                 configuration: prepared.roomOwners.actorConfiguration,
-                factories: actorFactories.isEmpty ? nil : actorFactories,
+                factories: actorFactories?.byShard,
                 qualification: serviceQualification,
                 shardQualifications: shardQualifications.isEmpty ? nil : shardQualifications,
                 policyServices: policies?.hosted,

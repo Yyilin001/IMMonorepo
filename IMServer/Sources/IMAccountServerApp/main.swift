@@ -423,10 +423,6 @@ enum IMAccountServerApp {
                         temporaryDirectory: resourceConfiguration.rootDirectory.appendingPathComponent("processing"))
                 } else { transformer = nil }
                 if let transformer { try await transformer.verifyReadiness() }
-                let mediaProbe = try LocalResourceMediaProbe(
-                    executable: ProcessInfo.processInfo.environment["IM_RESOURCE_FFPROBE"].map { URL(fileURLWithPath: $0) } ?? LocalResourceMediaProbe.defaultExecutable,
-                    temporaryDirectory: resourceConfiguration.rootDirectory.appendingPathComponent("media-processing"), maximumBytes: resourceConfiguration.maximumBytes)
-                try await mediaProbe.verifyReadiness()
                 let resourceScanner = try await ResourceScannerAssembly.build(configuration: resourceConfiguration)
                 let scanWake = ResourceScanWakeSignal()
                 let resourceService = try ResourceService(resolve: { home, usage, user, device in
@@ -478,45 +474,43 @@ enum IMAccountServerApp {
                     authenticator: authenticator,
                     handler: .init(resolver: mediaDownloads)
                 ).register(on: authenticatedAccountRoutes)
-                let variants = transformer.map { transformer in
-                    ResourceVariantProcessor(database: database, registry: resourceRegistry, transformer: transformer,
-                        allocate: { binding in
-                            return try storageAssembly.allocate(binding: binding)
-                        })
-                }
-                let scanner = try MediaScanWorker(store: PostgresMediaScanStore(database: database),
-                    provider: PlacementMediaScanner(database: database, registry: resourceRegistry,
-                        scanner: resourceScanner, variants: variants, mediaProbe: mediaProbe), leaseDuration: 300)
-                let purger = try MediaPurgeWorker(store: PostgresMediaPurgeStore(database: database),
-                    provider: PlacementMediaPurger(database: database, registry: resourceRegistry,
-                        uploads: mediaProvider))
-                let recovery = ResourceRecoveryWorker(database: database, service: resourceService)
-                let stagingCleanup = ResourceStagingCleanupWorker(database: database, service: resourceService)
-                // MediaRetentionWorker 统一由单活网关维护回路执行，避免双进程重复扫描同一媒体表；
-                // 各资源持久队列采用独立自适应退避循环，空闲期指数退避至 5s，繁忙期立即以 200ms 排空。
-                let maintenance: [(String, @Sendable () async throws -> Bool)] = [
-                    ("resource_recovery", { try await recovery.runOnce(limit: 16) > 0 }),
-                    ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) > 0 }),
-                    ("resource_import", { try await resourceImports.runOnce(ownerID: configuration.databaseURL, limit: 16) > 0 }),
-                    ("resource_scan", { try await scanner.runOnce(limit: 16).claimedCount > 0 }),
-                    ("resource_purge", { try await purger.runOnce(limit: 16).claimedCount > 0 })
-                ]
-                for (worker, runOnce) in maintenance {
-                    await runtimeTasks.start(worker) {
-                        var cadence = AdaptiveWorkerCadence(minimumIntervalMilliseconds: 200, maximumIdleIntervalMilliseconds: 5_000)
-                        while !Task.isCancelled {
-                            var didWork = false
-                            do { didWork = try await runOnce() }
-                            catch is CancellationError { break }
-                            catch { ServiceLogging.logWorkerFailure(logger, worker: worker, error: error) }
-                            let delay = cadence.delayAfterPass(didWork: didWork)
-                            do {
-                                if worker == "resource_scan" {
-                                    try await scanWake.wait(for: delay)
-                                } else {
-                                    try await sleep(for: delay)
-                                }
-                            } catch { break }
+                let resourceOwners = try ResourceMaintenanceStore.resolve(storage: storage,
+                    controlURL: configuration.databaseURL) { databasesByURL[$0] }
+                for owner in resourceOwners {
+                    guard let ownerProvider = mediaProvidersByURL[owner.id] else { throw ResourceProviderError.configurationInvalid }
+                    let scanner = try owner.scanWorker(registry: resourceRegistry, scanner: resourceScanner,
+                        transformer: transformer, mediaProbe: nil, allocate: { try storageAssembly.allocate(binding: $0) })
+                    let purger = try owner.purgeWorker(registry: resourceRegistry, uploads: ownerProvider)
+                    let recovery = ResourceRecoveryWorker(database: owner.database, service: resourceService)
+                    let stagingCleanup = ResourceStagingCleanupWorker(database: owner.database, service: resourceService)
+                    // MediaRetentionWorker 统一由单活网关维护回路执行，避免双进程重复扫描同一媒体表；
+                    // 各资源持久队列采用独立自适应退避循环，空闲期指数退避至 5s，繁忙期立即以 200ms 排空。
+                    let maintenance: [(String, @Sendable () async throws -> Bool)] = [
+                        ("resource_recovery", { try await recovery.runOnce(limit: 16) > 0 }),
+                        ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) > 0 }),
+                        ("resource_import", { try await resourceImports.runOnce(ownerID: owner.id, limit: 16) > 0 }),
+                        ("resource_scan", { try await scanner.runOnce(limit: 16).claimedCount > 0 }),
+                        ("resource_purge", { try await purger.runOnce(limit: 16).claimedCount > 0 })
+                    ]
+                    for (worker, runOnce) in maintenance {
+                        await runtimeTasks.start("\(worker).\(owner.label)") {
+                            var workerLogger = logger
+                            workerLogger[metadataKey: "resource_store"] = .string(owner.label)
+                            var cadence = AdaptiveWorkerCadence(minimumIntervalMilliseconds: 200, maximumIdleIntervalMilliseconds: 5_000)
+                            while !Task.isCancelled {
+                                var didWork = false
+                                do { didWork = try await runOnce() }
+                                catch is CancellationError { break }
+                                catch { ServiceLogging.logWorkerFailure(workerLogger, worker: worker, error: error) }
+                                let delay = cadence.delayAfterPass(didWork: didWork)
+                                do {
+                                    if worker == "resource_scan" {
+                                        try await scanWake.wait(for: delay)
+                                    } else {
+                                        try await sleep(for: delay)
+                                    }
+                                } catch { break }
+                            }
                         }
                     }
                 }

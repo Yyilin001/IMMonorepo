@@ -205,6 +205,8 @@ extension GRDBLocalSyncStore {
             try db.execute(sql: "DELETE FROM room_sync_states WHERE room_id = ?", arguments: [roomID])
             try db.execute(sql: "DELETE FROM room_latest_visible WHERE room_id = ?", arguments: [roomID])
             try db.execute(sql: "DELETE FROM room_recovery_work WHERE room_id = ?", arguments: [roomID])
+            try db.execute(sql: "DELETE FROM room_event_tail_cursors WHERE room_id = ?", arguments: [roomID])
+            try db.execute(sql: "DELETE FROM room_event_gaps WHERE room_id = ?", arguments: [roomID])
             let messageIDs = try String.fetchAll(db, sql: "SELECT message_id FROM message_projections WHERE room_id = ?", arguments: [roomID])
             for messageID in messageIDs { try enqueueMessageSearchDeletionJob(messageID: messageID, db: db) }
         }

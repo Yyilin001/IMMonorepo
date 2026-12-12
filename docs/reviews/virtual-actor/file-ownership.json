@@ -20,7 +20,7 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/assess_virtual_actor_capacity.py",
+      "retiredPath": "IMV2/scripts/assess_v2_virtual_actor_capacity.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -30,7 +30,7 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/freeze_virtual_actor_capacity_calibration.py",
+      "retiredPath": "IMV2/scripts/freeze_v2_virtual_actor_capacity_calibration.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -40,7 +40,7 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/prepare_virtual_actor_capacity_fixture.py",
+      "retiredPath": "IMV2/scripts/prepare_v2_virtual_actor_capacity_fixture.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -62,13 +62,13 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_prepare_virtual_actor_capacity_fixture.py",
+      "retiredPath": "IMV2/scripts/test_prepare_v2_virtual_actor_capacity_fixture.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_application_stack.py",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_application_stack.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -78,43 +78,43 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_business_probe.sh",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_business_probe.sh",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_capacity_canary.py",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_capacity_canary.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_capacity_canary_runner.py",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_capacity_canary_runner.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_database_edges.py",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_database_edges.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_capacity_assessment.py",
+      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_assessment.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_capacity_lifecycle.py",
+      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_lifecycle.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/test_virtual_actor_capacity_measurement.py",
+      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_measurement.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -136,7 +136,7 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/verify_virtual_actor_http_paths.py",
+      "retiredPath": "IMV2/scripts/verify_v2_virtual_actor_http_paths.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -162,13 +162,13 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/virtual_actor_capacity_lifecycle.py",
+      "retiredPath": "IMV2/scripts/virtual_actor_capacity_lifecycle.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IM/scripts/virtual_actor_capacity_measurement.py",
+      "retiredPath": "IMV2/scripts/virtual_actor_capacity_measurement.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -209,8 +209,21 @@
       "owner": "C0"
     },
     {
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
+      "owner": "C0",
+      "retiredPath": "IMCore/Sources/IMCore/Identifiers.swift",
+      "replacedBy": [
+        "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift"
+      ]
+    },
+    {
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
       "owner": "C0"
+    },
+    {
+      "owner": "C0",
+      "retiredPath": "IMCore/Sources/IMCore/MessageReaction.swift",
+      "removedIn": "088621a1bc942386ad298c4f21922bbbc9a25b7e",
+      "retirementReason": "消息表态的请求、回执及事件处理均已下线。"
     },
     {
       "path": "IMCore/Sources/IMCore/ProfilePresentation.swift",
@@ -576,7 +589,7 @@
     },
     {
       "owner": "D4",
-      "retiredPath": "IMServer/Sources/IMServerApplication/Room/ActorRoomCreationErrorWireMapping.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomCreationErrorWireMapping.swift",
       "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
       "retirementReason": "移除了未接入的建房错误转换。"
     },
@@ -641,7 +654,7 @@
     },
     {
       "owner": "D3",
-      "retiredPath": "IMServer/Sources/IMServerApplication/AggregatedReadReceiptBatchMetrics.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2AggregatedReadReceiptBatchMetrics.swift",
       "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
       "retirementReason": "单 Core 直接读取唯一回执工作器的指标。"
     },
@@ -719,16 +732,20 @@
       "owner": "D5"
     },
     {
-      "path": "IMServer/Sources/IMServerApplication/MediaProviderSessionService.swift",
-      "owner": "D5"
+      "owner": "D5",
+      "retiredPath": "IMServer/Sources/IMServerApplication/MediaProviderSessionService.swift",
+      "removedIn": "db00fd965ca01fcd746e476c2625a6d261da2c4a",
+      "retirementReason": "移除下载会话状态机。下载授权由 RoomRefMediaDownloadClient 和 MediaEdgeDownloadService 即时校验。"
     },
     {
       "path": "IMServer/Sources/IMServerApplication/MessageEditOutcomes.swift",
       "owner": "D1"
     },
     {
-      "path": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
-      "owner": "D1"
+      "owner": "D1",
+      "retiredPath": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
+      "removedIn": "088621a1bc942386ad298c4f21922bbbc9a25b7e",
+      "retirementReason": "消息表态的请求、回执及事件处理均已下线。"
     },
     {
       "path": "IMServer/Sources/IMServerApplication/MessageWithdrawalOutcomes.swift",
@@ -791,7 +808,7 @@
     },
     {
       "owner": "D3",
-      "retiredPath": "IMServer/Sources/IMServerContracts/GroupEventWakeContracts.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventWakeContracts.swift",
       "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
       "retirementReason": "未接入的群事件唤醒路径已移除。"
     },
@@ -805,7 +822,7 @@
     },
     {
       "owner": "I1",
-      "retiredPath": "IMServer/Sources/IMServerContracts/GroupRoomCreationSelection.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationSelection.swift",
       "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
       "retirementReason": "建房直接使用启动时已校验的房间存储。"
     },
@@ -978,6 +995,10 @@
       "owner": "D2"
     },
     {
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresOperationLedger.swift",
+      "owner": "C0"
+    },
+    {
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCreationOperationStore.swift",
       "owner": "D4"
     },
@@ -1006,8 +1027,10 @@
       "owner": "D2"
     },
     {
-      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMediaDownloadSessionStore.swift",
-      "owner": "D5"
+      "owner": "D5",
+      "retiredPath": "IMServer/Sources/IMServerInfrastructure/PostgresMediaDownloadSessionStore.swift",
+      "removedIn": "db00fd965ca01fcd746e476c2625a6d261da2c4a",
+      "retirementReason": "移除下载会话状态机。下载授权由 RoomRefMediaDownloadClient 和 MediaEdgeDownloadService 即时校验。"
     },
     {
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresMediaVisibilityAuthorization.swift",
@@ -1239,7 +1262,7 @@
     },
     {
       "owner": "D1",
-      "retiredPath": "IMServer/Sources/IMServerInfrastructure/DirectRoomLogEventCache.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/V2DirectRoomLogEventCache.swift",
       "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
       "retirementReason": "房间日志读取使用当前可见性查询，不再使用旧缓存。"
     },
@@ -1348,13 +1371,13 @@
     },
     {
       "owner": "V1",
-      "retiredPath": "IMServer/Sources/VirtualActorBusinessProbe/DatabaseEdgeProbe.swift",
+      "retiredPath": "IMV2Server/Sources/VirtualActorBusinessProbe/DatabaseEdgeProbe.swift",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "I1",
-      "retiredPath": "IMServer/Sources/VirtualActorBusinessProbe/main.swift",
+      "retiredPath": "IMV2Server/Sources/VirtualActorBusinessProbe/main.swift",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
@@ -1518,7 +1541,7 @@
     },
     {
       "owner": "D3",
-      "retiredPath": "IMServer/Tests/IMServerTests/AggregatedReadReceiptBatchMetricsTests.swift",
+      "retiredPath": "IMV2Server/Tests/IMV2ServerTests/V2AggregatedReadReceiptBatchMetricsTests.swift",
       "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
       "retirementReason": "不再汇总多个回执工作器的指标。"
     },

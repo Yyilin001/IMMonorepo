@@ -180,7 +180,13 @@
       "id": "W24",
       "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefMediaDownloadClient.swift",
       "symbol": "func downloadTarget",
-      "table_or_marker": "im.media_download_grants"
+      "table_or_marker": "try await guardrail.recheck(snapshot)"
+    },
+    {
+      "id": "W24",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefMediaDownloadClient.swift",
+      "symbol": "func imagePreviewTarget",
+      "table_or_marker": "try await guardrail.recheck(snapshot)"
     },
     {
       "id": "W25",
@@ -234,31 +240,55 @@
       "id": "W08",
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "symbol": "func submit",
-      "table_or_marker": "im.group_capability_receipts"
+      "table_or_marker": "PostgresOperationLedger.insertRoomReceipt(domain: .groupCapability"
+    },
+    {
+      "id": "W08",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresOperationLedger.swift",
+      "symbol": "func insertRoomReceipt",
+      "table_or_marker": "INSERT INTO im.room_operation_receipts"
     },
     {
       "id": "W09",
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "symbol": "func submit",
-      "table_or_marker": "im.group_capability_receipts"
+      "table_or_marker": "PostgresOperationLedger.insertRoomReceipt(domain: .groupCapability"
+    },
+    {
+      "id": "W09",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresOperationLedger.swift",
+      "symbol": "func insertRoomReceipt",
+      "table_or_marker": "INSERT INTO im.room_operation_receipts"
     },
     {
       "id": "W10",
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "symbol": "func submit",
-      "table_or_marker": "im.group_capability_receipts"
+      "table_or_marker": "PostgresOperationLedger.insertRoomReceipt(domain: .groupCapability"
+    },
+    {
+      "id": "W10",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresOperationLedger.swift",
+      "symbol": "func insertRoomReceipt",
+      "table_or_marker": "INSERT INTO im.room_operation_receipts"
     },
     {
       "id": "W12",
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresProfilePresentationStore.swift",
-      "symbol": "case nickname = \"group_nickname_operation_receipts\"",
-      "table_or_marker": "persistReceipt("
+      "symbol": "case nickname = \"groupNickname\"",
+      "table_or_marker": "INSERT INTO im.profile_operation_receipts"
     },
     {
       "id": "W14",
       "path": "IMServer/Sources/IMServerInfrastructure/PostgresDirectMessagingStore.swift",
       "symbol": "func insertDirectProof",
-      "table_or_marker": "im.direct_room_owner_receipts"
+      "table_or_marker": "PostgresOperationLedger.insertAccountReceipt(domain: .directRoomOwner"
+    },
+    {
+      "id": "W14",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresOperationLedger.swift",
+      "symbol": "func insertAccountReceipt",
+      "table_or_marker": "INSERT INTO im.account_operation_receipts"
     }
   ]
 }

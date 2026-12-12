@@ -116,7 +116,7 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 
 ## 同 home 迁移的复制与切读内核
 
-[测试中的迁移包装](../../IMServer/Tests/IMServerTests/PersistentStoreServiceFixtures.swift)与[持久存储](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/PostgresResourceMigrationStore.swift)已实现以下路径，仍使用纯 storage 协议和身份分配闭包：
+以下记录描述 `10880bdf` 移除前的[持久存储](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/PostgresResourceMigrationStore.swift)和测试，供后续设计参考。当前版本没有这一迁移能力。原实现使用纯 storage 协议和身份分配闭包。
 
 1. 在资源所属数据库内校验维护权限、当前 generation、available 状态与精确源事实。按 operation ID 幂等，持久保存源引用、预分配目标、大小和 SHA-256；同一资源最多一个待复制任务，目标 binding 由维护请求明确指定。
 2. 取得有期限的 claim 后离开事务执行 I/O。恢复先 inspect 已登记的目标；不存在才读取原输入并复制。回执必须完整匹配目标身份、大小和摘要，响应丢失也不重新分配对象。
@@ -124,9 +124,9 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 4. 失败保留原意图和两个引用，活跃 claim 的失败采用有界退避；进程丢失后可按过期 claim 恢复。单次恢复入口有 1～100 项上限，并向调用者返回成功/待重试的 operation ID。
 5. `resource_storage_migrations` 中尚未释放的记录参与 readiness 和 GC。复制前、复制期间及切读后，整资源 GC 和直接 purge 都拒绝删除它。直接 purge 在收集引用前取得媒体锁并持久关闭新资源准入，避免检查完任务后又出现新迁移。缺失旧 binding 不能被新默认替代。
 
-**当前仍是维护内核阶段。** 尚未装配运营入口和定时恢复；未提供旧位置释放或迁移取消 API。`switched` 只代表新副本已核验并成为读取位置，旧副本继续保留，相关资源不能回收。这是等待后续排空合同的中间状态，不能当成可上线的完整迁移/空间回收方案。剩余工作包括签发批次保护、晚签发、在途读取/处理/导入保护的统一核对、持久退役与取消清理、旧配置退休、维护审计、指标和跨 owner 公平调度。generation 或维护权限失效后的保留任务，也需要该运维恢复/关闭流程处理。
+**原实现只覆盖维护内核。** 未装配运营入口和定时恢复；未提供旧位置释放或迁移取消 API。`switched` 只代表新副本已核验并成为读取位置，旧副本继续保留，相关资源不能回收。这是等待后续排空合同的中间状态，不能当成可上线的完整迁移/空间回收方案。剩余工作包括签发批次保护、晚签发、在途读取/处理/导入保护的统一核对、持久退役与取消清理、旧配置退休、维护审计、指标和跨 owner 公平调度。generation 或维护权限失效后的保留任务，也需要该运维恢复/关闭流程处理。
 
-[真实 PostgreSQL 迁移测试](../../IMServer/Tests/IMServerTests/ResourceMigrationPostgresTests.swift)已经覆盖原图和变体复制、幂等、目标身份冲突、源/目标配置保留、未知写入恢复、迟到任务、错误回执、权限和 generation 栅栏、回收保留及 purge 后拒绝新准入。旧位置释放和生产分发并未由这些测试证明。
+[真实 PostgreSQL 迁移测试](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMServer/Tests/IMServerTests/ResourceMigrationPostgresTests.swift)曾覆盖原图和变体复制、幂等、目标身份冲突、源/目标配置保留、未知写入恢复、迟到任务、错误回执、权限和 generation 栅栏、回收保留及 purge 后拒绝新准入。旧位置释放和生产分发并未由这些测试证明。
 
 ## 原生真实链路验收
 

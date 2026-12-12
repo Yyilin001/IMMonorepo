@@ -34,7 +34,12 @@ public struct ClientGroupEventTailPage: Equatable, Sendable {
         hasOlder: Bool,
         logTrimmedThroughRoomSequence: UInt64 = 0
     ) throws {
-        guard zip(events, events.dropFirst()).allSatisfy({ $0.roomSequence < $1.roomSequence }) else {
+        guard headRoomSequence <= UInt64(Int64.max),
+              logTrimmedThroughRoomSequence <= headRoomSequence,
+              oldestReturnedSequence <= newestReturnedSequence, newestReturnedSequence <= headRoomSequence,
+              (oldestReturnedSequence == 0) == (newestReturnedSequence == 0),
+              oldestReturnedSequence > 0 || (events.isEmpty && !hasOlder),
+              zip(events, events.dropFirst()).allSatisfy({ $0.roomSequence < $1.roomSequence }) else {
             throw ClientSyncError.invalidRecordOrdering
         }
         if let first = events.first, oldestReturnedSequence > 0, first.roomSequence < oldestReturnedSequence {
@@ -59,6 +64,8 @@ public struct GroupEventTailApplyResult: Equatable, Sendable {
     public let remainingGaps: [RoomEventGap]
     public let appliedContinuousCursor: UInt64
     public let tailAppliedCursor: UInt64
+    /// Largest observed head, including events not covered by this page.
+    public let targetHead: UInt64
     public let historyIncomplete: Bool
 
     public init(
@@ -66,12 +73,14 @@ public struct GroupEventTailApplyResult: Equatable, Sendable {
         remainingGaps: [RoomEventGap],
         appliedContinuousCursor: UInt64,
         tailAppliedCursor: UInt64,
-        historyIncomplete: Bool
+        historyIncomplete: Bool,
+        targetHead: UInt64? = nil
     ) {
         self.appliedEventCount = appliedEventCount
         self.remainingGaps = remainingGaps
         self.appliedContinuousCursor = appliedContinuousCursor
         self.tailAppliedCursor = tailAppliedCursor
+        self.targetHead = targetHead ?? tailAppliedCursor
         self.historyIncomplete = historyIncomplete
     }
 }
@@ -135,10 +144,11 @@ extension GRDBLocalSyncStore {
             let priorIncomplete = (cursorRow?["history_incomplete"] as Int64? ?? 0) != 0
 
             let priorTailRow = try Row.fetchOne(
-                try db.cachedStatement(sql: "SELECT tail_applied_room_sequence FROM room_event_tail_cursors WHERE room_id = ?"),
+                try db.cachedStatement(sql: "SELECT tail_applied_room_sequence, observed_head FROM room_event_tail_cursors WHERE room_id = ?"),
                 arguments: [page.roomID.rawValue]
             )
             let priorTail = try priorTailRow.map { try Self.storageUnsigned($0, column: "tail_applied_room_sequence") } ?? 0
+            let priorHead = try priorTailRow.map { try Self.storageUnsigned($0, column: "observed_head") } ?? 0
 
             var insertedEvents = 0
             for event in page.events {
@@ -178,8 +188,8 @@ extension GRDBLocalSyncStore {
             let historyIncomplete = priorIncomplete || (trimmedThrough > continuousCursor)
 
             let existingHigh = max(continuousCursor, priorTail)
-            let pageOldest = page.oldestReturnedSequence > 0 ? page.oldestReturnedSequence : (page.events.first?.roomSequence ?? 0)
-            let pageNewest = page.newestReturnedSequence > 0 ? page.newestReturnedSequence : (page.events.last?.roomSequence ?? 0)
+            let pageOldest = page.oldestReturnedSequence
+            let pageNewest = page.newestReturnedSequence
 
             // 1) 若本页尾部跨越了当前已覆盖最高位，为中间未拉取区间登记新空洞
             if pageOldest > existingHigh + 1 {
@@ -192,18 +202,10 @@ extension GRDBLocalSyncStore {
 
             // 2) 从现有空洞中扣除本页已覆盖的区间
             if pageOldest > 0 && pageNewest >= pageOldest {
-                let effectiveStart = page.hasOlder ? pageOldest : 1
                 try Self.subtractCoveredRangeFromGaps(
                     roomID: page.roomID,
-                    coveredStart: effectiveStart,
+                    coveredStart: pageOldest,
                     coveredEnd: pageNewest,
-                    db: db
-                )
-            } else if !page.hasOlder && page.headRoomSequence > 0 {
-                try Self.subtractCoveredRangeFromGaps(
-                    roomID: page.roomID,
-                    coveredStart: 1,
-                    coveredEnd: page.headRoomSequence,
                     db: db
                 )
             }
@@ -219,7 +221,10 @@ extension GRDBLocalSyncStore {
             }
 
             let remainingGaps = try Self.readRoomEventGaps(roomID: page.roomID, db: db)
-            let nextTail = max(existingHigh, max(pageNewest, page.headRoomSequence))
+            // An older page is bounded by 'before'. The current room head may have grown
+            // since the first tail pull, even when this page closes the last historical gap.
+            let nextTail = max(existingHigh, pageNewest, trimmedThrough)
+            let targetHead = max(priorHead, page.headRoomSequence, nextTail)
 
             let nextContinuous: UInt64
             let finalTail: UInt64
@@ -229,18 +234,21 @@ extension GRDBLocalSyncStore {
                 finalTail = nextContinuous
                 try db.cachedStatement(sql: "DELETE FROM room_event_tail_cursors WHERE room_id = ?")
                     .execute(arguments: [page.roomID.rawValue])
+                try Self.retainTailCatchUp(roomID: page.roomID, through: nextContinuous, target: targetHead, db: db)
             } else {
                 nextContinuous = continuousCursor
                 finalTail = nextTail
                 try db.cachedStatement(sql: """
-                    INSERT INTO room_event_tail_cursors (room_id, tail_applied_room_sequence, updated_at)
-                    VALUES (?, ?, ?)
+                    INSERT INTO room_event_tail_cursors (room_id, tail_applied_room_sequence, observed_head, updated_at)
+                    VALUES (?, ?, ?, ?)
                     ON CONFLICT(room_id) DO UPDATE SET
                         tail_applied_room_sequence = MAX(room_event_tail_cursors.tail_applied_room_sequence, excluded.tail_applied_room_sequence),
+                        observed_head = excluded.observed_head,
                         updated_at = excluded.updated_at
                     """).execute(arguments: [
                         page.roomID.rawValue,
                         try Self.storageInteger(finalTail),
+                        try Self.storageInteger(targetHead),
                         Date().timeIntervalSince1970
                     ])
             }
@@ -265,9 +273,18 @@ extension GRDBLocalSyncStore {
                 remainingGaps: remainingGaps,
                 appliedContinuousCursor: nextContinuous,
                 tailAppliedCursor: finalTail,
-                historyIncomplete: historyIncomplete
+                historyIncomplete: historyIncomplete,
+                targetHead: targetHead
             )
         }
+    }
+
+    static func retainTailCatchUp(roomID: RoomID, through: UInt64, target: UInt64, db: Database) throws {
+        guard target > through else { return }
+        try enqueueRoomRecovery(roomID: roomID, head: target, priority: 1, now: .now, db: db)
+        // Even large rooms need the observed suffix after an interrupted foreground pull.
+        try db.execute(sql: "UPDATE room_recovery_work SET tail_target = MAX(tail_target, ?) WHERE room_id = ?",
+                       arguments: [try storageInteger(target), roomID.rawValue])
     }
 
     static func readRoomEventGaps(roomID: RoomID, db: Database) throws -> [RoomEventGap] {

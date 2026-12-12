@@ -8,7 +8,7 @@ public struct OSSUploadTransport: BackgroundUploadTransport {
     let client: OSSClient
     public init(client: OSSClient) { self.client = client }
 
-    private func key(_ mediaID: MediaID) -> String {
+    func key(_ mediaID: MediaID) -> String {
         client.configuration.prefix + "uploads/" + mediaID.description
     }
     public func plan(mode: ResourceTransferMode, mediaID: MediaID, contentType: String, byteCount: Int64,
@@ -21,11 +21,12 @@ public struct OSSUploadTransport: BackgroundUploadTransport {
             expiresAt: expiresAt, expectedByteCount: byteCount, checksum: checksum)
     }
 
-    func signedPut(key: String, contentType: String, byteCount: Int64, expiresAt: Date) async throws -> (url: URL, headers: [ResourceTransferHeader]) {
-        let headers = ["content-type": contentType, "x-oss-forbid-overwrite": "true", "x-oss-object-acl": "private"]
+    func signedPut(key: String, contentType: String, byteCount: Int64, expiresAt: Date, checksum: ResourceChecksum? = nil) async throws -> (url: URL, headers: [ResourceTransferHeader]) {
+        var headers = ["content-type": contentType, "x-oss-forbid-overwrite": "true", "x-oss-object-acl": "private"]
+        if let checksum { headers["x-oss-meta-im-sha256"] = checksum.value }
         var signedHeaders = headers
         signedHeaders["content-length"] = String(byteCount)
-        let url = try await client.signer().presignedURL(endpoint: client.configuration.endpoint,
+        let url = try await client.signer().presignedURL(endpoint: client.configuration.clientEndpoint,
             method: "PUT", key: key, headers: signedHeaders, additionalHeaders: ["content-length"],
             now: Date(), expiresAt: expiresAt)
         return (url, try headers.sorted { $0.key < $1.key }.map { try .init(name: $0.key, value: $0.value) })
@@ -67,4 +68,14 @@ public struct OSSUploadTransport: BackgroundUploadTransport {
         } catch { await file.remove(); throw error }
     }
     public func abort(mediaID: MediaID) async throws { try await client.tombstone(key: key(mediaID)) }
+}
+
+extension OSSObjectStorage: DirectPreviewUploading {
+    public func previewPlan(_ reference: StoredObjectReference, part: ResourcePreviewManifest.Part,
+                            expiresAt: Date) async throws -> ResourceTransferPlan {
+        let signed = try await OSSUploadTransport(client: client).signedPut(key: key(reference), contentType: "image/jpeg",
+            byteCount: part.byteCount, expiresAt: expiresAt, checksum: part.checksum)
+        return try .init(mode: .httpPut, url: signed.url, headers: signed.headers, expiresAt: expiresAt,
+                         expectedByteCount: part.byteCount, checksum: part.checksum)
+    }
 }

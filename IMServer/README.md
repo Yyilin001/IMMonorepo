@@ -27,13 +27,13 @@
 ./scripts/check_runtime_env_examples.sh
 ```
 
-## 单活 Room Core 部署
+## 按分片单活的 Room Core 部署
 
-服务运行时只支持一个固定的 Room Core。接入 Gateway 可以独立部署并扩容。旧的多 Room Host 配置、Placement/Host Supervisor 可执行产品和房间分区转移命令已退役。历史集群诊断需使用对应的旧源码版本。
+每个房间分片固定归属一个 Core。同一 Core 可托管多个分片，多个 Core 的分片集合必须互斥并覆盖已配置的房间存储。所有进程使用一致的分片、用户桶、服务身份和存储映射。`singleCore` 对每个房间分片执行单写入者约束。接入 Gateway 可独立扩容，加入发现名单只改变连通性，无法取得房间写入权或实时分区租约。
 
-实时分区也由这个 Core 独占。Gateway 的发现、上线或掉线只影响连通性，不会授予或续期 Core 的服务资格。分区投递仍受 PostgreSQL 租约期限限制。进程资格一旦撤销，只能由取得新写入代次的 Core 重新提供服务。
+每个分片的写入代次和租约由该分片所在 PostgreSQL 主库维护。同一 Host 的所有分片共用一条到指定 Gateway 实例的房间投递会话。房间引用按激活标记区分，单个房间正常退订不会关闭其他分片的投递。未确认的授权撤销仍会使整个会话失效，各房间需重新建立基线。
 
-用一个 `IMServerApp` 进程同时运行 TCP Gateway 和 Room Core。Room、用户和控制存储共用一个 PostgreSQL database 的 `im` schema。所有进程使用相同的 Room、用户存储 ID，业务侧只配置一个 Room 存储和一个用户存储。按上文安装当前 schema，再安装实时 journal。
+以下示例在同一个 `IMServerApp` 进程中运行 TCP Gateway 和 Room Core，房间、用户和控制存储共用一个 PostgreSQL 数据库的 `im` schema。先安装当前 schema，再安装实时 journal 和房间投递 publication。
 
 ```sh
 bash IM/scripts/install_realtime_journal.sh -- "$IM_DATABASE_URL"
@@ -47,11 +47,15 @@ python3 IM/scripts/prepare_room_actor_configuration.py \
   --shards rooms-primary --user-buckets users-primary
 ```
 
-首次部署时为 `IM_DEPLOYMENT_UUID` 生成并保存一个 UUID，后续生成配置时沿用该值和 Core 名称，以保留数据库记录的 Core 逻辑身份。每个进程只挂载自己的凭据目录。配置 Gateway 的 `IM_GATEWAY_NODE_ID=gateway`，Room 创建池为 `rooms-primary`，用户写入桶为 `users-primary`。空库按部署容量预置 `rooms-primary` 的准入租约。Room、用户和控制存储使用同一个主库。数据库总连接预算为 Core 权限会话和 CDC 连接各留一条连接。
+首次部署时为 `IM_DEPLOYMENT_UUID` 生成并保存一个 UUID，后续生成配置时沿用该值和 Core 名称，以保留数据库记录的 Core 逻辑身份。每个进程只挂载自己的凭据目录。配置 Gateway 的 `IM_GATEWAY_NODE_ID=gateway`，Room 创建池为 `rooms-primary`，用户写入桶为 `users-primary`。空库按部署容量预置 `rooms-primary` 的准入租约。在连接预算中为每个托管分片预留独立的写入权会话，为每个房间源库预留 CDC 连接。
 
-主库启用 `wal_level=logical`，为 `im_room_dispatch` 保留一个逻辑 slot 和一个 WAL sender。Core 可通过 `IM_ROOM_CDC_DATABASE_URL` 使用单独的 `REPLICATION` 登录角色。该角色需能连接同一主库并读取 `im.room_dispatch_cdc_checkpoint`，普通 SQL 账号继续负责业务数据和投递游标。复制 URL 默认使用 `sslmode=verify-full`，本地无 TLS 环境显式设置 `sslmode=disable`。WAL 留存、积压排查和 slot 重建见[投递运维手册](../IM/docs/10-operations/push-wake-notifications-runbook.md)。
+### 房间投递与 CDC 恢复
 
-生成的 `singleCore` 文档固定一个 Core，并包含各调用方的 mTLS 身份。调用方在固定地址验证 Core 的当前进程身份。收件游标和同步数据保存在主库。
+主库启用 `wal_level=logical`，为 `im_room_dispatch` 保留一个逻辑 slot 和一个 WAL sender。Core 可通过 `IM_ROOM_CDC_DATABASE_URL` 使用单独的 `REPLICATION` 登录角色。该角色需能连接同一主库并读取 `im.room_dispatch_cdc_checkpoint`，普通 SQL 账号继续负责业务数据和投递游标。复制 URL 默认使用 `sslmode=verify-full`，本地无 TLS 环境显式设置 `sslmode=disable`。
+
+在房间源库检查 `pg_replication_slots` 中 `im_room_dispatch` 的 `database`、`plugin`、`active`、`wal_status` 和 `restart_lsn`，监控滞留 WAL 与磁盘余量。核对 `im.room_dispatch_cdc_checkpoint` 的源身份和快照位置。若槽仍被占用、属于其他库、插件不是 `pgoutput` 或源身份不一致，先排查错误连接和重复消费者，保留现场。
+
+槽丢失、WAL 已失效或快照未完成时，[恢复器](Sources/IMServerInfrastructure/PostgresRoomCDCRecovery.swift)会在确认来源和槽归属后按一致性快照重建房间水位，再恢复增量读取。恢复中断后会重新取快照。不要手动推进确认位置。恢复后检查积压是否下降，使用收件设备核对房间游标和正文补拉。
 
 ### 单台独立接入 Gateway
 
@@ -70,7 +74,7 @@ python3 IM/scripts/prepare_room_actor_configuration.py \
 
 ### 增加接入 Gateway
 
-独立部署 Core 时，配置中的唯一 `--host` 指向该 Core，每台接入节点使用各自的 `--gateway`。已有 TCP 连接继续由原 Gateway 持有，负载均衡器将新连接分给就绪的节点。扩容前后应看到相同的 Core 写入代次和实例标记，房间仍归原 Core。
+在上述单分片示例中，`--host` 指向该 Core，每台接入节点使用各自的 `--gateway`。已有 TCP 连接继续由原 Gateway 持有，负载均衡器将新连接分给就绪的节点。扩容前后应看到相同的 Core 写入代次和实例标记，房间仍归原 Core。
 
 以下示例给上一节的单台独立接入部署新增 `gateway-2`。先让现有节点能通过内部 DNS 解析它的地址。在保管完整私有部署目录的主机上运行配置工具，列出原有 Core、所有调用方、所有已登记的 Gateway，再追加新节点。沿用首次部署的存储 ID、策略分区数、房间容量和进程内凭据挂载路径。
 
@@ -91,26 +95,23 @@ python3 IM/scripts/prepare_room_actor_configuration.py \
 
 热更新支持追加接入节点。替换既有节点的身份或地址、轮换证书或替换 Core，需单独安排部署。
 
+如需更新发现地址，可将 `IM_CLUSTER_DISCOVERY_PEERS_FILE` 指向本地 JSON 文件。应用装配层在发现轮询时读取不超过 1 MiB 的 `[RoomDiscoveryPeer]`，要求 1 至 64 个不重复的 Host。托管房间的进程会排除自身。文件读取或校验失败时继续使用已接受的名单。发现地址不会改变启动配置中的信任身份和分片授权。
+
 ### Core 停机和异常恢复
 
-正常替换 Core 时，给持有房间写入权的进程发 TERM，等待进程和业务 SQL 全部退出。成功排空后 Core 会清除当前标记，后续进程使用递增的 epoch。异常退出或 PG 权限会话断开时，数据库保留旧进程标记并阻止新 Core 接管。
-
-崩溃恢复前，先确认旧进程退出且不会被编排器重拉，再确认主库已无该进程的 SQL 会话。旧进程的标记来自 `im.room_core_writer.incarnation`，会话的 `application_name` 为 `imva:` 加去掉连字符的小写 UUID。用有写权限的维护会话执行以下事务，绑定已排除的 UUID。只在返回一行且提交成功后启动新的 Core。
+在每个受影响房间分片的主库分别检查写入者。下面的只读查询使用示例分片 `rooms-primary`。记录替换前的 `host_id`、`incarnation`、`epoch`、控制连接和租约到期时间。
 
 ```sql
-BEGIN;
-SELECT pg_advisory_xact_lock(1229805106, 1);
-UPDATE im.room_core_writer
-   SET incarnation = NULL
- WHERE singleton AND incarnation = :'excluded_incarnation'::uuid
-   AND NOT EXISTS (
-       SELECT 1 FROM pg_stat_activity
-       WHERE datname = current_database()
-         AND application_name = 'imva:' || replace(incarnation::text, '-', '')
-   )
-RETURNING epoch;
-COMMIT;
+SELECT room_shard_id, host_id, incarnation, epoch, backend_pid, backend_start,
+       lease_expires_at, clock_timestamp() AS observed_at
+  FROM im.room_core_writer
+ WHERE room_shard_id = 'rooms-primary';
 ```
+
+- 正常替换时，先将旧进程从接入流量中摘除，再发 TERM，等待其排空业务 SQL 并退出。确认对应分片的写入者、后端与租约字段已一并清空，`epoch` 保留，随后启动新进程。
+- 短暂丢失控制连接时，原实例会尝试恢复。遇到 `writerAlreadyRunning`，先确认是否仍有健康实例在续租。默认租约 15 秒，每 5 秒续租。以主库时钟和实际租约为准。
+- 异常退出时，阻止原实例被重复拉起。使用原部署身份启动替代进程，由[分片写入权管理器](Sources/IMServerApp/GatewaySingleRoomCoreAuthority.swift)验证过期条件、处理遗留连接并获取分片锁。禁止手工修改写入者行、猜测 advisory lock 编号或越过租约强行接管。
+- 恢复后确认新进程的 `incarnation` 已变化、`epoch` 已递增、租约持续更新，且未受影响的分片仍由原实例持有。以原客户端消息 ID 重试未确认发送，核对返回的消息 ID、房间序列和收件端内容，确认没有重复落库。
 
 性能对照使用[改造前基线](../IM/docs/09-capacity/single-room-core-baseline.md)。原生测试工具的 `--single-core --dedicated-room-core --nodes 2 --kind candidate --allow-small-canary` 参数可验证独立 Core 与双 Gateway 收发。
 

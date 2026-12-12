@@ -1136,7 +1136,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let inbox = PostgresForwardInboxStore(database: targetDB)
             try await inbox.receive(export, now: now)
             let importer = try PostgresForwardMediaImportStore(database: targetDB, temporaryLifetime: 2)
-            let copier = try ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer, registry: resource.registry, maximumBytes: scenario == "size" ? Int64(bytes.count - 1) : 64 * 1_024 * 1_024, allocate: { _ in try resource.storage.allocate() }, now: { now })
+            let copier = try ResourceForwardMediaCopier(sourceDatabases: ["room-a": sourceDB], target: importer, registry: resource.registry, maximumBytes: scenario == "size" ? Int64(bytes.count - 1) : 64 * 1_024 * 1_024, allocate: { _ in try resource.storage.allocate() }, now: { now })
             let scanner = PlacementMediaScanner(database: targetDB, registry: resource.registry, scanner: LocalResourceScanner())
             let write = PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
                 store: PostgresRoomWriteStore(database: targetDB), shardID: "room-b", epoch: 0)

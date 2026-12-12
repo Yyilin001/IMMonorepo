@@ -242,6 +242,10 @@ private actor RevokingUploadPort: ResourceLifecyclePort {
                 expiresAt: Date, now: Date) async throws -> ResourceUploadSnapshot {
         throw ResourceProviderError.unsupportedCapability
     }
+    func uploadUsage(session: UUID, actor: UUID, device: UUID) async throws -> ResourceUsage {
+        readCount += 1
+        return snapshot.request.usage
+    }
     func upload(session: UUID, actor: UUID, device: UUID) async throws -> ResourceUploadSnapshot {
         readCount += 1
         if readCount == 3 {

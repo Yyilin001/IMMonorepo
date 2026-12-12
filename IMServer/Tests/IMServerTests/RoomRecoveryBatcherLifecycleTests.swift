@@ -162,7 +162,7 @@ struct RoomRecoveryBatcherLifecycleTests {
             activationEpoch: try .init(1), host: .init(hostID: try .init("budget-host"), incarnationID: UUID()))
         let viewer = UserID(uuid: UUID()), other = UserID(uuid: UUID())
         let state = RoomStateReadResult.state(try .init(roomID: token.roomID, ownerEpoch: 0,
-            viewerMembershipRevision: 1, head: 0, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0))
+            viewerMembershipRevision: 1, head: 0, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0))
         let count = perPairFailure ? 2 : 5
         let batcher = HostRoomRecoveryQueryBatcher(configuration: try .init(maximumItems: count,
             maximumResponseBytes: perPairFailure ? 4096 : 1024), executeStates: { turns in

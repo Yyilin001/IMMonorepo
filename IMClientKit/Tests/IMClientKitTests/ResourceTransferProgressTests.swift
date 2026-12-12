@@ -95,7 +95,7 @@ extension ResourceTransferProgressTests {
         let input = request
         let upload = Task {
             try await ResourceTransferProgressScope.$reporter.withValue(reporter) {
-                try await BoundedFileUpload(session: session).send(input, file: file, deadline: .now.advanced(by: .seconds(10)))
+                try await BoundedFileUpload(session: session).send(input, source: .file(file), deadline: .now.advanced(by: .seconds(10)))
             }
         }
         do {

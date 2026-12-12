@@ -166,3 +166,84 @@ test("只读角色无禁用入口，小屏下仍可查看用户和审计", async
   await page.getByRole("button", { name: "查看相关审计" }).click();
   await expect(page.getByRole("heading", { name: "操作审计" })).toBeVisible();
 });
+
+test("同一标签页切换账号时各自保留待确认操作，迟到的回复不会清除另一个账号的记录", async ({ page }) => {
+  const operations = new Map<string, string>();
+  let username: string | undefined;
+  let releaseFirst!: () => void;
+  const firstResponse = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await page.route("**/admin/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/admin/api", "");
+    const reply = (json: unknown, status = 200) => route.fulfill({ json, status });
+    if (path === "/login") username = request.postDataJSON().username;
+    if (!username) return reply({ code: "unauthorized" }, 401);
+    if (path === "/login" || path === "/session")
+      return reply({ username, role: "operator", expiresAt: new Date(Date.now() + 1800000).toISOString() });
+    if (path === "/logout") {
+      username = undefined;
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/users") return reply([user]);
+    if (path === `/users/${userID}/disable`) {
+      const owner = username;
+      const { operationID, reason } = request.postDataJSON();
+      operations.set(owner, operationID);
+      if (owner === "ops.primary") await firstResponse;
+      return reply({
+        operationID, reason, principal: `admin:${owner}`, action: "account_disable",
+        targetUserID: userID, outcome: owner === "ops.primary" ? "disabled" : "pending",
+      });
+    }
+    return reply({ code: "not_found" }, 404);
+  });
+
+  const switchTo = async (name: string) => {
+    await page.getByRole("button", { name: "退出", exact: true }).click();
+    await page.getByLabel("管理员账号", { exact: true }).fill(name);
+    await page.getByLabel("密码", { exact: true }).fill("browser-test-password");
+    await page.getByRole("button", { name: "登录工作台" }).click();
+    await expect(page.getByRole("heading", { name: "用户管理" })).toBeVisible();
+  };
+  await login(page);
+  await disable(page);
+  await expect.poll(() => operations.size).toBe(1);
+  await switchTo("ops.secondary");
+  await expect(page.getByText("有一项禁用操作需要确认结果")).toHaveCount(0);
+  await disable(page);
+  await expect.poll(() => operations.size).toBe(2);
+  const first = operations.get("ops.primary")!;
+  const second = operations.get("ops.secondary")!;
+  expect(first).not.toEqual(second);
+  await expect(page.getByText(second)).toBeVisible();
+  releaseFirst();
+  await page.reload();
+  await expect(page.getByText(second)).toBeVisible();
+  await switchTo("ops.primary");
+  await expect(page.getByText(first)).toBeVisible();
+  await expect(page.getByText(second)).toHaveCount(0);
+});
+
+test("完成回调只清理匹配的操作编号，并接受服务端大写 UUID", async ({ page }) => {
+  await fixture(page, "operator", true);
+  await login(page);
+  await disable(page);
+  const check = page.getByRole("button", { name: "查询结果", exact: true });
+  await expect(check).toBeEnabled();
+  const pendingID = await page.locator(".ant-alert .mono").innerText();
+  let mismatched = true;
+  await page.route("**/admin/api/audit/*", async (route) => {
+    await route.fulfill({ json: {
+      operationID: mismatched ? "00000000-0000-0000-0000-000000000002" : pendingID.toUpperCase(),
+      principal: "admin:ops.primary", action: "account_disable", targetUserID: userID,
+      reason: "policy_enforcement", outcome: "disabled",
+    } });
+  });
+  await check.click();
+  await expect(page.getByText("返回的审计记录与原操作不符，请核对操作编号。")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(pendingID)).toBeVisible();
+  mismatched = false;
+  await check.click();
+  await expect(page.getByText("有一项禁用操作需要确认结果")).toHaveCount(0);
+});

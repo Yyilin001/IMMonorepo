@@ -27,7 +27,6 @@ def main():
                         help='Override the static ordinary private-message batch limit on this isolated Gateway.')
     parser.add_argument('--check',action='store_true',help='Check dependencies without starting processes or creating configuration.')
     parser.add_argument('--hold-seconds',type=int,default=0,help='Keep only this isolated stack alive for an additional test window (max 900s).')
-    parser.add_argument('--author-presentations',action='store_true',help='Enable negotiated author presentation streams only in this isolated gateway.')
     parser.add_argument('--resource-part-uploads',action='store_true',help='Permit up to 8 MiB only on this isolated edge local-media PUT route for real multipart tests.')
     parser.add_argument('--two-install-ui',action='store_true',help='Run the existing real two-install App scenario against this disposable native stack.')
     parser.add_argument('--multi-device-ui',action='store_true',help='Run real same-account multi-device App stages and owned Operator snapshot reset.')
@@ -123,7 +122,6 @@ def main():
                 IM_TLS_CERTIFICATE_CHAIN_PATH=str(cert),IM_TLS_PRIVATE_KEY_PATH=str(key),IM_METRICS_PORT=str(ports['metrics']))
             if service == 'gateway' and args.cross_room_limit is not None:
                 values['IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT'] = str(args.cross_room_limit)
-            if service == 'gateway' and args.author_presentations:
             return values
         account_env=environment('account')
         def spawn(name,binary,env):
@@ -303,7 +301,7 @@ def main():
             def core_epoch():
                 return int(run([PG/'psql', '-XAt', '-h', '127.0.0.1', '-p', ports['pg'],
                     '-U', 'im_e2e', '-d', 'im_e2e', '-c',
-                    'SELECT epoch FROM im.room_core_writer WHERE singleton AND incarnation IS NOT NULL'],
+                    "SELECT epoch FROM im.room_core_writer WHERE room_shard_id = 'rooms-primary' AND incarnation IS NOT NULL"],
                     timeout=10).stdout)
             old_epoch = core_epoch()
             gateway_process.terminate()

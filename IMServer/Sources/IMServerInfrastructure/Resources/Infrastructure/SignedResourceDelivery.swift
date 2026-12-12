@@ -5,8 +5,8 @@ import Foundation
 import IMCore
 import Synchronization
 
-/// Authenticates before every cache lookup. Capabilities are encrypted, so internal placement
-/// handles never leak into client-visible object paths. Shared cache keys exclude actor/token.
+/// OSS signs an exact immutable key for direct client GET. Local proxy
+/// capabilities are authenticated before every cache lookup.
 public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
     private let registry:ResourceStorageRegistry
     private let baseURL:URL
@@ -35,13 +35,19 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         let instant=now()
         guard request.expiresAt>instant,request.expiresAt<=instant.addingTimeInterval(120),request.facts.byteCount<=maximumObjectBytes
         else { throw ResourceProviderError.preconditionFailed }
-        _ = try registry.storage(for:request.facts.reference.binding)
+        let storage = try registry.storage(for:request.facts.reference.binding)
         let checksum = try ResourceChecksum(value: request.facts.sha256.map { String(format: "%02x", $0) }.joined())
         let grant: ResourceBackgroundDownloadAuthorization?
         if request.facts.byteCount <= 512 * 1_024 * 1_024, instant.timeIntervalSince1970 > 0 {
             grant = try .init(id: UUID(), expectedByteCount: request.facts.byteCount,
                 checksum: checksum, issuedAt: instant, expiresAt: request.expiresAt)
         } else { grant = nil }
+        if let oss = storage as? OSSObjectStorage {
+            let url = try await oss.client.signer().presignedURL(endpoint: oss.client.configuration.clientEndpoint,
+                method: "GET", key: oss.key(request.facts.reference), now: instant, expiresAt: request.expiresAt)
+            return try .init(mode: .httpGet, url: url, expiresAt: request.expiresAt,
+                expectedByteCount: request.facts.byteCount, checksum: checksum, backgroundDownloadAuthorization: grant)
+        }
         let claims=DeliveryClaims(reference:request.facts.reference,byteCount:request.facts.byteCount,
             sha256:request.facts.sha256,expiresAt:request.expiresAt.timeIntervalSince1970,audience:"resource-bytes-v1",method:"GET",
             backgroundDownloadAuthorization: grant)
@@ -99,25 +105,51 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
             throw error
         }
     }
-    /// Large attachments bypass the small-image cache and stream with bounded memory.
-    /// A permit is retained by the stream and released on EOF, failure or abandonment.
-    public func stream(placementID:UUID,capability:String) async throws -> (byteCount:Int64,etag:String,bytes:ResourceByteStream,close:@Sendable () async -> Void) {
-        let claims=try verify(placementID:placementID,capability:capability)
-        let etag = "\"" + claims.sha256.map { String(format:"%02x",$0) }.joined() + "\""
-        if claims.byteCount <= 512*1_024 {
-            let cached = try await bytes(placementID:placementID,capability:capability)
-            let reader = CachedResourceReader(cached,expiresAt:claims.expiresAt,now:now)
-            return (claims.byteCount, etag, .init { try await reader.next() }, { await reader.close() })
+    public func stream(placementID: UUID, capability: String,
+                       select: @Sendable (Int64, String) -> ResourceResponseRange) async throws -> ResourceByteResponse {
+        let claims = try verify(placementID: placementID, capability: capability)
+        let etag = "\"" + claims.sha256.map { String(format: "%02x", $0) }.joined() + "\""
+        let storage = try registry.storage(for: claims.reference.binding)
+        let full = 0..<claims.byteCount
+        var selection = select(claims.byteCount, etag)
+        let interval: Range<Int64>
+        switch selection {
+        case .unsatisfiable:
+            interval = 0..<0
+        case .full:
+            interval = full
+        case .selected(let lower, let upper):
+            guard lower >= 0, lower < upper, upper <= claims.byteCount else { throw ResourceProviderError.preconditionFailed }
+            // Sequential-only providers return one 200 response instead of reading
+            // and discarding the entire object for each partial request.
+            if claims.byteCount > 512 * 1_024, !(storage is any RangeReadableStorage) {
+                selection = .full
+                interval = full
+            } else {
+                interval = lower..<upper
+            }
+        }
+        if claims.byteCount <= 512 * 1_024 {
+            let cached = try await bytes(placementID: placementID, capability: capability)
+            let part = interval == full ? cached : cached.subdata(in: Int(interval.lowerBound)..<Int(interval.upperBound))
+            let reader = CachedResourceReader(part, expiresAt: claims.expiresAt, now: now)
+            return .init(byteCount: claims.byteCount, etag: etag, range: selection,
+                         bytes: .init { try await reader.next() }, close: { await reader.close() })
         }
         let permit = try streamAdmissions.acquire()
         do {
-            let storage=try registry.storage(for:claims.reference.binding)
-            let facts=try await storage.inspect(claims.reference)
-            guard facts.byteCount==claims.byteCount,facts.sha256==claims.sha256 else { throw ResourceProviderError.integrityMismatch }
-            _ = try verify(placementID:placementID,capability:capability)
-            let input=try await storage.read(claims.reference)
-            let reader=VerifiedResourceReader(input:input,claims:claims,permit:permit,now:now)
-            return (claims.byteCount,etag,.init { try await reader.next() }, { await reader.close() })
+            let facts = try StoredObjectFacts(reference: claims.reference, byteCount: claims.byteCount, sha256: claims.sha256)
+            let input: ResourceByteStream
+            if let storage = storage as? any RangeReadableStorage {
+                input = try await storage.read(facts, range: interval)
+            } else {
+                guard try await storage.inspect(claims.reference) == facts else { throw ResourceProviderError.integrityMismatch }
+                input = interval.isEmpty ? .init { nil } : try await storage.read(claims.reference)
+            }
+            _ = try verify(placementID: placementID, capability: capability)
+            let reader = VerifiedResourceReader(input: input, claims: claims, interval: interval, permit: permit, now: now)
+            return .init(byteCount: claims.byteCount, etag: etag, range: selection,
+                         bytes: .init { try await reader.next() }, close: { await reader.close() })
         } catch { permit.release(); throw error }
     }
     package func originReadCount() -> Int { originReads }
@@ -206,11 +238,14 @@ private actor VerifiedResourceReader {
     let permit:ResourceStreamPermit
     let now:@Sendable () -> Date
     var count:Int64=0
-    var digest=SHA256()
+    let expectedCount: Int64
+    var digest: SHA256?
     var finished=false
     var reading=false
     var closeWaiters:[CheckedContinuation<Void,Never>]=[]
-    init(input:ResourceByteStream,claims:DeliveryClaims,permit:ResourceStreamPermit,now:@escaping @Sendable () -> Date) {
+    init(input:ResourceByteStream,claims:DeliveryClaims,interval:Range<Int64>,permit:ResourceStreamPermit,now:@escaping @Sendable () -> Date) {
+        expectedCount = interval.upperBound - interval.lowerBound
+        digest = expectedCount == claims.byteCount ? SHA256() : nil
         self.input=input;self.claims=claims;self.permit=permit;self.now=now
     }
     /// Close waits for an outstanding storage read instead of releasing its slot early.
@@ -240,11 +275,12 @@ private actor VerifiedResourceReader {
             try Task.checkCancellation()
             guard claims.expiresAt > now().timeIntervalSince1970 else { throw ResourceProviderError.notFound }
             guard let chunk=next else {
-                guard count==claims.byteCount,Data(digest.finalize())==claims.sha256 else { throw ResourceProviderError.integrityMismatch }
+                guard count == expectedCount else { throw ResourceProviderError.integrityMismatch }
+                if let digest, Data(digest.finalize()) != claims.sha256 { throw ResourceProviderError.integrityMismatch }
                 finished=true;permit.release();return nil
             }
-            guard Int64(chunk.count)<=claims.byteCount-count else { throw ResourceProviderError.integrityMismatch }
-            count += Int64(chunk.count);digest.update(data:chunk)
+            guard !chunk.isEmpty, Int64(chunk.count)<=expectedCount-count else { throw ResourceProviderError.integrityMismatch }
+            count += Int64(chunk.count);digest?.update(data:chunk)
             return chunk
         } catch { finished=true;permit.release();throw error }
     }

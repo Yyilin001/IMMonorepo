@@ -15,6 +15,7 @@ fi
 python3 "${repo_root}/scripts/check_swift_vendors.py"
 python3 "${repo_root}/scripts/check_server_boundaries.py"
 python3 "${repo_root}/scripts/check_actor_serialization_boundaries.py"
+python3 "${repo_root}/scripts/check_virtual_actor_inventory.py"
 python3 "${repo_root}/IMServer/Protocol/generate_actor_rpc.py" --check
 python3 "${repo_root}/scripts/test_protocol_documentation.py"
 

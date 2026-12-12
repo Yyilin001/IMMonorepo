@@ -67,8 +67,6 @@ CREATE TABLE IF NOT EXISTS im.realtime_device_control_versions (
  updated_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(user_id,device_id)
 );
-ALTER TABLE im.realtime_device_control_versions
- ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS realtime_device_control_versions_updated_at_idx
  ON im.realtime_device_control_versions(updated_at,user_id,device_id);
 -- Low byte of FNV-1a is sufficient modulo 256; lengths remain big endian.

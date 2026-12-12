@@ -316,11 +316,29 @@ public struct PostgresPushNotificationResolver: PushNotificationContentResolving
     }
 }
 
-let accountUnreadBadgeCountCap = 500
+let accountUnreadBadgeCountCap = RoomSynchronizationState.unreadBadgeLimit
 private struct UnreadBadgeCountRow: Decodable { let value: Int64 }
 
-func unreadBadgeCountSQL(userUUID: UUID, now: Date) -> SQLQueryString {
+/// Keep the same indexed, bounded candidate scan for APNs and both owner snapshot queries.
+func unreadMessageRowsSQL(schema: String, room: SQLQueryString, viewer: SQLQueryString,
+                          readThrough: SQLQueryString) -> SQLQueryString {
     """
+    SELECT 1
+    FROM unnest(ARRAY[0::smallint, 1::smallint, 2::smallint, 3::smallint]) AS band
+    JOIN \(unsafeRaw: schema).messages AS m
+      ON (((m.room_sequence / 64) % 4)::smallint) = band
+     AND m.room_id = \(room)
+     AND m.room_sequence > \(readThrough)
+     AND m.withdrawn_at IS NULL
+    WHERE m.sender_user_id <> \(viewer)
+    LIMIT \(bind: accountUnreadBadgeCountCap)
+    """
+}
+
+func unreadBadgeCountSQL(userUUID: UUID, now: Date) -> SQLQueryString {
+    let unread = unreadMessageRowsSQL(schema: "im", room: "eligible_rooms.room_id", viewer: "\(bind: userUUID)",
+                                      readThrough: "eligible_rooms.read_through_sequence")
+    return """
     SELECT COUNT(*)::bigint AS value
     FROM (
         SELECT 1
@@ -344,18 +362,8 @@ func unreadBadgeCountSQL(userUUID: UUID, now: Date) -> SQLQueryString {
               AND (pref.mute_until IS NULL OR pref.mute_until <= \(bind: now))
               AND r.room_sequence > COALESCE(rr.read_through_room_sequence, 0)
         ) AS eligible_rooms
-        CROSS JOIN LATERAL (
-            SELECT 1
-            FROM unnest(ARRAY[0::smallint, 1::smallint, 2::smallint, 3::smallint]) AS band
-            JOIN im.messages AS m
-              ON (((m.room_sequence / 64) % 4)::smallint) = band
-             AND m.room_id = eligible_rooms.room_id
-             AND m.room_sequence > eligible_rooms.read_through_sequence
-             AND m.withdrawn_at IS NULL
-            WHERE m.sender_user_id <> \(bind: userUUID)
-            LIMIT 500
-        ) AS room_unread
-        LIMIT 500
+        CROSS JOIN LATERAL (\(unread)) AS room_unread
+        LIMIT \(bind: accountUnreadBadgeCountCap)
     ) AS bounded_unread
     """
 }

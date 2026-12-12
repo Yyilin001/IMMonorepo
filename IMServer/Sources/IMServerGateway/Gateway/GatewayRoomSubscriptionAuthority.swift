@@ -47,8 +47,24 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
         var active: Set<RoomID> = []
         var retired: Set<RoomID> = []
         var requiresReset = false
+        static let maximumSessions = 128
         var sessions: [ActorHostIdentity: RoomDeliverySessionGate] = [:]
+        // A native disconnect can precede the first room grant. Keep a bounded
+        // replay history independent of the live admission budget. Eviction
+        // never reopens the gate captured by a room or socket projection.
+        var retiredSessions: [RoomDeliverySessionGate] = []
         var closed = false
+
+        mutating func retireSession(_ gate: RoomDeliverySessionGate) {
+            guard sessions.removeValue(forKey: gate.session.host) != nil else { return }
+            gate.retire()
+            if retiredSessions.count == Self.maximumSessions { retiredSessions.removeFirst() }
+            retiredSessions.append(gate)
+        }
+
+        func session(for host: ActorHostIdentity) -> RoomDeliverySessionGate? {
+            sessions[host] ?? retiredSessions.last { $0.session.host == host }
+        }
     }
     private let catalog = Mutex(Catalog())
     fileprivate let connections: RoomSubscriptionConnections
@@ -75,7 +91,7 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
     private func room(_ id: RoomID) -> RoomSubscriptionActor? { catalog.withLock { $0.closed ? nil : $0.rooms[id] } }
     public func sessionGate(_ session: RoomDeliverySession, serviceID: String) -> RoomDeliverySessionGate? {
         catalog.withLock { value in
-            guard !value.closed, let gate = value.sessions[session.host], gate.session == session,
+            guard !value.closed, let gate = value.session(for: session.host), gate.session == session,
                   gate.serviceID == serviceID else { return nil }
             return gate
         }
@@ -102,7 +118,7 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
         guard (try? pulse.session.validate()) != nil, pulse.sequence > 0, !serviceID.isEmpty else { return .stale }
         return catalog.withLock { value in
             guard !value.closed else { return .stale }
-            let old = value.sessions[pulse.session.host]
+            let old = value.session(for: pulse.session.host)
             switch pulse.kind {
             case .open:
                 if let old {
@@ -111,13 +127,19 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
                         return old.isReady() ? .accepted : .resetRequired
                     }
                     guard pulse.session.generation > old.session.generation else { return .stale }
+                }
+                guard value.sessions[pulse.session.host] != nil || value.sessions.count < Catalog.maximumSessions else {
+                    return .stale
+                }
+                if let old {
                     old.retire()
-                } else if value.sessions.count >= 128 { return .stale }
+                    value.retiredSessions.removeAll { $0 === old }
+                }
                 value.sessions[pulse.session.host] = .init(session: pulse.session, serviceID: serviceID)
                 return .accepted
             case .retire:
                 guard let old, old.session == pulse.session, old.serviceID == serviceID else { return .stale }
-                old.retire(); return .accepted
+                value.retireSession(old); return .accepted
             }
         }
     }
@@ -128,7 +150,9 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
         guard !serviceID.isEmpty, serviceID.utf8.count <= 128 else { return rejectInstallation(.installInvalidService) }
         let lookup = catalog.withLock { value -> InstallationSession in
             guard !value.closed else { return .refused(.installCatalogClosed) }
-            guard let gate = value.sessions[session.host] else { return .refused(.installSessionMissing) }
+            // A retired gate is known but permanently unready. Preserve that
+            // distinction until a successor replaces it or replay history expires.
+            guard let gate = value.session(for: session.host) else { return .refused(.installSessionMissing) }
             guard gate.serviceID == serviceID else { return .refused(.installSessionServiceMismatch) }
             guard gate.session == session else { return .refused(.installSessionReplaced) }
             return .gate(gate)

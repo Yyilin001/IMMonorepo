@@ -477,6 +477,9 @@ extension GRDBLocalSyncStore {
               AND predecessor.scheduling_state<>'finished'
               AND NOT (work.operation_kind='sendMessage' AND predecessor.operation_kind='sendMessage'
                        AND predecessor.scheduling_state='needsAttention'))
+        AND (work.operation_kind<>'sendMessage' OR work.submission_started=1
+             OR NOT EXISTS (SELECT 1 FROM send_intents s WHERE s.intent_id=work.intent_id
+                            AND NOT \(textOrderAllowsHandoff)))
         """
     static let operationDependencyPredicate = """
         NOT EXISTS(SELECT 1 FROM operation_dependencies dependency

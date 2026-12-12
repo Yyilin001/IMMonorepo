@@ -843,6 +843,38 @@ struct GatewayDomainCommandHandlerTests {
         #expect(await store.calls == 3)
     }
 
+    @Test("tail pages preserve the scanned edges after membership filtering", arguments: [false, true])
+    func filteredTailCoverage(truncate: Bool) async throws {
+        let fixture = try GatewayDomainFixture()
+        let room = fixture.roomID
+        let entries = try (2...9).map { value in
+            let sequence = UInt64(value)
+            return try GroupEventLogEntry(sourceEventID: .init(uuid: UUID()), roomSequence: sequence,
+                projectionKind: "message", payload: TestWirePayloads.roomAcceptedData(
+                    roomID: room.uuidValue!, roomSequence: sequence, text: String(repeating: "x", count: 700)))
+        }
+        let store = try GatewaySizedGroupEventLogStore(
+            page: .init(roomID: room, events: entries, nextRoomSequence: 10, hasMore: false),
+            tail: .init(roomID: room, events: entries, oldestReturnedSequence: 1, newestReturnedSequence: 10,
+                        headRoomSequence: 12, hasOlder: false, logTrimmedThroughRoomSequence: 0))
+        let handler = makeGatewayDomainCommandHandler(groupEventLog: .init(store: store), sync: fixture.syncService(),
+                                                       maximumGroupEventPagePayloadBytes: truncate ? 2_048 : 16_384)
+        var request = IMEnvelope()
+        request.groupEventTailPull.roomID = try room.requireWireBytes()
+        request.groupEventTailPull.beforeRoomSequence = 11
+        request.groupEventTailPull.pageSize = 10
+        let page = try await handler.handle(envelope: request, identity: fixture.identity).groupEventTailPage
+        #expect(page.headRoomSequence == 12 && page.newestReturnedSequence == 10)
+        #expect(page.hasOlder_p == truncate)
+        if truncate {
+            #expect(page.events.count < entries.count)
+            #expect(page.oldestReturnedSequence == page.events.first?.roomSequence)
+        } else {
+            #expect(page.events.count == entries.count)
+            #expect(page.oldestReturnedSequence == 1)
+        }
+    }
+
     @Test("room-log pulls trim a valid page to the exact gateway payload budget")
     func groupEventPullRespectsGatewayPayloadBudget() async throws {
         let fixture = try GatewayDomainFixture()
@@ -1341,6 +1373,11 @@ private actor GatewayGroupEventLogStore: GroupEventLogStore {
 
 private struct GatewaySizedGroupEventLogStore: GroupEventLogStore {
     let page: GroupEventLogPage
+    var tail: GroupEventTailLogPage?
+
+    func pullTail(roomID _: RoomID, actorUserID _: UserID, beforeRoomSequence _: UInt64, pageSize _: Int) async throws -> GroupEventTailLogPage {
+        try #require(tail)
+    }
 
     func pull(roomID _: RoomID, actorUserID _: UserID, afterRoomSequence _: UInt64, pageSize _: Int) async throws -> GroupEventLogPage {
         page

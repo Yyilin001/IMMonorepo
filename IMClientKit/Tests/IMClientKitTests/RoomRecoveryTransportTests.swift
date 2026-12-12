@@ -96,7 +96,7 @@ struct RoomRecoveryTransportTests {
             item.state.viewerMembershipRevision = 1
             item.state.head = 10
             item.state.readThrough = 8
-            item.state.latestOwnMessageSequence = 9
+            item.state.latestOwnMessageSequence = 10
             item.state.unreadCount = corrupt ? 2 : 1
             response.roomSyncStateBatchResult.rooms = [item]
             return response
@@ -107,7 +107,7 @@ struct RoomRecoveryTransportTests {
             }
         } else {
             let expected = try RoomSynchronizationState(roomID: room, ownerEpoch: 0, viewerMembershipRevision: 1,
-                head: 10, trimmedThrough: 0, readThrough: 8, latestOwnMessageSequence: 9)
+                head: 10, trimmedThrough: 0, readThrough: 8, latestOwnMessageSequence: 10, unreadCount: 1)
             #expect(try await transport.roomSyncStates(roomIDs: [room, room])[room] == .state(expected))
         }
     }

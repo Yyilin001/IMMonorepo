@@ -18,7 +18,8 @@ public struct PlacementMediaScanner: MediaScanProvider {
     public func scan(mediaID: MediaID) async throws -> MediaScanResult {
         guard let sql = database as? any SQLDatabase, let id = UUID(uuidString: mediaID.rawValue) else { throw ResourceProviderError.configurationInvalid }
         if let row = try await sql.raw("""
-            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,c.generation,m.content_type,u.request_json::text AS upload_request
+            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,c.generation,m.content_type,u.request_json::text AS upload_request,
+                   EXISTS(SELECT 1 FROM im.resource_forward_outputs o WHERE o.target_media_id=m.media_id) AS forwarded
             FROM im.resource_blob_placements p JOIN im.resource_catalog c ON c.media_id=p.media_id AND c.generation=p.generation
             JOIN im.media_objects m ON m.media_id=c.media_id
             LEFT JOIN im.resource_upload_sessions u ON u.media_id=c.media_id
@@ -27,7 +28,7 @@ public struct PlacementMediaScanner: MediaScanProvider {
             let facts = try row.facts()
             let receipt = try await scanner.scan(facts, storage: registry.storage(for: facts.reference.binding))
             guard receipt.input == facts else { throw ResourceProviderError.integrityMismatch }
-            if receipt.result == .passed, row.contentType.hasPrefix("audio/") || row.contentType.hasPrefix("video/") {
+            if receipt.result == .passed, !row.forwarded, row.contentType.hasPrefix("audio/") || row.contentType.hasPrefix("video/") {
                 let isVideo = row.contentType.hasPrefix("video/")
                 let durationToPersist: Int64?
                 let widthToPersist: Int?
@@ -85,6 +86,9 @@ public struct PlacementMediaPurger: MediaPurgeProvider {
     }
     public func purge(mediaID: MediaID) async throws {
         guard let sql = database as? any SQLDatabase, let id = UUID(uuidString: mediaID.rawValue) else { throw ResourceProviderError.configurationInvalid }
+        if try await sql.raw("SELECT 1 FROM im.resource_catalog WHERE media_id=\(bind: id) AND storage_purged_at IS NOT NULL").first() != nil {
+            return
+        }
         // Fence new migration admission before collecting object identities. The
         // normal GC path already expires media; direct rejected-copy cleanup also
         // needs the same durable closure, not just a transient row lock.
@@ -109,14 +113,22 @@ public struct PlacementMediaPurger: MediaPurgeProvider {
             try await registry.storage(for: reference.binding).delete(reference)
         }
         try await uploads.purge(mediaID: mediaID)
-        try await sql.raw("UPDATE im.resource_blob_placements SET state='deleted' WHERE media_id=\(bind: id)").run()
-        try await sql.raw("UPDATE im.resource_variants SET state='deleted' WHERE media_id=\(bind: id)").run()
+        try await database.transaction { transaction in
+            guard let owner = transaction as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
+            try await owner.raw("UPDATE im.resource_blob_placements SET state='deleted' WHERE media_id=\(bind: id)").run()
+            try await owner.raw("UPDATE im.resource_variants SET state='deleted' WHERE media_id=\(bind: id)").run()
+            try await owner.raw("""
+                UPDATE im.resource_upload_sessions SET staging_cleanup_pending=false,
+                    staging_cleanup_claim_token=NULL,staging_cleanup_lease_expires_at=NULL WHERE media_id=\(bind: id)
+                """).run()
+            try await owner.raw("UPDATE im.resource_catalog SET storage_purged_at=clock_timestamp() WHERE media_id=\(bind: id)").run()
+        }
     }
 }
 private struct PlacementReferenceRow: Decodable { let reference: String }
 private struct PlacementRow: Decodable {
-    let reference: String; let byteCount: Int64; let sha256: Data; let generation: Int64; let contentType: String; let uploadRequest: String?
-    enum CodingKeys: String, CodingKey { case reference,byteCount="byte_count",sha256,generation,contentType="content_type",uploadRequest="upload_request" }
+    let reference: String; let byteCount: Int64; let sha256: Data; let generation: Int64; let contentType: String; let uploadRequest: String?; let forwarded: Bool
+    enum CodingKeys: String, CodingKey { case reference,forwarded,byteCount="byte_count",sha256,generation,contentType="content_type",uploadRequest="upload_request" }
     func facts() throws -> StoredObjectFacts {
         try .init(reference: ServerJSON.decode(StoredObjectReference.self, from: Data(reference.utf8)), byteCount: byteCount, sha256: sha256)
     }

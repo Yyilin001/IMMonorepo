@@ -7,6 +7,7 @@ extension PostgresResourceLifecycleStore: ResourceLifecyclePort {
     public func create(request: ResourceUploadRequest, home: ResourceHome, actor: UserID, device: DeviceID,
                        allocate: @escaping @Sendable () throws -> StoredObjectReference,
                        expiresAt: Date, now: Date) async throws -> ResourceUploadSnapshot {
+        guard request.clientPreviews == nil else { throw ResourceValidationError.invalidUploadRequest }
         let homeKind: String
         let homeID: UUID
         switch home {

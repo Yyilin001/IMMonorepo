@@ -13,6 +13,10 @@ protocol DiscoveredConversationRefreshing: Sendable {
     func refreshDiscoveredConversations(roomIDs: [RoomID]) async throws
 }
 
+protocol AccountUnreadBadgeReading: Sendable {
+    func accountUnreadBadgeCount(for userID: String) async throws -> Int?
+}
+
 protocol IncrementalConversationReading: Sendable {
     func conversationSummaries(for userID: String, roomIDs: Set<String>, isArchived: Bool) async throws -> [ConversationListItem]
 }
@@ -23,7 +27,7 @@ protocol ConversationSendTimelineReading: Sendable {
     func sendTimelineChanges(in roomID: RoomID, page: Int) async -> AsyncThrowingStream<Void, any Error>
 }
 
-actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirectoryReading, DiscoveredConversationRefreshing, IncrementalConversationReading, ConversationTitleReading, ConversationDataSource, ConversationSendingCapabilityReading, ConversationFavoritesReading, ConversationMessageSearching, ConversationMessageSearchProgressReading, GroupAnnouncementReading, GroupRolePolicyAccessing {
+actor GRDBConversationDataSource: AccountUnreadBadgeReading, ConversationSendTimelineReading, GroupDirectoryReading, DiscoveredConversationRefreshing, IncrementalConversationReading, ConversationTitleReading, ConversationDataSource, ConversationSendingCapabilityReading, ConversationFavoritesReading, ConversationMessageSearching, ConversationMessageSearchProgressReading, GroupAnnouncementReading, GroupRolePolicyAccessing {
     private let groups: GroupService?
     private let searchBusiness: SearchService
     private var business: ConversationService?
@@ -92,19 +96,25 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
             return .init(
                 knownHead: value.knownHead,
                 appliedRoomSequence: value.appliedRoomSequence,
+                latestMessageSequence: value.latestMessageSequence,
                 capacityClass: value.capacityClass
             )
         }
         // Compatibility fixtures without an account facade retain their original facts.
-        let applied = try await localStore.roomAppliedRoomSequence(roomID: parsedRoomID)
+        let progress = try await localStore.roomReadProgress(roomID: parsedRoomID)
         // 状态未知时房间头未知：界面只按本地已应用序号推进，不会凭空跳到未知的 head。
         let states = try await localStore.roomUnreadSnapshot(roomIDs: [parsedRoomID])
         let profile = try await localStore.roomProfile(roomID: parsedRoomID)
         return .init(
             knownHead: states[parsedRoomID]?.head,
-            appliedRoomSequence: applied > 0 ? applied : nil,
+            appliedRoomSequence: progress.applied > 0 ? progress.applied : nil,
+            latestMessageSequence: progress.latestMessage,
             capacityClass: profile?.capacityClass
         )
+    }
+
+    func accountUnreadBadgeCount(for userID: String) async throws -> Int? {
+        try await service(for: userID).accountUnreadBadgeCount()
     }
 
     func allConversationSummaries(for userID: String, isArchived: Bool) async throws -> [ConversationListItem] {

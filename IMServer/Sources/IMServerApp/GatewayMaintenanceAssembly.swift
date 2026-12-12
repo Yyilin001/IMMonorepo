@@ -17,7 +17,7 @@ struct GatewayMaintenanceAssembly {
     let readReceiptPreferencePropagationWorker: ReadReceiptPreferencePropagationWorker
     let revokedDeviceProjectionCleanupWorker: RevokedDeviceProjectionCleanupWorker
     let moderationAuditRetentionWorker: ModerationAuditRetentionWorker
-    let mediaRetentionWorker: MediaRetentionWorker
+    let mediaRetentionWorkers: [MediaRetentionWorker]
     let roomMaintenanceWorkers: [RoomActorMaintenanceWorker]
     let controlPlaneHousekeepingWorker: ControlPlaneHousekeepingWorker
     let accountNotificationWorker: AccountNotificationWorker
@@ -60,10 +60,13 @@ struct GatewayMaintenanceAssembly {
         let moderationAuditRetentionWorker = ModerationAuditRetentionWorker(
             store: PostgresModerationAuditRetentionStore(database: maintenanceDatabase)
         )
-        let mediaRetentionWorker = try MediaRetentionWorker(
-            store: PostgresMediaRetentionStore(database: maintenanceDatabase),
-            withdrawnRetention: TimeInterval(configuration.mediaWithdrawnRetentionSeconds)
-        )
+        guard let ownerMaintenance = prepared.ownerMaintenance else {
+            throw ActorContractError.invalidConfiguration("missing resource owner maintenance")
+        }
+        let mediaRetentionWorkers = try ownerMaintenance.resourceStores.map { store in
+            try MediaRetentionWorker(store: PostgresMediaRetentionStore(database: store.database),
+                withdrawnRetention: TimeInterval(configuration.mediaWithdrawnRetentionSeconds))
+        }
         // 房间日志保留：permanent 计入全部回执，window 只计入窗口内回执；
         // 缺少回执的当前成员始终保护历史，裁剪下界告知返回客户端历史不完整。
         let hostedShardIDs = prepared.roomOwners.actorConfiguration.allowedShards.isEmpty
@@ -119,7 +122,7 @@ struct GatewayMaintenanceAssembly {
             readReceiptPreferencePropagationWorker: readReceiptPreferencePropagationWorker,
             revokedDeviceProjectionCleanupWorker: revokedDeviceProjectionCleanupWorker,
             moderationAuditRetentionWorker: moderationAuditRetentionWorker,
-            mediaRetentionWorker: mediaRetentionWorker,
+            mediaRetentionWorkers: mediaRetentionWorkers,
             roomMaintenanceWorkers: roomMaintenanceWorkers,
             controlPlaneHousekeepingWorker: controlPlaneHousekeepingWorker,
             accountNotificationWorker: AccountNotificationWorker(

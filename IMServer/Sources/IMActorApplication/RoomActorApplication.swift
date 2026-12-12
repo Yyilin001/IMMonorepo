@@ -363,7 +363,8 @@ public actor RoomActorApplication: RoomRuntimeMetricsReading {
                         probeTimeout: roomDiscovery.probeTimeout,
                         failedHostGrace: roomDiscovery.failedHostGrace,
                         maximumCandidatesPerHost: roomDiscovery.maximumCandidatesPerHost,
-                        maximumConcurrentProbes: roomDiscovery.maximumConcurrentProbes
+                        maximumConcurrentProbes: roomDiscovery.maximumConcurrentProbes,
+                        peerProvider: roomDiscovery.peerProvider
                     )
                     await client.startPeerDiscovery(remoteDiscovery)
                 }

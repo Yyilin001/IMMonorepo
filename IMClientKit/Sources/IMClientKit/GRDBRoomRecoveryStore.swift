@@ -41,11 +41,14 @@ extension GRDBLocalSyncStore {
             trimmed_through INTEGER NOT NULL CHECK (trimmed_through BETWEEN 0 AND head),
             read_through INTEGER NOT NULL CHECK (read_through BETWEEN 0 AND head),
             latest_own_sequence INTEGER NOT NULL CHECK (latest_own_sequence BETWEEN 0 AND head),
+            unread_count INTEGER NOT NULL CHECK (unread_count BETWEEN 0 AND MIN(head - read_through, \(RoomSynchronizationState.unreadBadgeLimit))),
             checked_at REAL NOT NULL
         );
+        CREATE INDEX room_sync_unread_by_room ON room_sync_states(room_id) WHERE unread_count > 0;
         CREATE TABLE room_recovery_work (
             room_id TEXT PRIMARY KEY,
             target_head INTEGER NOT NULL CHECK (target_head >= 0),
+            tail_target INTEGER NOT NULL DEFAULT 0 CHECK (tail_target BETWEEN 0 AND target_head),
             request_revision TEXT NOT NULL,
             requires_state INTEGER NOT NULL CHECK (requires_state IN (0, 1)),
             requires_summary INTEGER NOT NULL DEFAULT 0 CHECK (requires_summary IN (0, 1)),
@@ -161,6 +164,11 @@ extension GRDBLocalSyncStore {
             try db.execute(sql: """
                 UPDATE room_recovery_scan SET cursor = ?, topology_generation = ?, directory_complete = ? WHERE singleton = 1
                 """, arguments: [page.nextCursor, page.topologyGeneration, page.nextCursor == nil])
+        }
+        if page.nextCursor == nil {
+            // A final empty page may be the only change that makes the account
+            // badge authoritative. Ordinary recovery bookkeeping stays silent.
+            projectionChangeHub.publish(.init(scopes: .conversations, requiresImmediateRefresh: false))
         }
     }
 

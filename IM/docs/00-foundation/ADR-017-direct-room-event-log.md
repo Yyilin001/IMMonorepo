@@ -27,7 +27,7 @@ Core 通过 PostgreSQL 逻辑解码消费成功的 `message_send_completions` �
 其他有序 `room_events` 插入。投影结果或待投递水位持久化后，CDC 才确认相应的
 WAL 位置。大群可分页推进已持久化的待办。Gateway 的在线房间提示用于推动拉取，
 客户端以持久房间事实和游标恢复丢失、重复或延迟的提示。复制槽失效时，Core 从
-新槽的一致性快照补齐待办，再续读 WAL。见 [CDC 部署和恢复](../10-operations/push-wake-notifications-runbook.md)。
+新槽的一致性快照补齐待办，再续读 WAL。见 [CDC 部署和恢复](../../../IMServer/README.md#房间投递与-cdc-恢复)。
 
 ## 单活 Core 的发送与投递方案
 
@@ -46,7 +46,7 @@ WAL 位置。大群可分页推进已持久化的待办。Gateway 的在线房�
 ## 上线验收
 
 1. 用真实 PostgreSQL 和两个独立 Gateway 验证发送与撤权的先后顺序、重复提交、提交后丢 ACK、进程退出后恢复和同一房间跨 Gateway 的顺序。
-2. 在 CDC 读取、投影提交和 WAL 反馈之间分别中断，核对重放后的账号效果和房间水位。验证大群分页中断、复制槽失效后的快照重建，以及离线设备的正文补齐。部署采用当前 schema 和 publication。[投递运维手册](../10-operations/push-wake-notifications-runbook.md)
+2. 在 CDC 读取、投影提交和 WAL 反馈之间分别中断，核对重放后的账号效果和房间水位。验证大群分页中断、复制槽失效后的快照重建，以及离线设备的正文补齐。部署采用当前 schema 和 publication。[投递运维手册](../../../IMServer/README.md#房间投递与-cdc-恢复)
 3. 独立测 PostgreSQL，在同步提交、整页写入和逻辑 WAL 开启时，以每秒 100,000 条排程运行 212 秒。窗口内须确认完整目标量，排程至提交 P99 ≤ 100 ms，完整覆盖至少三次检查点。对账核对正文、永久回执、CDC 源事实与逐房间序号。
 4. 端到端分别运行分散私聊和千人群混合场景。各自维持 50,000 在线，在同一完整 90 秒窗口内每秒确认至少 10,000 条唯一消息，Gateway 服务端 ACK P99 ≤ 100 ms。要求无业务或心跳失败，前台正文、CDC 水位与分页全部追平。分段延迟、拒绝次数和短窗吞吐用于定位瓶颈。[容量实测记录](../10-operations/actor-realtime-benchmark.md)
 

@@ -2,10 +2,60 @@
 import Crypto
 import Foundation
 import Synchronization
+import IMServerHTTP
+import Vapor
+import VaporTesting
+import HTTPTypes
 import Testing
 @testable import IMServerInfrastructure
 
 struct ResourceDeliveryContractTests {
+    @Test func foregroundRangesReadEachOriginByteOnlyOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = try LocalResourceStorage(root: root, binding: .init(id: "seekable", configurationRevision: 1))
+        let reference = try local.allocate()
+        let block = 1_048_576
+        var data = Data()
+        for i in 0..<128 { data.append(Data(repeating: UInt8(i), count: 65_536)) }
+        let source = DeliveryTestChunks(data)
+        let facts = try await local.write(reference, byteCount: Int64(data.count), sha256: Data(SHA256.hash(data: data)),
+            bytes: .init { await source.next() })
+        let storage = CountingRangeStorage(local)
+        let registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: local.binding)
+        let delivery = try SignedResourceDelivery(registry: registry, baseURL: URL(string: "https://resources.example")!,
+            keyID: "test", keys: ["test": Data(repeating: 3, count: 32)])
+        let plan = try await delivery.issue(.init(facts: facts, expiresAt: Date().addingTimeInterval(60)))
+        let path = URI(string: plan.url.path + "?" + (plan.url.query ?? ""))
+        let app = try Application(.testing)
+        VaporResourceByteRoutes(delivery: delivery).register(on: app)
+        let expected = data
+        do {
+            try await app.testing(.inMemory) { client in
+                var tag: String?
+                for index in 0..<8 {
+                    let offset = index * block
+                    var headers: HTTPFields = [.range: "bytes=\(offset)-\(offset + block - 1)"]
+                    headers[.ifRange] = tag
+                    let reply = try await client.send(.get, headers: headers, to: path)
+                    #expect(reply.status == .partialContent)
+                    let received = try await reply.body.data()
+                    #expect(received == expected.subdata(in: offset..<(offset + block)))
+                    tag = try #require(reply.headers[.eTag])
+                }
+                #expect(storage.readBytes == expected.count)
+                let invalid = try await client.send(.get, headers: [.range: "bytes=\(expected.count)-"], to: path)
+                #expect(invalid.status == .rangeNotSatisfiable)
+                #expect(storage.readBytes == expected.count)
+                let stale = try await client.send(.get, headers: [.range: "bytes=100-101", .ifRange: "\"stale\""], to: path)
+                #expect(stale.status == .ok)
+                let full = try await stale.body.data()
+                #expect(full == expected)
+            }
+            try await app.shutdown()
+        } catch { try? await app.shutdown(); throw error }
+    }
+
     @Test func authorizedDownloadDelegationBindsTheSignedCapabilityToExactBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -151,4 +201,24 @@ private final class DeliveryTestClock:Sendable {
     init(_ date:Date) {value=Mutex(date)}
     func get() -> Date {value.withLock {$0}}
     func advance(_ seconds:TimeInterval) {value.withLock {$0=$0.addingTimeInterval(seconds)}}
+}
+
+private final class CountingRangeStorage: RangeReadableStorage {
+    let local: LocalResourceStorage
+    let total = Mutex(0)
+    var readBytes: Int { total.withLock { $0 } }
+    var binding: StorageBinding { local.binding }
+    init(_ local: LocalResourceStorage) { self.local = local }
+    func read(_ facts: StoredObjectFacts, range: Range<Int64>) async throws -> ResourceByteStream {
+        let input = try await local.read(facts, range: range)
+        return .init { [self] in
+            let chunk = try await input.next()
+            total.withLock { $0 += chunk?.count ?? 0 }
+            return chunk
+        }
+    }
+    func inspect(_ reference: StoredObjectReference) async throws -> StoredObjectFacts { throw ResourceProviderError.unsupportedCapability }
+    func read(_ reference: StoredObjectReference) async throws -> ResourceByteStream { throw ResourceProviderError.unsupportedCapability }
+    func write(_ reference: StoredObjectReference, byteCount: Int64, sha256: Data, bytes: ResourceByteStream) async throws -> StoredObjectFacts { throw ResourceProviderError.unsupportedCapability }
+    func delete(_ reference: StoredObjectReference) async throws { throw ResourceProviderError.unsupportedCapability }
 }

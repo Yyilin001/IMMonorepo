@@ -129,8 +129,8 @@ struct CapturingHTTPLogHandler: LogHandler {
 
 private struct FailingByteServing: ResourceByteServing {
     let error: ResourceProviderError
-    func stream(placementID: UUID, capability: String) async throws
-        -> (byteCount: Int64, etag: String, bytes: ResourceByteStream, close: @Sendable () async -> Void) {
+    func stream(placementID: UUID, capability: String,
+                select: @Sendable (Int64, String) -> ResourceResponseRange) async throws -> ResourceByteResponse {
         throw error
     }
 }

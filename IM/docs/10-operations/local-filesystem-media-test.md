@@ -24,9 +24,9 @@ docker compose --env-file IM/.env.local --file IM/docker-compose.local-account.y
 
 本地参考资源上传适配器开放整文件 PUT 和分片 PUT：对象最大 256 MiB，每片最大 8 MiB、最多 32 片；App 页面仍遵守自身用途/附件限额，不能以 provider 上限放宽产品准入。持久恢复复用原资源会话、已确认 part 和消息身份；finalize 未知先核对原会话，不另外发布资源。后台只接受带逐片、绑定原会话/generation/期限的狭义授权计划。App 已在账户激活时先对账并采用系统 URLSession 任务，再启动前台资源活动；这不等于已验证真机后台送达。
 
-本地 `/api/resource-bytes/download/:mediaID` 字节路由现按全文 SHA-256 生成强 ETag，并在解释 Range 前检查 `If-Range`。验证器不匹配时返回完整 `200`，客户端丢弃旧部分再写入；匹配的 `206` 必须是连续正确区间。`416` 仅在本地长度已完整且服务端总长一致时允许继续完整性校验。客户端始终核对原大小及 SHA-256 才发布缓存。不要将此路由行为推断到独立资源分发入口或任意 CDN。
+本地 `/api/resource-bytes/:placementID` 字节路由现按全文 SHA-256 生成强 ETag，并在解释 Range 前检查 `If-Range`。验证器不匹配时返回完整 `200`，客户端丢弃旧部分再写入；匹配的 `206` 必须是连续正确区间。`416` 仅在本地长度已完整且服务端总长一致时允许继续完整性校验。客户端始终核对原大小及 SHA-256 才发布缓存。不要将此路由行为推断到独立资源分发入口或任意 CDN。
 
-当前参考实现每个下载请求都以最多 64 KiB 块重新读取全文计算 ETag，即使只请求小区间也有全文磁盘/hash 成本；内存有界，CPU/磁盘开销和并发吞吐尚未测量。真实 provider 应基于写入时已核验的不可变对象摘要提供强验证器，避免每个 Range 请求重复全文扫描，并验证代理不会拼接不同 generation。
+本地存储使用发布时核验的摘要作为强 ETag。超过 512 KiB 的对象通过固定文件描述符直接读取请求区间。完整 GET 仍校验全文，部分响应由客户端在拼接完成后校验。`ResourceDeliveryContractTests.foregroundRangesReadEachOriginByteOnlyOnce` 检查 8 个连续 1 MiB 请求只从 8 MiB 文件读取 8 MiB。小对象保留有界的整件缓存。
 
 ## 本地文件读取边界
 

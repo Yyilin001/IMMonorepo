@@ -10,7 +10,7 @@ import Glibc
 
 /// Deterministic private local adapter. Unique immutable keys and permanent delete fences
 /// provide exact-version semantics without a vendor version API.
-public struct LocalResourceStorage: ObjectStorage {
+public struct LocalResourceStorage: RangeReadableStorage {
     public let binding: StorageBinding
     private let root: URL
     public init(root: URL, binding: StorageBinding) throws {
@@ -49,6 +49,18 @@ public struct LocalResourceStorage: ObjectStorage {
             }
         }
         return input.stream()
+    }
+    public func read(_ facts: StoredObjectFacts, range: Range<Int64>) async throws -> ResourceByteStream {
+        let file = try url(facts.reference)
+        let input = try await PinnedLocalMediaFile.blocking {
+            try Self.withLock(file) {
+                try Self.requireNotDeleted(file)
+                return try Self.openResource(file)
+            }
+        }
+        guard input.byteCount == facts.byteCount, range.lowerBound >= 0, range.upperBound <= input.byteCount
+        else { throw ResourceProviderError.integrityMismatch }
+        return input.stream(range: range)
     }
     public func write(_ reference: StoredObjectReference, byteCount: Int64, sha256: Data, bytes: ResourceByteStream) async throws -> StoredObjectFacts {
         guard byteCount > 0, sha256.count == 32 else { throw ResourceProviderError.integrityMismatch }

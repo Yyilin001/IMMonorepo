@@ -42,29 +42,32 @@ final class ConversationListStore {
     private(set) var collection: ConversationListCollection = .empty {
         didSet {
             listRevision &+= 1
-            refreshUnmutedUnreadBadgeCountIfNeeded()
             publishSnapshotFeed()
             prioritizeTopVisibleRoomsIfNeeded()
         }
     }
 
-    private func refreshUnmutedUnreadBadgeCountIfNeeded(now: Date = Date()) {
-        guard !isShowingArchived else { return }
-        var total: UInt64 = 0
-        for item in collection where !item.isArchived {
-            if let muteUntil = item.muteUntil, muteUntil > now {
-                continue
-            }
-            if let unread = item.unreadCount, unread > 0 {
-                let (next, overflow) = total.addingReportingOverflow(unread)
-                total = overflow ? UInt64(99_999) : min(next, UInt64(99_999))
-            }
+    /// Owned by the signed-in root, including when a detail page or the hidden list is open.
+    /// A missing account snapshot must not clear a badge that APNs just delivered.
+    func observeUnreadBadge(update: @MainActor @Sendable (Int) async -> Void) async {
+        guard let reader = dataSource as? any AccountUnreadBadgeReading else { return }
+        func refreshBadge() async {
+            guard !Task.isCancelled,
+                  let count = try? await reader.accountUnreadBadgeCount(for: userID),
+                  !Task.isCancelled else { return }
+            unmutedUnreadBadgeCount = count
+            await update(count)
         }
-        let nextBadge = Int(total)
-        if unmutedUnreadBadgeCount != nextBadge {
-            unmutedUnreadBadgeCount = nextBadge
+        guard let projectionChangeNotifier else {
+            await refreshBadge()
+            return
+        }
+        for await _ in await projectionChangeNotifier.updates(scopes: .conversations) {
+            guard !Task.isCancelled else { return }
+            await refreshBadge()
         }
     }
+
     /// 仅供测试与兼容调用方使用的数组快照；生产热路径应直接读取 `collection`。
     var items: [ConversationListItem] { Array(collection) }
     @ObservationIgnored private let indexActor = ConversationListIndexActor()

@@ -106,6 +106,94 @@ struct ConversationStoreTests {
         await thumbnails.close(); try await files.close()
     }
 
+    @Test func failedPreviewOnlyLoadsAnAuthorizedBoundedOriginalOnExplicitRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "original-fallback-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let files = try await makeResourceMediaTestDownloader(downloader: .init(targetResolver: PreviewWindowResolver(),
+            byteTransfer: MediaByteTransferFake(downloadedData: Data([1, 2, 3, 4]))), directory: root)
+        let reader = ConversationMediaDownloaderFake(result: .success(try await files.download(media)))
+        let pixel = SendableImage(image: UIGraphicsImageRenderer(size: .init(width: 20, height: 40)).image { _ in })
+        let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
+            #expect(size == 2048)
+            return pixel
+        }
+        let roomID = RoomID(uuid: UUID())
+        let id = MessageID(uuid: UUID())
+        func row(size: Int64) throws -> ConversationMessageItem {
+            .init(id: id.rawValue, revision: 1, text: "", media: [media], mediaPresentations: [
+                try .init(mediaID: media.mediaID, kind: .image, contentType: "image/jpeg", byteCount: size)
+            ], createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        }
+        let message = try row(size: 4)
+        let source = ConversationDataSourceFake(summaries: [], messages: [message])
+        let store = makeConversationDetailStore(dataSource: source, sender: nil, userID: "current-user",
+            roomID: roomID.rawValue, mediaDownloader: reader, mediaThumbnails: thumbnails)
+        await store.refresh()
+        await store.loadImagePreview(media, from: message)
+        #expect(store.imagePreviewStates[media.mediaID] == .failed)
+        #expect(await reader.requests().isEmpty)
+        for size: Int64 in [0, 32 * 1_024 * 1_024 + 1] {
+            let rejected = try row(size: size)
+            #expect(await store.originalWithoutPreview(media, from: rejected) == nil)
+        }
+        #expect(await reader.requests().isEmpty)
+        #expect(await store.originalWithoutPreview(media, from: message) === pixel.image)
+        #expect(await reader.requests() == [media])
+        #expect(await reader.lastMessageLocation == .init(roomID: roomID, messageID: id))
+        await source.replaceMessages([])
+        await store.refresh()
+        #expect(await store.originalWithoutPreview(media, from: message) == nil)
+        #expect(await reader.requests() == [media])
+        await thumbnails.close()
+        try await files.close()
+    }
+
+    @Test func fourImagePagesReleaseCacheGrantsAndCanBeReopened() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "preview-window-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resolver = PreviewWindowResolver()
+        let files = try await makeResourceMediaTestDownloader(downloader: .init(targetResolver: resolver,
+            byteTransfer: MediaByteTransferFake(downloadedData: Data([1, 2, 3, 4]))), directory: root)
+        let pixel = SendableImage(image: UIGraphicsImageRenderer(size: .init(width: 20, height: 40)).image { _ in })
+        let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, _ in pixel }
+        let rows = try (1...320).map { sequence -> ConversationMessageItem in
+            let media = MediaReference(mediaID: .init(uuid: UUID()))
+            return .init(id: MessageID(uuid: UUID()).rawValue, roomSequence: UInt64(sequence), revision: 1,
+                text: "", media: [media], mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image,
+                    contentType: "image/jpeg", byteCount: 4)], createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        }
+        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: rows),
+            sender: nil, userID: "current-user", roomID: UUID().uuidString.lowercased(),
+            mediaDownloader: files.downloader, mediaThumbnails: thumbnails)
+        await store.refresh()
+        for page in 1...4 {
+            if page > 1 { await store.loadOlderTimeline() }
+            try #require(store.messages.count == page * 80)
+            for row in store.messages.prefix(80).reversed() {
+                let media = try #require(row.media.first)
+                await store.loadImagePreview(media, from: row)
+                guard case .downloaded = store.imagePreviewStates[media.mediaID] else {
+                    Issue.record("Preview failed at sequence \(row.roomSequence)")
+                    break
+                }
+            }
+            #expect(store.imagePreviewStates.count <= 32)
+        }
+        let latest = try #require(rows.last)
+        let media = try #require(latest.media.first)
+        #expect(store.imagePreviewStates[media.mediaID] == nil)
+        await store.loadImagePreview(media, from: latest)
+        let node = store.mediaStateNode(for: media.mediaID)
+        store.releaseRowFiles(for: media.mediaID)
+        #expect(store.imagePreviewStates[media.mediaID] == nil)
+        guard case .downloaded = node.previewState else { Issue.record("Reopened visible row lost its own grant"); return }
+        #expect(await resolver.previewCalls == 321)
+        #expect(await resolver.originalCalls == 0)
+        await thumbnails.close()
+        try await files.close()
+    }
+
     @Test func reopenedTimelinePublishesDecodedPreviewInItsFirstSnapshot() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "first-preview-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -660,6 +748,55 @@ struct ConversationStoreTests {
         await store.returnToLatestTimeline()
         #expect(store.timeline.last?.timelineSequence == 1000 && !store.isBrowsingHistoricalTimeline)
         try await local.close()
+    }
+
+    @Test("真实消息列表上滚时保留未读，滚回底部后才上报新消息")
+    func actualViewportOnlyReadsNewMessagesAfterScrollingBack() async throws {
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let rows = Array(Self.locationHistory().prefix(61))
+        let source = ConversationDataSourceFake(summaries: [], messages: Array(rows.prefix(60)))
+        let reporter = ConversationReadReporterFake(result: .queuedForRetry)
+        let store = makeConversationDetailStore(dataSource: source, sender: nil,
+            readReceiptReporter: reporter, userID: "current-user", roomID: "room-a")
+        await store.refresh()
+        let host = UIHostingController(rootView: NavigationStack {
+            ConversationDetailView(store: store)
+        }.environment(\.scenePhase, .active))
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        func collection(in view: UIView) -> UICollectionView? {
+            if let collection = view as? UICollectionView, collection.accessibilityIdentifier == "im.message.list" { return collection }
+            for child in view.subviews { if let match = collection(in: child) { return match } }
+            return nil
+        }
+        func waitUntil(_ stage: String, _ condition: @MainActor () async -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !(await condition()) {
+                try #require(ContinuousClock.now < deadline, "等待\(stage)，当前可见位置 \(String(describing: store.visibleRead))，时间线版本 \(store.timelineRevision)")
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await waitUntil("首屏已读") { await reporter.requests().last?.roomSequence == 60 }
+        let list = try #require(collection(in: host.view))
+        list.delegate?.scrollViewWillBeginDragging?(list)
+        list.scrollToItem(at: IndexPath(item: 25, section: 1), at: .centeredVertically, animated: false)
+        list.delegate?.scrollViewDidEndDragging?(list, willDecelerate: false)
+        try await waitUntil("上滚") { store.visibleRead != nil && store.visibleRead?.messageID != "location-60" }
+        await source.replaceMessages(rows)
+        await source.setReadCheckpoint(.init(knownHead: 61, appliedRoomSequence: 61, latestMessageSequence: 61))
+        await store.refresh()
+        try await waitUntil("新消息刷新") { store.visibleRead?.timelineRevision == store.timelineRevision }
+        #expect(store.visibleRead?.messageID != "location-61")
+        #expect(await reporter.requests().last?.roomSequence == 60)
+        list.scrollToItem(at: IndexPath(item: 60, section: 1), at: .bottom, animated: false)
+        try await waitUntil("滚回最新") { await reporter.requests().last?.roomSequence == 61 }
     }
 
     @Test("the actual detail ScrollView moves to the loaded search target")
@@ -1636,31 +1773,31 @@ struct ConversationStoreTests {
         let store = makeConversationDetailStore(dataSource: source, sender: nil, readReceiptReporter: reporter, userID: "current-user", roomID: "room-a")
 
         await store.refresh()
-        await store.reportVisibleMessage(try #require(store.messages.last))
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: store.timelineRevision, messageID: "message-b"))
 
         #expect(store.state == .loaded)
         #expect(await reporter.requests() == [.init(roomID: "room-a", roomSequence: 9)])
     }
 
     @Test func roomEntryAdvancesTheReadLineToTheKnownHeadBeyondTheLastMessage() async {
-        // 房间尾部是非消息事件（编辑、reaction、置顶…）：房间头已经前进到 11，
-        // 而最后一条可见消息仍停在 10。只上报消息序号会让未读永久停在 1。
+        // 看到了最后一条消息后，允许跨过其后的纯元数据事件。
         let source = ConversationDataSourceFake(summaries: [], messages: [
             .init(id: "message-a", roomSequence: 10, revision: 1, text: "最新消息", createdAt: .now, isOutgoing: false, isWithdrawn: false)
         ])
-        await source.setReadCheckpoint(.init(knownHead: 11, appliedRoomSequence: 11))
+        await source.setReadCheckpoint(.init(knownHead: 11, appliedRoomSequence: 11, latestMessageSequence: 10))
         let reporter = ConversationReadReporterFake(result: .queuedForRetry)
         let store = makeConversationDetailStore(dataSource: source, sender: nil, readReceiptReporter: reporter, userID: "current-user", roomID: "room-a")
 
         await store.refresh()
-
+        #expect(await reporter.requests().isEmpty)
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: store.timelineRevision, messageID: "message-a"))
         #expect(await reporter.requests() == [.init(roomID: "room-a", roomSequence: 11)])
 
         let revision = store.timelineRevision
-        await source.setReadCheckpoint(.init(knownHead: 12, appliedRoomSequence: 12))
+        await source.setReadCheckpoint(.init(knownHead: 12, appliedRoomSequence: 12, latestMessageSequence: 10))
         await store.refresh(scopes: .conversationTimeline)
         #expect(store.timelineRevision == revision)
-        await source.setReadCheckpoint(.init(knownHead: 13, appliedRoomSequence: 13))
+        await source.setReadCheckpoint(.init(knownHead: 13, appliedRoomSequence: 13, latestMessageSequence: 10))
         await store.refresh(scopes: .conversationMetadata)
         #expect(store.timelineRevision == revision)
         #expect(await reporter.requests().map(\.roomSequence) == [11, 12, 13])
@@ -1671,25 +1808,59 @@ struct ConversationStoreTests {
         let source = ConversationDataSourceFake(summaries: [], messages: [
             .init(id: "message-a", roomSequence: 10, revision: 1, text: "最新消息", createdAt: .now, isOutgoing: false, isWithdrawn: false)
         ])
-        await source.setReadCheckpoint(.init(knownHead: 14, appliedRoomSequence: 12))
+        await source.setReadCheckpoint(.init(knownHead: 14, appliedRoomSequence: 12, latestMessageSequence: 10))
         let reporter = ConversationReadReporterFake(result: .queuedForRetry)
         let store = makeConversationDetailStore(dataSource: source, sender: nil, readReceiptReporter: reporter, userID: "current-user", roomID: "room-a")
 
         await store.refresh()
-
+        #expect(await reporter.requests().isEmpty)
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: store.timelineRevision, messageID: "message-a"))
         #expect(await reporter.requests() == [.init(roomID: "room-a", roomSequence: 12)])
     }
 
-    @Test func unknownRoomHeadLeavesTheReadLineAtTheAppliedSequence() async {
-        // 未读目录还没轮转到这个房间：房间头未知，但本地已应用位置是已知事实。
+    @Test func emptyWindowNeverAdvancesToAnAppliedSequence() async {
+
         let source = ConversationDataSourceFake(summaries: [], messages: [])
         await source.setReadCheckpoint(.init(knownHead: nil, appliedRoomSequence: 6))
         let reporter = ConversationReadReporterFake(result: .queuedForRetry)
         let store = makeConversationDetailStore(dataSource: source, sender: nil, readReceiptReporter: reporter, userID: "current-user", roomID: "room-a")
 
         await store.refresh()
+        #expect(await reporter.requests().isEmpty)
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: store.timelineRevision, messageID: "message-a"))
+        #expect(await reporter.requests().isEmpty)
+    }
 
-        #expect(await reporter.requests() == [.init(roomID: "room-a", roomSequence: 6)])
+    @Test func readingHistoryRequiresAVisibleTailInTheCurrentForegroundWindow() async {
+        let rows = [40, 60, 61].map { sequence in
+            ConversationMessageItem(id: "m-\(sequence)", roomSequence: UInt64(sequence), revision: 1,
+                                    text: "阅读", createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        }
+        let source = ConversationDataSourceFake(summaries: [], messages: Array(rows.prefix(2)))
+        let reporter = ConversationReadReporterFake(result: .queuedForRetry)
+        let store = makeConversationDetailStore(dataSource: source, sender: nil, readReceiptReporter: reporter, userID: "current-user", roomID: "room-a")
+        await store.refresh()
+        let previous = store.timelineRevision
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: previous, messageID: "m-40"))
+        await source.setReadCheckpoint(.init(knownHead: 61, appliedRoomSequence: 61, latestMessageSequence: 61))
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: previous, messageID: "m-60"))
+        #expect(await reporter.requests().map(\.roomSequence) == [40, 60])
+        await source.replaceMessages(rows)
+        await store.refresh()
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: previous, messageID: "m-61"))
+        await store.reportVisibleMessage(.init(roomID: "other", timelineRevision: store.timelineRevision, messageID: "m-61"))
+        await store.reportVisibleMessage(.init(roomID: store.roomID, timelineRevision: store.timelineRevision, messageID: "m-40"))
+        #expect(await reporter.requests().map(\.roomSequence) == [40, 60])
+        let tail = VisibleConversationMessage(roomID: store.roomID, timelineRevision: store.timelineRevision, messageID: "m-61")
+        await source.pauseHistoryRead()
+        let inFlight = Task { await store.reportVisibleMessage(tail) }
+        await source.waitForHistoryRead()
+        store.stopReportingVisibleMessages()
+        await source.resumeHistoryRead()
+        await inFlight.value
+        #expect(await reporter.requests().map(\.roomSequence) == [40, 60])
+        await store.reportVisibleMessage(tail)
+        #expect(await reporter.requests().map(\.roomSequence) == [40, 60, 61])
     }
 
     @Test func roomEntryWithoutAnyLocalEvidenceNeverInventsAReadPosition() async {
@@ -3736,7 +3907,8 @@ private actor ConversationDataSourceFake: ConversationDataSource {
         return false
     }
     private var summaries: [ConversationListItem]
-    private let messages: [ConversationMessageItem]
+    private var messages: [ConversationMessageItem]
+    func replaceMessages(_ rows: [ConversationMessageItem]) { messages = rows }
     private var readCheckpoint: ConversationRoomReadCheckpoint = .unknown
     private var requestedMessageCount = 0
     private var failsSummaryRead = false
@@ -3760,8 +3932,9 @@ private actor ConversationDataSourceFake: ConversationDataSource {
         self.messages = messages
     }
 
-    func roomReadCheckpoint(roomID _: String) async throws -> ConversationRoomReadCheckpoint {
-        readCheckpoint
+    func roomReadCheckpoint(roomID: String) async throws -> ConversationRoomReadCheckpoint {
+        _ = try await roomLogHistoryIsIncomplete(roomID: roomID)
+        return readCheckpoint
     }
 
     func conversationSummaryPage(
@@ -4179,6 +4352,31 @@ private actor ConversationMediaCacheDiscardingFake: ConversationMediaDownloading
     }
 
     func discardedReferences() -> [MediaReference] { discarded }
+}
+
+private actor PreviewWindowResolver: ClientMediaDownloadTargetResolver {
+    private(set) var previewCalls = 0
+    private(set) var originalCalls = 0
+
+    func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) throws -> ClientMediaTransferTarget {
+        originalCalls += 1
+        return try target()
+    }
+
+    func resolveImagePreviewTarget(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) throws -> ClientMediaTransferTarget {
+        previewCalls += 1
+        let variant = try ResourceVariantDescriptor(
+            key: .init(resource: .init(home: .room(message.roomID), mediaID: mediaID),
+                       rendition: .derived(id: .init(uuid: try #require(mediaID.uuidValue)), version: .init(1))),
+            checksum: .init(value: "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a"), byteCount: 4)
+        return try target(preview: variant)
+    }
+
+    private func target(preview: ResourceVariantDescriptor? = nil) throws -> ClientMediaTransferTarget {
+        try .init(downloadPlan: .init(mode: .httpGet, url: #require(URL(string: "https://media.invalid/fixture")),
+            expiresAt: .distantFuture, expectedByteCount: 4,
+            checksum: .init(value: "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a")), preview: preview)
+    }
 }
 
 private actor MediaDownloadTargetResolverFake: ClientMediaDownloadTargetResolver {

@@ -116,7 +116,11 @@ private struct ConversationMediaAttachmentRowContent: View {
                 _ = await (cached, preview)
             } else { await store.restoreCachedMedia(media, from: message) }
         }
-        .onDisappear { previewRequested = false; Task { await model.dismissPreview() } }
+        .onDisappear {
+            store.releaseRowFiles(for: media.mediaID)
+            previewRequested = false
+            Task { await model.dismissPreview() }
+        }
     }
 
     @ViewBuilder
@@ -251,6 +255,11 @@ private struct ConversationMediaAttachmentRowContent: View {
                 withAnimation(.easeOut(duration: 0.20)) {
                     showsCompletionBar = false
                 }
+            }
+            if mediaNode.previewState == .failed, ConversationDetailStore.allowsOriginalWithoutPreview(presentation) {
+                ZoomableConversationImage(image: nil, originalSize: byteCountLabel,
+                    loadOriginal: { await store.originalWithoutPreview(media, from: message) })
+                    .accessibilityIdentifier(identifier + ".original")
             }
             if let failure = model.fileActionFailure {
                 Text(failure).font(.caption).foregroundStyle(secondaryContentColor)

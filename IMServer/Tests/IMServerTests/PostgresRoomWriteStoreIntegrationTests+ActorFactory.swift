@@ -3,6 +3,7 @@
 import Foundation
 import IMActorContracts
 import IMActorRuntime
+import IMServerGateway
 import IMCore
 @testable import IMServer
 @testable import IMServerInfrastructure
@@ -10,6 +11,73 @@ import SQLKit
 import Testing
 
 extension PostgresRoomWriteStoreIntegrationTests {
+    @Test("shards on one Core share a delivery generation when another room repeatedly unsubscribes",
+          .enabled(if: ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
+    func colocatedFactoriesShareDeliverySessions() async throws {
+        try await withSeededRoom { database, _ in
+            func owner(_ shard: String) throws -> RoomServerOwnerResources {
+                try RoomServerOwnerResources(database: database, initializationDatabase: database,
+                    sendDatabase: fixtureMessageWriteDatabase(database, capacity: 1),
+                    writes: PostgresRoomWriteStore(database: database, contentReviewMode: .disabled),
+                    membershipIdentities: PostgresMembershipIdentitySnapshotValidator(database: database),
+                    invitationIdentities: PostgresGroupInvitationIdentityReader(database: database),
+                    invitationSecretIssuer: .init(rawKey: Data(repeating: 0x73, count: 32)),
+                    receiptProjectionDelivery: ActorFactoryProjectionDelivery(), capacityProfile: forwardImportTestProfile(),
+                    messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
+                    contentReviewMode: .disabled, queryBatchConfiguration: .init())
+                    .usingFixturePolicyAuthorizations(endpoint: shard)
+            }
+            let resources = try ["room-a": owner("room-a"), "room-b": owner("room-b")]
+            let factories = try RoomServerActivationFactories(resources: resources, safetyActorUserID: nil)
+            let authority = GatewayRoomSubscriptionAuthority()
+            let ingress = GatewayRoomSubscriptionIngress(authority: authority, offerEvent: { _, _ in }, offerHead: { _, _ in })
+            try await factories.configureRoomSubscriptionDelivery(sendBatch: { _, _, _ in
+                throw RoomCallFailure.notAccepted(.unavailable)
+            }, sendPulse: { pulse, _, _ in
+                await ingress.applyDeliverySession(pulse, authenticatedServiceID: "owner")
+            }, hostReady: { true }, invalidations: AsyncStream { $0.finish() }, maximumCalls: 1)
+            do {
+                let first = try #require(factories.byShard["room-a"]?.deliverySessions)
+                let second = try #require(factories.byShard["room-b"]?.deliverySessions)
+                let host = ActorHostIdentity(hostID: try .init("core"), incarnationID: UUID())
+                let gateway = GatewayRealtimeDescriptor(identity: .init(nodeID: "gateway", serviceID: "gateway", incarnationID: UUID()),
+                    endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
+                let a = RoomActivationToken(roomID: .init(uuid: UUID()), owner: try .init(shardID: "room-a", epoch: 0),
+                    activationEpoch: try .init(1), host: host)
+                let b = RoomActivationToken(roomID: .init(uuid: UUID()), owner: try .init(shardID: "room-b", epoch: 0),
+                    activationEpoch: try .init(1), host: host)
+                let initial = try await first.retain(activation: a, gateway: gateway)
+                let held = try await second.retain(activation: b, gateway: gateway)
+                #expect(initial == held)
+                let fence = RoomSubscriptionFence(activation: b, subscriptionID: UUID(), generation: 1, baselineSequence: 0)
+                try #require(await ingress.install(fence: fence, sourceShardID: b.owner.shardID, serviceID: "owner", session: held))
+                try #require(await ingress.applyRoomSubscription(.init(fence: fence, deliverySequence: 1, authorizationSequence: 1,
+                    payload: .baseline(members: [.init(userID: senderID, memberRevision: 0)])),
+                    authenticatedServiceID: "owner", sourceShardID: b.owner.shardID) == .appliedThrough(1))
+                for sequence in UInt64(2)...6 {
+                    #expect(try await first.retain(activation: a, gateway: gateway) == held)
+                    await first.release(activation: a, gateway: gateway.identity)
+                    #expect(await ingress.applyRoomSubscription(.init(fence: fence, deliverySequence: sequence,
+                        authorizationSequence: 1, payload: .head(highWatermark: sequence)),
+                        authenticatedServiceID: "owner", sourceShardID: b.owner.shardID) == .appliedThrough(sequence))
+                }
+                await second.release(activation: b, gateway: gateway.identity)
+                #expect(authority.sessionGate(held, serviceID: "owner")?.isReady() == false)
+                let successor = try await first.retain(activation: a, gateway: gateway)
+                #expect(successor.generation > held.generation)
+                #expect(try await second.retain(activation: b, gateway: gateway) == successor)
+            } catch {
+                await factories.shutdownRoomSubscriptionDelivery()
+                await authority.shutdown()
+                for resource in resources.values { await resource.shutdownDurableSendOperations() }
+                throw error
+            }
+            await factories.shutdownRoomSubscriptionDelivery()
+            await authority.shutdown()
+            for resource in resources.values { await resource.shutdownDurableSendOperations() }
+        }
+    }
+
     @Test("concrete room factory sends, reads and recovers the same operation after retirement",
           .enabled(if: ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func actorFactoryRestoresSendAndQueries() async throws {

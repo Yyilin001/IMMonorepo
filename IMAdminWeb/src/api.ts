@@ -67,7 +67,7 @@ export async function api<T>(
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({ code: "unavailable" }));
-    if (response.status === 401 && path !== "/login")
+    if (!signal?.aborted && response.status === 401 && path !== "/login")
       window.dispatchEvent(new Event("admin-session-expired"));
     throw new ApiError(response.status, data.code ?? "unavailable");
   }

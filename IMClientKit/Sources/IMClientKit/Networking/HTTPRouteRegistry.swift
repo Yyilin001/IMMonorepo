@@ -104,6 +104,7 @@ public enum HTTPRouteRegistry {
         .init("GET", "/api/resource-capabilities", .read),
         .init("POST", "/api/rooms/*/resources/query", .authorityRead, maximumResponseBytes: 524288),
         .init("POST", "/api/resource-uploads", .submission, maximumResponseBytes: 524288),
+        .init("POST", "/api/resource-uploads/previews", .submission, maximumResponseBytes: 524288),
         .init("POST", "/api/resource-uploads/status", .recovery, maximumResponseBytes: 524288),
         .init("POST", "/api/resource-uploads/targets", .authorityRead, maximumResponseBytes: 524288),
         .init("POST", "/api/resource-uploads/finalize", .submission, maximumResponseBytes: 524288),

@@ -115,6 +115,8 @@ final class MediaStateNodeStore {
         return created
     }
 
+    func existing(for mediaID: MediaID) -> MediaStateNode? { boxes[mediaID]?.value }
+
     func setDownloadState(_ state: ConversationMediaDownloadState, for mediaID: MediaID) {
         guard let node = boxes[mediaID]?.value else {
             if boxes[mediaID] != nil { boxes.removeValue(forKey: mediaID) }

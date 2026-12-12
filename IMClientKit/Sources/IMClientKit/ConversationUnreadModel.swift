@@ -16,26 +16,8 @@ public protocol ClientRoomReadWatermarkReading: Sendable {
 
 extension GRDBLocalSyncStore: ClientRoomReadWatermarkReading {}
 
-/// 未读展示的唯一换算规则。
-///
-/// 服务端未读是权威值：
-///
-/// ```
-/// 服务端未读 = head − max(服务端已读线, 我最新消息序号)
-/// ```
-///
-/// 本地能做的只有"我已经读到 head"这一件事，因此展示值取两者较小：
-///
-/// ```
-/// 展示未读 = min(服务端未读, max(head − 本地已读水位, 0))
-/// ```
-///
-/// - 本地水位领先服务端（刚进入房间、回执还在路上）：`head − 本地水位` 更小且正确，
-///   这正是"进入房间即已读"无需等待往返的原因。
-/// - 本地水位落后服务端（投影还没到）：服务端更小，取服务端，绝不虚报。
-/// - 没有本地水位：退化为服务端值。
-///
-/// 规则只减不增：任何本地状态都不可能把未读显示得比服务端更大，乐观显示仍需由后续权威状态校准。
+/// 服务端快照记录其他人发送且未撤回的消息数。回执提交期间，本地已读水位
+/// 给出剩余消息数的上限，完整落库的区间再按实际消息数收紧。
 public enum ClientConversationUnread {
     /// 计算展示用未读数。
     ///
@@ -43,10 +25,13 @@ public enum ClientConversationUnread {
     ///   - serverUnread: 服务端房间状态给出的未读数。
     ///   - head: 房间日志头。
     ///   - localWatermark: 本设备已读水位；未知时为 `nil`。
+    ///   - latestOwnMessage: 已知本人消息在剩余区间内时，至少排除这一条。
     /// - Returns: 展示用未读数。
-    public static func displayedUnread(serverUnread: UInt64, head: UInt64, localWatermark: UInt64?) -> UInt64 {
+    public static func displayedUnread(serverUnread: UInt64, head: UInt64, localWatermark: UInt64?,
+                                       latestOwnMessage: UInt64 = 0) -> UInt64 {
         let watermark = localWatermark ?? 0
-        let remaining = head > watermark ? head - watermark : 0
+        guard head > watermark else { return 0 }
+        let remaining = head - watermark - (latestOwnMessage > watermark && latestOwnMessage <= head ? 1 : 0)
         return min(serverUnread, remaining)
     }
 }

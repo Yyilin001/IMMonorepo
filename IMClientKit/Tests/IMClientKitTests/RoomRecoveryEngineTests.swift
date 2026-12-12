@@ -996,7 +996,7 @@ private actor RecoveryDriverWire: ClientRoomRecoveryTransport, ClientGroupEventT
         try failOnce(at: "state")
         let response: [RoomID: ClientRoomStateResult] = try Dictionary(uniqueKeysWithValues: roomIDs.map { room in
             (room, unavailable ? .unavailable : .state(try .init(roomID: room, ownerEpoch: 1,
-                viewerMembershipRevision: membershipRevisions[room] ?? 1, head: roomHeads[room] ?? head, trimmedThrough: trimmedThrough, readThrough: 0, latestOwnMessageSequence: 0)))
+                viewerMembershipRevision: membershipRevisions[room] ?? 1, head: roomHeads[room] ?? head, trimmedThrough: trimmedThrough, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)))
         })
         try await interceptResponseIfNeeded(at: "state")
         return response

@@ -13,14 +13,14 @@ struct RoomRecoveryCommandServiceTests {
         let ids = (0..<3).map { _ in RoomID(uuid: UUID()) }
         let state = try RoomSynchronizationState(roomID: ids[0], ownerEpoch: 1,
             viewerMembershipRevision: 1, head: 10, trimmedThrough: 0,
-            readThrough: 3, latestOwnMessageSequence: 5)
+            readThrough: 3, latestOwnMessageSequence: 5, unreadCount: 3)
         let reader = CommandStateFixture(values: [ids[0]: .state(state), ids[1]: .unavailable, ids[2]: .retry])
         var request = IMRoomSyncStateBatch()
         request.roomIds = try ids.map { try $0.requireWireBytes() }
         let response = try await makeService(reader).batch(request, actorUserID: .init(uuid: UUID()))
         let rooms = response.roomSyncStateBatchResult.rooms
         #expect(rooms.map(\.roomID) == (try ids.map { try $0.requireWireBytes() }))
-        #expect(rooms[0].state.unreadCount == 5)
+        #expect(rooms[0].state.unreadCount == 3)
         #expect(rooms[0].state.head == 10)
         #expect(rooms[1].result == .unavailable(.init()))
         guard case .retry? = rooms[2].result else {

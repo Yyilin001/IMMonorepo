@@ -648,6 +648,76 @@ private actor RoomSessionRetirementGate {
 }
 
 extension RoomDeliverySessionTests {
+    @Test("retired Core incarnations before the first grant do not consume active admission slots")
+    func interruptedRestartsReleaseCapacity() async throws {
+        let (original, gateway, _) = try fixture()
+        let authority = GatewayRoomSubscriptionAuthority()
+        let ingress = GatewayRoomSubscriptionIngress(authority: authority,
+            offerEvent: { _, _ in }, offerHead: { _, _ in })
+        func restart() -> RoomDeliverySession {
+            .init(host: .init(hostID: original.host.hostID, incarnationID: UUID()),
+                  gateway: gateway.identity, generation: 1)
+        }
+        var retired: [RoomDeliverySession] = []
+        for _ in 0..<128 {
+            let session = restart()
+            try #require(authority.applyDeliverySession(.init(session: session, kind: .open, sequence: 1), serviceID: "owner") == .accepted)
+            try #require(authority.applyDeliverySession(.init(session: session, kind: .retire, sequence: 2), serviceID: "owner") == .accepted)
+            retired.append(session)
+        }
+        let healthy = restart()
+        try #require(authority.applyDeliverySession(.init(session: healthy, kind: .open, sequence: 1), serviceID: "owner") == .accepted)
+        let token = RoomActivationToken(roomID: original.roomID, owner: original.owner,
+            activationEpoch: original.activationEpoch, host: healthy.host)
+        let fence = RoomSubscriptionFence(activation: token, subscriptionID: UUID(), generation: 1, baselineSequence: 0)
+        try #require(await ingress.install(fence: fence, sourceShardID: token.owner.shardID,
+            serviceID: "owner", session: healthy))
+        for old in retired {
+            #expect(authority.applyDeliverySession(.init(session: old, kind: .open, sequence: 3), serviceID: "owner") == .resetRequired)
+            #expect(authority.applyDeliverySession(.init(session: old, kind: .retire, sequence: 4), serviceID: "owner") == .accepted)
+        }
+        #expect(authority.sessionGate(healthy, serviceID: "owner")?.isReady() == true)
+        await authority.shutdown()
+    }
+
+    @Test("only retirement frees a live session slot and replay history remains bounded")
+    func activeSessionCapacityIsPreserved() async throws {
+        let (original, gateway, _) = try fixture()
+        let metrics = RoomSubscriptionHeadDeliveryMetrics()
+        let authority = GatewayRoomSubscriptionAuthority(installationMetrics: metrics)
+        let sessions = (0...128).map { _ in
+            RoomDeliverySession(host: .init(hostID: original.host.hostID, incarnationID: UUID()),
+                gateway: gateway.identity, generation: 1)
+        }
+        for session in sessions.prefix(128) {
+            try #require(authority.applyDeliverySession(.init(session: session, kind: .open, sequence: 1), serviceID: "owner") == .accepted)
+        }
+        let next = sessions[128]
+        #expect(authority.applyDeliverySession(.init(session: next, kind: .open, sequence: 1), serviceID: "owner") == .stale)
+        let firstGate = try #require(authority.sessionGate(sessions[0], serviceID: "owner"))
+        try #require(authority.applyDeliverySession(.init(session: sessions[0], kind: .retire, sequence: 2), serviceID: "owner") == .accepted)
+        try #require(authority.applyDeliverySession(.init(session: next, kind: .open, sequence: 1), serviceID: "owner") == .accepted)
+        let successor = RoomDeliverySession(host: sessions[0].host, gateway: gateway.identity, generation: 2)
+        #expect(authority.applyDeliverySession(.init(session: successor, kind: .open, sequence: 1), serviceID: "owner") == .stale)
+        for session in sessions.dropFirst() {
+            try #require(authority.applyDeliverySession(.init(session: session, kind: .retire, sequence: 2), serviceID: "owner") == .accepted)
+        }
+        #expect(authority.sessionGate(sessions[0], serviceID: "owner") == nil)
+        #expect(!firstGate.isReady())
+        #expect(authority.applyDeliverySession(.init(session: next, kind: .open, sequence: 3), serviceID: "owner") == .resetRequired)
+        // Neither a forgotten incarnation nor a known retired one can grant
+        // room authority, even if a delayed reset attempts a new baseline.
+        for retired in [sessions[0], next] {
+            let token = RoomActivationToken(roomID: original.roomID, owner: original.owner,
+                activationEpoch: original.activationEpoch, host: retired.host)
+            let fence = RoomSubscriptionFence(activation: token, subscriptionID: UUID(), generation: 1, baselineSequence: 0)
+            #expect(!(await authority.install(fence: fence, serviceID: "owner", session: retired,
+                afterAuthoritativeReset: true)))
+        }
+        #expect(metrics.snapshot().counters == [.installSessionMissing: 1, .installSessionNotReady: 1])
+        await authority.shutdown()
+    }
+
     @Test("confirmed native restarts release obsolete session catalogs without reviving old projections")
     func nativeRestartReleasesSessionCatalogs() async throws {
         let (original, gateway, _) = try fixture()

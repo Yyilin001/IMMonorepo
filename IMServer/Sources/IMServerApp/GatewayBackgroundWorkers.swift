@@ -55,7 +55,7 @@ struct GatewayBackgroundWorkers {
         let profileSecurityInvalidationWorker: ProfileSecurityInvalidationWorker
         let readReceiptPreferencePropagationWorker: ReadReceiptPreferencePropagationWorker
         let moderationAuditRetentionWorker: ModerationAuditRetentionWorker
-        let mediaRetentionWorker: MediaRetentionWorker
+        let mediaRetentionWorkers: [MediaRetentionWorker]
     }
 
     /// 汇集各装配阶段的后台依赖，并建立持久唤醒 outbox 的转发器。
@@ -122,7 +122,7 @@ struct GatewayBackgroundWorkers {
                 profileSecurityInvalidationWorker: maintenance.profileSecurityInvalidationWorker,
                 readReceiptPreferencePropagationWorker: maintenance.readReceiptPreferencePropagationWorker,
                 moderationAuditRetentionWorker: maintenance.moderationAuditRetentionWorker,
-                mediaRetentionWorker: maintenance.mediaRetentionWorker
+                mediaRetentionWorkers: maintenance.mediaRetentionWorkers
             )
         )
     }

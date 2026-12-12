@@ -48,7 +48,7 @@ struct SignedInRootView: View {
     }
 
     private struct NotificationPresentationKey: Equatable {
-        let route: ConversationRoute?
+        let route: PushNotificationAlertPayload?
         let isActive: Bool
     }
 
@@ -199,10 +199,9 @@ struct SignedInRootView: View {
             pendingGroupInvitationURL = nil
         }
         .task(id: NotificationPresentationKey(route: appStore.pendingNotificationRoute, isActive: scenePhase == .active)) {
-            guard scenePhase == .active, let target = appStore.pendingNotificationRoute else { return }
+            guard !Task.isCancelled, scenePhase == .active, let target = appStore.consumePendingNotificationRoute(for: conversationStore) else { return }
             isPresentingPublicIdentity = false
             rootNavigation.showConversation(target)
-            appStore.consumePendingNotificationRoute(target)
         }
         .onDisappear {
             signOutTask?.cancel()
@@ -236,8 +235,12 @@ struct SignedInRootView: View {
             .task { await publicIdentitySettingsStore?.load() }
             .task(id: ObjectIdentifier(contactsStore)) { await contactsStore.observeProjectionChanges() }
             .task { await conversationStore.observeGroupCreation() }
-            .task(id: conversationStore.unmutedUnreadBadgeCount) {
-                try? await UNUserNotificationCenter.current().setBadgeCount(conversationStore.unmutedUnreadBadgeCount)
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                await conversationStore.observeUnreadBadge { count in
+                    guard !Task.isCancelled, appStore.conversationStore === conversationStore else { return }
+                    try? await UNUserNotificationCenter.current().setBadgeCount(count)
+                }
             }
             .authorPresentationPage(context: .list(signedInProfilePageID))
             .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))

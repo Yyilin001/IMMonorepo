@@ -80,6 +80,7 @@ struct PostgresRoomRecoveryStoreTests {
                 #expect(stateA.head == 4 && stateB.head == 4)
                 #expect(stateA.readThrough == 1 && stateA.latestOwnMessageSequence == 3)
                 #expect(stateB.readThrough == 2 && stateB.latestOwnMessageSequence == 2)
+                #expect(stateA.unreadCount == 1 && stateB.unreadCount == 1)
                 #expect(try result[.init(roomID: room, viewerUserID: outsider)]?.get() == .unavailable)
                 if case .failure(let error)? = result[.init(roomID: staleRoom, viewerUserID: viewerA)] {
                     #expect(error as? RoomActorStateError == .ownerChanged)
@@ -287,7 +288,7 @@ struct PostgresRoomRecoveryStoreTests {
             #expect(result.count == 2)
             #expect(result[missing] == .unavailable)
             let expected = try RoomSynchronizationState(roomID: id, ownerEpoch: 0, viewerMembershipRevision: 1,
-                head: 0, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+                head: 0, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
             #expect(result[id] == .state(expected))
             try await sql.raw("UPDATE \(unsafeRaw: schema).room_memberships SET left_revision = 2 WHERE room_id = \(bind: room)").run()
             #expect(try await store.states(roomIDs: [id], actorUserID: actor)[id] == .unavailable)

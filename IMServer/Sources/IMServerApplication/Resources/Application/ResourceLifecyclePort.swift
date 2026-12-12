@@ -35,6 +35,8 @@ public protocol ResourceLifecyclePort: Sendable {
     func create(request: ResourceUploadRequest, home: ResourceHome, actor: UserID, device: DeviceID,
                 allocate: @escaping @Sendable () throws -> StoredObjectReference,
                 expiresAt: Date, now: Date) async throws -> ResourceUploadSnapshot
+    /// Resolve the required access check without loading the full upload declaration.
+    func uploadUsage(session: UUID, actor: UUID, device: UUID) async throws -> ResourceUsage
     func upload(session: UUID, actor: UUID, device: UUID) async throws -> ResourceUploadSnapshot
     func claimUploadFinalize(session: UUID, generation: Int64, actor: UUID, device: UUID, now: Date) async throws -> ResourceUploadSnapshot
     func publishUpload(_ claim: ResourceUploadSnapshot, facts: StoredObjectFacts, actor: UUID, device: UUID, now: Date) async throws

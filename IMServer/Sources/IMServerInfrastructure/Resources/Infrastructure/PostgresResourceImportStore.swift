@@ -62,7 +62,21 @@ public struct PostgresResourceImportStore: ResourceImportPort {
     public func acquireSource(_ request: ResourceImportRequest, actor: UserID, device: DeviceID) async throws -> ResourceImportSourceGrant {
         let source = try await sources.authorize(request.source, actor: actor, device: device)
         let facts = try await hold(request, actor: actor, database: source.database)
-        return .init(contentType: facts.contentType, facts: facts.facts, displayName: facts.displayName, recheck: source.recheck)
+        var previews: [Int: StoredObjectFacts] = [:]
+        var duration: Int64?
+        if case .message(_, let media, nil) = request.source, case .messageAttachment = request.targetUsage {
+            guard let sql = source.database as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
+            let id = try media.requireUUID()
+            let metadata = try await sql.raw("""
+                SELECT generation,duration_ms AS duration FROM im.resource_catalog WHERE media_id=\(bind: id)
+                """).first(decoding: ImportMetadata.self)
+            if let metadata {
+                duration = metadata.duration
+                previews = try await ResourceVariantProcessor.readyPreviews(sql: sql, mediaID: id, generation: metadata.generation)
+            }
+        }
+        return .init(contentType: facts.contentType, facts: facts.facts, displayName: facts.displayName,
+                     duration: duration, previews: previews, recheck: source.recheck)
     }
 
     public func attach(_ session: ResourceUploadSession, locator: ResourceImportLocator, actor: UserID, device: DeviceID) async throws {
@@ -214,9 +228,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
                 guard let variantID = variant.uuidValue else { throw ResourceProviderError.preconditionFailed }
                 query = """
                     SELECT v.reference_json::text AS reference,v.byte_count,v.sha256,
-                        CASE WHEN v.recipe='preview' AND EXISTS (
-                            SELECT 1 FROM im.resource_upload_sessions u WHERE u.media_id=v.media_id
-                        ) THEN 'image/jpeg' ELSE 'image/png' END AS variant_type
+                        CASE WHEN v.recipe='preview' THEN 'image/jpeg' ELSE 'image/png' END AS variant_type
                     FROM im.resource_variants v JOIN im.resource_catalog c
                       ON c.media_id=v.media_id AND c.generation=v.generation
                     WHERE v.media_id=\(bind: try request.source.mediaID.requireUUID())
@@ -287,3 +299,5 @@ private struct ImportRecoveryRow: Decodable {
     let actorUserID: UUID; let deviceID: UUID; let requestText: String
     enum CodingKeys: String, CodingKey { case actorUserID = "actor_user_id", deviceID = "device_id", requestText = "request_text" }
 }
+
+private struct ImportMetadata: Decodable { let generation: Int64; let duration: Int64? }

@@ -4430,7 +4430,7 @@ extension SyncEngineTests {
         try await store.enqueueRoomRecovery(roomID: announcementRoom, targetHead: 20, priority: 0, scope: scope, now: .now)
         let initial = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         _ = try await store.commitRoomRecoveryState(.init(roomID: announcementRoom, ownerEpoch: 1, viewerMembershipRevision: 2, head: 20,
-            trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: initial, now: .now)
+            trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: initial, now: .now)
         let directoryRequest = try await store.roomRecoveryScan(scope: scope)
         let old = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         let announcement = try announcementFact(sequence: 2, revision: 2, body: "refetched after reset", roomSequence: 20)
@@ -4451,7 +4451,7 @@ extension SyncEngineTests {
                     expectedCursor: directoryRequest.cursor, request: directoryRequest, now: .now)
             case "state":
                 _ = try await store.commitRoomRecoveryState(.init(roomID: announcementRoom, ownerEpoch: 1, viewerMembershipRevision: 2,
-                    head: 21, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: old, now: .now)
+                    head: 21, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0), work: old, now: .now)
             case "unavailable": _ = try await store.commitRoomRecoveryUnavailable(old)
             case "retry": try await store.retryRoomRecoveryWork(old, at: .distantFuture)
             case "finish": _ = try await store.finishRoomRecoveryWork(old)

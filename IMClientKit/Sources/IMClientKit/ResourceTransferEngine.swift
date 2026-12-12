@@ -281,7 +281,8 @@ public actor ResourceTransferEngine {
                     // Object-provider denial may mean an expired signature. The
                     // persisted status action rechecks authority before a new plan;
                     // control-plane 403 remains terminal for this recovery round.
-                    let providerSignatureDenied = job.nextAction == .upload && http.service == "mediaProvider" && [401,403].contains(http.statusCode ?? 0)
+                    let providerSignatureDenied = (job.nextAction == .upload || job.nextAction == .create)
+                        && http.service == "mediaProvider" && [401,403].contains(http.statusCode ?? 0)
                     retryable = providerSignatureDenied || http.statusCode == 401 || http.statusCode == 408 || http.statusCode == 429 || (http.statusCode ?? 0) >= 500
                 default: retryable = false
                 }
@@ -319,7 +320,7 @@ public actor ResourceTransferEngine {
             case .cancel:
                 let session: ResourceUploadSession
                 if let saved = job.session { session = try await control.status(saved.locator) }
-                else { session = try await control.create(job.request) }
+                else { session = try await control.create(job.request.uploadDeclaration()) }
                 try Task.checkCancellation()
                 guard !closed else { throw CancellationError() }
                 let result = session.state == .completed ? session : try await control.cancel(session)

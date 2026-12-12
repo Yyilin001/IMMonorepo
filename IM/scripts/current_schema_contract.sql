@@ -561,6 +561,7 @@ SELECT CASE
                   ('resource_catalog','home_id','uuid','NO'),
                   ('resource_catalog','usage_kind','text','NO'),
                   ('resource_catalog','generation','int8','NO'),
+                  ('resource_catalog','storage_purged_at','timestamptz','YES'),
                   ('resource_catalog','display_name','text','NO'),
                   ('resource_catalog','pixel_width','int4','YES'),
                   ('resource_catalog','pixel_height','int4','YES'),
@@ -640,6 +641,7 @@ SELECT CASE
                   ('resource_upload_sessions','UNIQUE (media_id)'),
                   ('resource_upload_sessions','UNIQUE (home_kind, home_id, actor_user_id, operation_id)'),
                   ('resource_upload_sessions','CHECK ((generation > 0))'),
+                  ('resource_upload_sessions','CHECK (((request_json -> ''clientPreviews''::text) IS NULL))'),
                   ('resource_upload_sessions','CHECK ((storage_configuration_revision > 0))'),
                   ('resource_upload_sessions','CHECK (((NOT staging_cleanup_pending) OR (state = ''completed''::text)))'),
                   ('resource_upload_sessions','CHECK (((staging_cleanup_claim_token IS NULL) = (staging_cleanup_lease_expires_at IS NULL)))'),
@@ -787,11 +789,11 @@ SELECT CASE
                 AND contype = 'c' AND pg_get_constraintdef(oid) = 'CHECK ((applied_through >= 0))') AS ok
         )
         AND
-        -- @check schema_contract[im-current-105]
+        -- @check schema_contract[im-current-106]
         (
             SELECT
                 COALESCE((
-                    SELECT column_default = '''im-current-105''::text'
+                    SELECT column_default = '''im-current-106''::text'
                     FROM information_schema.columns
                     WHERE table_schema = 'im'
                       AND table_name = 'schema_contract'
@@ -809,7 +811,7 @@ SELECT CASE
                       AND relation.relname = 'schema_contract'
                       AND constraint_record.contype = 'c'
                       AND pg_get_constraintdef(constraint_record.oid)
-                          LIKE '%im-current-105%'
+                          LIKE '%im-current-106%'
                 ) AND EXISTS (
                     SELECT 1 FROM information_schema.columns
                     WHERE table_schema = 'im' AND table_name = 'auth_devices'

@@ -72,7 +72,7 @@ struct ReadDiffusionRoomRecoveryTests {
             baseTimestampMs: 1_750_000_010_000,
             prefix: "mega-offline"
         )
-        await f.wire.configureRoom(f.largeRoom, head: 500, readThrough: 5, events: latestOfflineEvent)
+        await f.wire.configureRoom(f.largeRoom, head: 500, readThrough: 5, events: latestOfflineEvent, unread: 495)
         await f.wire.resetCounters()
 
         // Reconnect: prepare() calls beginRoomRecoveryScan, which must force requires_state = 1
@@ -237,7 +237,7 @@ struct ReadDiffusionRoomRecoveryTests {
                 baseTimestampMs: 1_750_000_020_000,
                 prefix: "mega-polled"
             )
-            await f.wire.configureRoom(f.largeRoom, head: 500, readThrough: 12, events: updatedEvents)
+            await f.wire.configureRoom(f.largeRoom, head: 500, readThrough: 12, events: updatedEvents, unread: 488)
 
             let pollDeadline = ContinuousClock.now.advanced(by: .seconds(5))
             while true {
@@ -315,7 +315,7 @@ struct ReadDiffusionRoomRecoveryTests {
             baseTimestampMs: 1_750_000_010_000,
             prefix: "bounded-bg"
         ))
-        await f.wire.configureRoom(f.largeRoom, head: 6, readThrough: 3, events: updatedEvents)
+        await f.wire.configureRoom(f.largeRoom, head: 6, readThrough: 3, events: updatedEvents, unread: 3)
         await f.wire.resetCounters()
 
         do {
@@ -715,6 +715,7 @@ private actor ReadDiffusionTransportMock: ClientRoomRecoveryTransport, ClientGro
         var head: UInt64
         var readThrough: UInt64
         var events: [ClientGroupEvent]
+        var unread: UInt64 = 0
     }
 
     nonisolated let epoch = UUID()
@@ -731,8 +732,8 @@ private actor ReadDiffusionTransportMock: ClientRoomRecoveryTransport, ClientGro
         self.directoryRooms = directoryRooms
     }
 
-    func configureRoom(_ roomID: RoomID, head: UInt64, readThrough: UInt64, events: [ClientGroupEvent]) {
-        rooms[roomID] = .init(head: head, readThrough: readThrough, events: events)
+    func configureRoom(_ roomID: RoomID, head: UInt64, readThrough: UInt64, events: [ClientGroupEvent], unread: UInt64 = 0) {
+        rooms[roomID] = .init(head: head, readThrough: readThrough, events: events, unread: unread)
     }
 
     func resetCounters() {
@@ -764,7 +765,7 @@ private actor ReadDiffusionTransportMock: ClientRoomRecoveryTransport, ClientGro
                 head: info.head,
                 trimmedThrough: 0,
                 readThrough: info.readThrough,
-                latestOwnMessageSequence: 0
+                latestOwnMessageSequence: 0, unreadCount: info.unread
             )
             return (roomID, .state(state))
         })

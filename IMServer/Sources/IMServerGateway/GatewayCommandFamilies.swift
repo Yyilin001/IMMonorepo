@@ -421,8 +421,11 @@ struct GatewayGroupEventCommands: Sendable {
         }
         selected.reverse()
         response.groupEventTailPage.events = selected
-        response.groupEventTailPage.oldestReturnedSequence = selected.first?.roomSequence ?? page.oldestReturnedSequence
-        response.groupEventTailPage.newestReturnedSequence = selected.last?.roomSequence ?? page.newestReturnedSequence
+        // Preserve the scanned interval even when visibility filtering removed its endpoints.
+        // Only frame truncation actually drops coverage from the older end.
+        response.groupEventTailPage.oldestReturnedSequence = truncatedOlder
+            ? (selected.first?.roomSequence ?? page.oldestReturnedSequence) : page.oldestReturnedSequence
+        response.groupEventTailPage.newestReturnedSequence = page.newestReturnedSequence
         response.groupEventTailPage.hasOlder_p = page.hasOlder || truncatedOlder
         return response
     }

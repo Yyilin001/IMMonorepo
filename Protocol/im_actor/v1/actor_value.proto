@@ -49,8 +49,8 @@ message AuthenticatedReply {
   bytes response_body = 6;
 }
 
-// Fixed hot contracts. cold_value is
-// hot branches must never be emitted or accepted through that escape hatch.
+// Only low-frequency operations may use cold_value. Hot branches always
+// encode and decode through the typed contracts below.
 message HotEmpty {}
 message HotOwner { string shard_id = 1; sint64 epoch = 2; }
 message HotActivation { string room_id = 1; HotOwner owner = 2; sint64 activation_epoch = 3; HostIdentity host = 4; }

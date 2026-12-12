@@ -56,9 +56,6 @@ struct ConversationMessageRow: View {
             if store.isSelectingMessagesForForward { store.toggleForwardSelection(for: message) }
         }
         .userProfileSheet(item: $userProfile)
-        .onPlatformScrollVisibilityChange(threshold: 0.01) { visible in
-            if visible { Task { await store.reportVisibleMessage(message) } }
-        }
         // VoiceOver message operations belong to the whole row, whose target
         // includes the complete bubble and surrounding touch area. Attaching
         // them to the bubble lets a one-character Text inherit actionable

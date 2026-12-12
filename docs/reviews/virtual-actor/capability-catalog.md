@@ -51,7 +51,7 @@ The DTO register additionally includes the nine group-avatar intent, receipt, pr
 | C16 same-store forward | `ForwardMessagesHandling.forward(UserID, ForwardMessagesCommand) → [ForwardMessageResult]`; target `acceptForwardOwnerValidated` | `MessageForwardOperationID` for request; **each source×target** gets durable `target_client_message_id` and result row. | P per pair; acquire two-room reservation, source visibility and target acceptance under same-store single transaction with both activation fences; siblings independently succeed/fail. | D5; Core command/result mapper; internal source read stays server side. |
 | C17 forward replay repair | `ForwardMessagesService.clientMessageID/replayedResults/markResult` private methods | same operation + source message + target room pair; saved source room/revision and target client message ID. | P per pair; replay read may batch, but missing `result_message_id` repair must use per-pair reservation/fences, including historical success. | D5; no public raw SQL wire case. |
 | C18 cross-owner forward/import | `CrossOwnerForwarding.forward(...) → CrossOwnerForwardOutcome`; `ForwardImportEndpoint.deliver` | `MessageForwardOperationID` and export/inbox/receipt identities; target acceptance uses original target client ID. | P; durable export/delivery/receipt workflow and target import under target room fence; source authorization remains anchored to source snapshot. | D5; Server export/import DTO mapper. |
-| Q9 media message visibility | `MediaDownloadTargetResolving.downloadTarget(UserID, DeviceID, MediaID, MediaMessageLocation?) → ResourceTransferPlan` | none for authorization query; grant/session has own ID. | R only before grant; control device/account then owner message/membership/content snapshot, lock/recheck before issue and exchange; `message=nil` is media domain path. | D5, I1 HTTP; wire result is authorization decision/locator, never provider target/secret. |
+| Q9 media message visibility | `MediaDownloadTargetResolving.downloadTarget(UserID, DeviceID, MediaID, MediaMessageLocation?) → ResourceTransferPlan` | read-only visibility check. | Read device, route and owner visibility before issuing the target and recheck after signing. `message=nil` uses the media domain. | D5, I1 HTTP; wire result is authorization decision/locator, never provider target/secret. |
 | W1 forward delivery/media recovery | `ForwardDeliveryWorker.runOnce`, `ForwardMediaImportWorker.runOnce`, export/inbox/receipt stores and compactors | durable export/inbox/receipt/media import job IDs and leases. | P via workflow receipt; scanner/claim external, target import/accepted message uses room turn/fence. | D5; worker adapter and import wire mapper. |
 | W2 retention | `PostgresRoomLogRetentionStore.trimRoomLog(token:mode:window:now:) → RoomLogTrimReport` | exact room activation token; monotonic floor requires re-evaluating current readers. | Candidate scan is read-only; floor update and event deletion commit in one activation-fenced room maintenance turn. | D6; local worker, no public client case. |
 | W3 content review | `ContentReviewStore.claimPending/validateAndRenew/resolve/stageViolation/scheduleRetry` | message version + durable review job lease; trusted moderation command identity. | claim/retry external; room fact apply P and fenced; never mark job complete before apply. | D6 adapter, D2 moderation. |
@@ -127,14 +127,11 @@ Source extraction lists declared methods, not extension defaults or runtime cove
 - `func createProvenGroup(intent: GroupCreationIntent, placement: GroupRoomCreationIntent, capacityProfile: CapacityProfile, now: Date) async throws -> GroupCreationOperationResult`
 ## GroupRolePolicyBaselineReading (IMServerContracts/GroupRolePolicyBaseline.swift)
 - `func readRolePolicyBaseline(roomID: RoomID, actorUserID: UserID) async throws -> GroupRolePolicyBaseline`
-## MediaDownloadTargetResolving (MediaEdgeDownloadService.swift:8)
+## MediaDownloadTargetResolving (MediaEdgeDownloadService.swift:31)
 - `func downloadTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID, message: MediaMessageLocation?) async throws -> ResourceTransferPlan`
-## MediaDownloadSessionStore (MediaProviderSessionService.swift:74)
-- `func claimDownload( requesterUserID: UserID, deviceID: DeviceID, downloadSessionID: MediaDownloadSessionID, now: Date, leaseDuration: TimeInterval ) async throws -> ClaimedMediaDownload`
-- `func completeDownload(_ claim: ClaimedMediaDownload, now: Date) async throws`
-- `func releaseDownload(_ claim: ClaimedMediaDownload) async throws`
-## MediaStore (MediaService.swift:6)
-- `func requestDownload(requesterUserID: UserID, deviceID: DeviceID, mediaID: MediaID, expiresAt: Date, now: Date) async throws -> MediaDownloadGrant`
+- `func imagePreviewTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> MediaDownloadTargetEnvelope`
+## MediaStore (MediaEdgeDownloadService.swift:20)
+- `func authorizeDownload(requesterUserID: UserID, deviceID: DeviceID, mediaID: MediaID) async throws`
 ## ModerationStore (ModerationService.swift:141)
 - `func apply(command: ModerationCommand, capacityProfile: CapacityProfile, eventID: EventID, now: Date) async throws -> ModerationOutcome`
 ## TrustedSafetyModerationStore (ModerationService.swift:241)
@@ -184,7 +181,7 @@ All are in target `IMServer`; DTO target and Codable details are in the type reg
 | `GroupMessagingService.swift:232,291` | `public func create(actorUserID: UserID, operationID: GroupRoomOperationID, title: String, initialMemberUserIDs: [UserID]) async throws -> CreateGroupRoomOutcome`; `public func createStaged(actorUserID: UserID, operationID: GroupRoomOperationID, title: String, stagedMemberCount: Int) async throws -> CreateGroupRoomOutcome` |
 | `IMServerContracts/HTTPOperationHandling.swift:26` | `GroupCreationOperationHandling.begin/append/finalize/recover` takes `GroupCreationIntent`, `GroupCreationAppendRequest`, or `GroupCreationRecoveryRequest` and returns `GroupCreationOperationResult`; implementation is `PostgresGroupCreationOperationStore`. |
 | `GroupInvitationOperationCoordinator.swift` | `submitOperation(_:deadline:)` dispatches create, revoke, submit, cancel and decide through `GroupInvitationOperationIntent.action`. Preview remains a separate read. |
-| `MediaProviderSessionService.swift:127` | `public func exchangeDownload(actorUserID: UserID, deviceID: DeviceID, downloadSessionID: MediaDownloadSessionID) async throws -> ResourceTransferPlan` |
+| `RoomRefMediaDownloadClient.swift:31,79` | `downloadTarget` and `imagePreviewTarget` recheck visibility after provider signing. |
 | `ForwardDeliveryWorker.swift:94` | `public func runOnce(sourceShardID: String, limit: Int) async throws -> ForwardDeliveryReport` |
 | `ForwardMediaImportWorker.swift:131` | `public func runOnce(exportID: UUID) async throws -> ForwardMediaImportOutcome` |
 | `IMServerApplication/GroupInviteCreationRecoveryWorker.swift:120` | `public func runOnce(limit: Int = 8) async throws -> GroupInviteCreationRecoveryReport` |

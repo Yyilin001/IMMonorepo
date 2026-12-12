@@ -493,7 +493,7 @@ struct RoomRecoveryCrashTests {
             let scope = try await store.beginRoomRecoveryScan(userID: Self.user)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             _ = try await store.commitRoomRecoveryState(.init(roomID: Self.room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0),
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0),
                 work: work, now: .now)
             let pending = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             #expect(!pending.requiresState && pending.targetHead == 1)
@@ -592,7 +592,7 @@ struct RoomRecoveryCrashTests {
             try await store.enqueueRoomRecovery(roomID: Self.room, targetHead: 1, priority: 1, scope: scope, now: .now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             _ = try await store.commitRoomRecoveryState(.init(roomID: Self.room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0),
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0),
                 work: work, now: .now)
             // Realtime delivery has durably caught up, leaving the scheduler to finish separately.
             _ = try await store.applyGroupEventPageReportingChanges(Self.page())
@@ -628,7 +628,7 @@ struct RoomRecoveryCrashTests {
             try await store.enqueueRoomRecovery(roomID: Self.room, targetHead: 2, priority: 1, scope: scope, now: .now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             _ = try await store.commitRoomRecoveryState(.init(roomID: Self.room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 2, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0),
+                viewerMembershipRevision: 1, head: 2, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0),
                 work: work, now: .now)
         }
         if transaction == "retryWork" {
@@ -673,7 +673,7 @@ struct RoomRecoveryCrashTests {
             try await store.commitRoomRecoveryDirectoryPage(Self.directoryPage(), expectedCursor: nil, request: try await store.roomRecoveryScan(scope: scope), now: .now)
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             _ = try await store.commitRoomRecoveryState(.init(roomID: Self.room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0),
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0),
                 work: work, now: .now)
             if transaction == "removal" || ["snapshot", "snapshotNonempty", "snapshotCleanup"].contains(transaction) {
                 let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
@@ -699,7 +699,7 @@ struct RoomRecoveryCrashTests {
             try await store.enqueueRoomRecovery(roomID: Self.room, targetHead: 1, priority: 1, scope: scope, now: .now)
             let initial = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             _ = try await store.commitRoomRecoveryState(.init(roomID: Self.room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0),
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0),
                 work: initial, now: .now)
             bodyWork = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
         }
@@ -783,7 +783,7 @@ struct RoomRecoveryCrashTests {
         } else if transaction == "state" {
             let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
             _ = try await store.commitRoomRecoveryState(.init(roomID: Self.room, ownerEpoch: 1,
-                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0),
+                viewerMembershipRevision: 1, head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0),
                 work: work, now: .now)
         } else if transaction == "emptyDirectory" || transaction == "finalDirectory" {
             try await store.commitRoomRecoveryDirectoryPage(Self.followingDirectoryPage(final: transaction == "finalDirectory"),

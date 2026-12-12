@@ -661,7 +661,8 @@ OSS `OSSUploadTransport` 当前声明 `.httpPut`、最大 256 MiB；有效上限
 - [Apple 文件系统](https://developer.apple.com/documentation/foundation/using-the-file-system-effectively)：按持久性选择目录；项目对应 AccountStorageScope 和 FileStore。
 - [OSS GetObject](https://help.aliyun.com/zh/oss/developer-reference/getobject)：Range 和条件请求；项目对应 RangeDownloadTransport、DownloadCache。
 - [SQLite 原子提交](https://www.sqlite.org/atomiccommit.html)、[WAL](https://www.sqlite.org/wal.html)：数据库事务边界和单 writer。项目的文件操作 journal、短事务和快照合批是基于这些边界的设计。
-- 当前代码入口：[ResourceCenter](../../IMClientKit/Sources/IMClientKit/Resources/ResourceCenter.swift)、[任务读模型](../../IMClientKit/Sources/IMClientKit/Resources/ResourceTransfers.swift)、[任务查询和命令](../../IMClientKit/Sources/IMClientKit/Resources/GRDBResourceTransfers.swift)、[管理页面](../../IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift)、[OSS能力](../../IMServer/Sources/IMServerInfrastructure/Resources/Adapters/OSS/OSSUploadTransport.swift)。
+- `ResourceCenterView` 已于 `10880bdf` 移除。管理页面属于本提案的设计范围。
+- 当前代码入口：[ResourceCenter](../../IMClientKit/Sources/IMClientKit/Resources/ResourceCenter.swift)、[任务读模型](../../IMClientKit/Sources/IMClientKit/Resources/ResourceTransfers.swift)、[任务查询和命令](../../IMClientKit/Sources/IMClientKit/Resources/GRDBResourceTransfers.swift)、[OSS能力](../../IMServer/Sources/IMServerInfrastructure/Resources/Adapters/OSS/OSSUploadTransport.swift)。
 
 
 ## 22. 前台重试实施状态补充

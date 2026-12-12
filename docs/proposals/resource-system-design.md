@@ -62,7 +62,7 @@
 9. **草案基线中的资料变化仅覆盖部分私聊受众。** 原公开资料 worker枚举已有消息的私聊对端，不做全群分发；草案基线的群昵称写入没有对应群日志变更事件。当前工作区将普通修改改为作者变更发布，并以[安全失效 worker](../../IMServer/Sources/IMServerInfrastructure/ProfileSecurityInvalidationWorker.swift)承接停用/隐藏的持久失效；验证与剩余边界见[作者资料实施记录](author-presentation-implementation.md)。
 10. **客户端资料缓存缺少上下文。** [资料仓储](../../IMClientKit/Sources/IMClientKit/ProfileRepository.swift)尚无跨调用合并、TTL 或 in-flight 共享；本地资料按 user ID 存储，不能作为所有上下文的访问资格。
 11. **草案基线中的资料查询缺少跨库授权。** 旧查询曾在 control 库读取本地房间成员关系，现已退役；当前 [资料展示接线](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/ResourceProfilePresentationWiring.swift)组合控制域合批读取与房间 Actor 授权，当前边界及验收见[实施记录](resource-system-implementation.md)。
-12. **已有 provider 接口尚不足以隔离运营商。** [下载 provider](../../IMServer/Sources/IMServerApplication/MediaProviderSessionService.swift)按 MediaID 签目标，通用头策略包含厂商前缀；[客户端传输](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)固定 PUT/GET。需要补精确 blob placement、后端绑定及声明式传输计划，保证切换默认后端不影响旧对象与进行中的会话。
+12. **已有 provider 接口尚不足以隔离运营商。** [下载 provider](../../IMServer/Sources/IMServerApplication/MediaEdgeDownloadService.swift)按 MediaID 签目标，通用头策略包含厂商前缀；[客户端传输](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)固定 PUT/GET。需要补精确 blob placement、后端绑定及声明式传输计划，保证切换默认后端不影响旧对象与进行中的会话。
 
 这些发现指导工作优先级。当前纯消息发送/恢复容量证据不能证明头像、资料查询和 CDN 的组合容量。
 
@@ -540,10 +540,11 @@ staging 与下载缓存各自有预算，并受设备可用空间总预算约束
 | --- | --- | --- |
 | `GET /api/resource-capabilities` | 用途支持、档位、大小、上传方式、当前协议能力 | 配置提示，不代替服务端校验 |
 | `POST /api/resource-uploads` | usage、大小、声明类型/摘要、operation → session/resource/status | 同指纹重试同结果；按 home 路由 |
-| `GET /api/resource-uploads/:id` | 携带 home；返回当前阶段、可信进度、有限分页 parts、下次查询时间 | 仅上传主体；不泄露 provider secret |
-| `POST /api/resource-uploads/:id/targets` | home + 当前 generation，为有限 parts 续签目标 | 每批建议 ≤ 16 parts；不延长 session 自身寿命 |
-| `POST /api/resource-uploads/:id/finalize` | home + parts/摘要声明 → processing/completed | provider 事实验证；幂等异步推进 |
-| `POST /api/resource-uploads/:id/cancel` | home + operation → 终态或明确完成冲突 | 不撤回业务消息 |
+| `POST /api/resource-uploads/previews` | locator、generation → 双档预览计划或本地上传确认 | 独立预留，两档摘要匹配后发布，数据库不存图像字节 |
+| `POST /api/resource-uploads/status` | 携带 home；返回当前阶段、可信进度、有限分页 parts、下次查询时间 | 仅上传主体；不泄露 provider secret |
+| `POST /api/resource-uploads/targets` | home + 当前 generation，为有限 parts 续签目标 | 每批建议 ≤ 16 parts；不延长 session 自身寿命 |
+| `POST /api/resource-uploads/finalize` | home + parts/摘要声明 → processing/completed | provider 事实验证；幂等异步推进 |
+| `POST /api/resource-uploads/cancel` | home + operation → 终态或明确完成冲突 | 不撤回业务消息 |
 | `POST /api/resources/describe-batch` | 完整 context keys → descriptors/variant states | 同 actor，≤ 100 项，限制去重 room 数 |
 | `POST /api/resources/access-batch` | context + 精确变体 → 临时能力或 per-item 状态 | 同 actor；不得批量授予目录/桶范围权限 |
 | `POST /api/profile-presentations/batch` | 有界资料 lookup + 展示 lease + 当前版本，可选小头像 access | 同 actor/device；跨 room 权威路由；每项独立授权；旧 `/api/profile-views/batch` 返回 410 |

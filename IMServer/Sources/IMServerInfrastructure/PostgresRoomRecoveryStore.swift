@@ -9,6 +9,17 @@ public struct PostgresRoomRecoveryStore: RoomStateReading {
     private let database: any Database
     private let schema: String
 
+    private func unreadCountSQL(viewer: SQLQueryString) -> SQLQueryString {
+        let unread = unreadMessageRowsSQL(schema: schema, room: "room.room_id", viewer: viewer,
+                                          readThrough: "COALESCE(receipt.read_through_room_sequence, 0)")
+        return """
+            CASE WHEN member.joined_revision IS NOT NULL AND room.dissolved_at IS NULL
+                      AND room.room_sequence > COALESCE(receipt.read_through_room_sequence, 0)
+                 THEN (SELECT COUNT(*) FROM (\(unread)) AS unread)
+                 ELSE 0 END
+            """
+    }
+
     public init(database: any Database, schema: String = "im") throws {
         guard schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
             throw RoomRecoveryReadError.invalidRequest
@@ -35,7 +46,8 @@ public struct PostgresRoomRecoveryStore: RoomStateReading {
             SELECT room.room_id, room.owner_epoch, member.joined_revision,
                    room.room_sequence AS head, room.log_trimmed_through_room_sequence AS trimmed,
                    COALESCE(receipt.read_through_room_sequence, 0) AS read_through,
-                   COALESCE(\(unsafeRaw: schema).latest_sender_room_sequence(room.room_id, \(bind: actor)), 0) AS own_sequence
+                   COALESCE(\(unsafeRaw: schema).latest_sender_room_sequence(room.room_id, \(bind: actor)), 0) AS own_sequence,
+                   \(unreadCountSQL(viewer: "\(bind: actor)")) AS unread_count
             FROM \(unsafeRaw: schema).rooms AS room
             JOIN LATERAL (
                 SELECT member.joined_revision
@@ -53,12 +65,12 @@ public struct PostgresRoomRecoveryStore: RoomStateReading {
         for row in rows {
             let id = RoomID(uuid: row.roomID)
             guard seen.insert(id).inserted,
-                  [row.ownerEpoch, row.joinedRevision, row.head, row.trimmed, row.readThrough, row.ownSequence].allSatisfy({ $0 >= 0 })
+                  [row.ownerEpoch, row.joinedRevision, row.head, row.trimmed, row.readThrough, row.ownSequence, row.unreadCount].allSatisfy({ $0 >= 0 })
             else { throw RoomRecoveryReadError.corruptPersistence }
             let state = try RoomSynchronizationState(roomID: id, ownerEpoch: UInt64(row.ownerEpoch),
                 viewerMembershipRevision: UInt64(row.joinedRevision), head: UInt64(row.head),
                 trimmedThrough: UInt64(row.trimmed), readThrough: UInt64(row.readThrough),
-                latestOwnMessageSequence: UInt64(row.ownSequence))
+                latestOwnMessageSequence: UInt64(row.ownSequence), unreadCount: UInt64(row.unreadCount))
             result[id] = .state(state)
         }
         return result
@@ -85,7 +97,8 @@ public struct PostgresRoomRecoveryStore: RoomStateReading {
             SELECT request.ordinal, request.room_id, room.owner_epoch, member.joined_revision,
                    room.room_sequence AS head, room.log_trimmed_through_room_sequence AS trimmed,
                    COALESCE(receipt.read_through_room_sequence, 0) AS read_through,
-                   COALESCE(\(unsafeRaw: schema).latest_sender_room_sequence(request.room_id, request.viewer_user_id), 0) AS own_sequence
+                   COALESCE(\(unsafeRaw: schema).latest_sender_room_sequence(request.room_id, request.viewer_user_id), 0) AS own_sequence,
+                   \(unreadCountSQL(viewer: "request.viewer_user_id")) AS unread_count
             FROM requested AS request
             LEFT JOIN \(unsafeRaw: schema).rooms AS room ON room.room_id = request.room_id
             LEFT JOIN LATERAL (
@@ -108,12 +121,12 @@ public struct PostgresRoomRecoveryStore: RoomStateReading {
                   let head = row.head, let trimmed = row.trimmed else {
                 result[key] = .unavailable; continue
             }
-            guard [epoch, membership, head, trimmed, row.readThrough, row.ownSequence].allSatisfy({ $0 >= 0 }) else {
+            guard [epoch, membership, head, trimmed, row.readThrough, row.ownSequence, row.unreadCount].allSatisfy({ $0 >= 0 }) else {
                 throw RoomRecoveryReadError.corruptPersistence
             }
             result[key] = .state(try .init(roomID: key.roomID, ownerEpoch: UInt64(epoch),
                 viewerMembershipRevision: UInt64(membership), head: UInt64(head), trimmedThrough: UInt64(trimmed),
-                readThrough: UInt64(row.readThrough), latestOwnMessageSequence: UInt64(row.ownSequence)))
+                readThrough: UInt64(row.readThrough), latestOwnMessageSequence: UInt64(row.ownSequence), unreadCount: UInt64(row.unreadCount)))
         }
         return result
     }
@@ -127,10 +140,10 @@ private struct RecoveryStateRow: Decodable {
     let head: Int64
     let trimmed: Int64
     let readThrough: Int64
-    let ownSequence: Int64
+    let ownSequence: Int64, unreadCount: Int64
     enum CodingKeys: String, CodingKey {
         case roomID = "room_id", ownerEpoch = "owner_epoch", joinedRevision = "joined_revision"
-        case head, trimmed, readThrough = "read_through", ownSequence = "own_sequence"
+        case head, trimmed, readThrough = "read_through", ownSequence = "own_sequence", unreadCount = "unread_count"
     }
 }
 
@@ -141,10 +154,10 @@ private struct RecoveryPairInput: Encodable {
 private struct RecoveryPairStateRow: Decodable {
     let ordinal: Int64, roomID: UUID
     let ownerEpoch: Int64?, joinedRevision: Int64?, head: Int64?, trimmed: Int64?
-    let readThrough: Int64, ownSequence: Int64
+    let readThrough: Int64, ownSequence: Int64, unreadCount: Int64
     enum CodingKeys: String, CodingKey {
         case ordinal, roomID = "room_id", ownerEpoch = "owner_epoch", joinedRevision = "joined_revision"
-        case head, trimmed, readThrough = "read_through", ownSequence = "own_sequence"
+        case head, trimmed, readThrough = "read_through", ownSequence = "own_sequence", unreadCount = "unread_count"
     }
 }
 

@@ -6,27 +6,29 @@
 
 上传使用 OSS V4 预签名 PUT，签名绑定内容类型、声明长度、防覆盖和私有对象 ACL。临时凭据只出现在短期能力中，不进入业务持久化。当前 OSS 适配器提供单次 PUT、逐片 PUT 及各自的后台授权计划，最大 256 MiB；双方支持分片时优先选择逐片传输，每片最多 8 MiB、最多 32 片。客户端最终 SHA-256 由资源发布流程核验，不能将用户提交的 OSS 元数据当作已核验摘要。
 
-下载沿用通用的 `SignedResourceDelivery` 和 Account 的 `/api/resource-bytes/:placementID`，保留现有授权、到期、Range、完整性校验和缓存合同。该实现已从本地适配目录移到基础设施目录；原 `LocalResourceDelivery` 名称保留为兼容别名。当前没有启用公开 Bucket 或 CDN。
+业务服务校验权限和对象版本后，OSS 原件和预览使用短期签名 GET 地址。iOS 直接向私有 Bucket 请求字节，通过 Range 和 ETag 续传，完整文件按长度和 SHA-256 校验后才发布。服务端可使用内网 Endpoint，客户端计划使用同区域公网 Endpoint。日志中不得记录签名 URL。本地存储继续使用 Account 的 `/api/resource-bytes/:placementID`。
+
+发送端按需生成 320 和 1280 两档 JPEG，分别限制在 64 KiB 与 256 KiB 内。`POST /api/resource-uploads` 只携带上传声明和可选的 `previewManifest`。客户端随后向 `POST /api/resource-uploads/previews` 提交 locator 与 generation。OSS 返回两个防覆盖 PUT 计划，本地适配器返回 `supply` 并接受向同一接口提交的受限 JPEG。扫描阶段核对两份字节的摘要、大小和帧尺寸，不解码聊天图片。取消、过期或失败时，未发布预览和原件也进入清理。
 
 ## 对象身份与删除
 
 此适配器只支持**从未启用版本控制的私有 Bucket**，启动检查拒绝已启用或已暂停版本控制的 Bucket。每个 binding/revision 应使用独立且稳定的 prefix；改变 Bucket、prefix 等对象定位配置必须增加 revision，并保留仍被引用的旧配置。
 
-最终对象使用预分配的 UUID key，写入前以有界内存暂存到私有临时目录并核验全文摘要。OSS `x-oss-forbid-overwrite` 防止同一身份被替换；冲突时核对原对象事实，仅同内容重试成功。
+最终对象使用预分配的 UUID key。聊天附件、预览和转发副本各有独立的目标身份。写入或复制时启用防覆盖，冲突时核对原对象事实，仅同内容重试成功。同一 OSS 绑定下的转发和导入使用 [CopyObject](https://www.alibabacloud.com/help/en/oss/developer-reference/copyobject)，源对象以 ETag 为条件。跨存储适配器复制仍需传输对象字节。
 
 删除把同一 key 原子替换为零字节 tombstone。迟到的防覆盖 PUT 会与 tombstone 冲突，不能复活该对象；上传取消使用相同机制。**不能用生命周期过期、手工 DELETE 或外部清理删除这些 tombstone**。它们不是待清理的泄漏文件，而是永久删除栅栏。对象内容被清除，仍保留零字节对象与元数据。运行凭据不需要 `oss:DeleteObject`。
 
-远端读取按 ETag 栅栏执行有界 Range 请求，每次最多获取 1 MiB，并从该缓冲区逐次输出最多 64 KiB；完整读取时核对全文 SHA-256，取消后停止交付。读取 256 MiB 对象需要 256 次 GET，不含 HEAD；每个读取器的范围缓冲上限为 1 MiB。定向测试验证请求数、分块、ETag/范围/长度/摘要拒绝和取消；尚未进行真实 OSS 大对象吞吐压测，不能将请求数下降视为吞吐或延迟验收。
+服务端校验读取按 ETag 栅栏执行有界 Range 请求，每次最多获取 1 MiB，并从该缓冲区逐次输出最多 64 KiB；完整读取时核对全文 SHA-256，取消后停止交付。读取 256 MiB 对象需要 256 次 GET，不含 HEAD；每个读取器的范围缓冲上限为 1 MiB。定向测试验证请求数、分块、ETag/范围/长度/摘要拒绝和取消；尚未进行真实 OSS 大对象吞吐压测，不能将请求数下降视为吞吐或延迟验收。
 
 ## 分片续传与暂存回收
 
-每片是独立、私有、不可覆盖的 OSS PutObject，key 由媒体身份、冻结的全文摘要和片号确定。重建服务后，通过 HEAD 的大小和 ETag 恢复已确认片；默认只签发下一缺片，显式请求最多 16 个不重复片号。后台授权绑定原会话、generation、媒体身份、片号和截止时间。签名绑定长度，原生防覆盖规则见 [PutObject](https://www.alibabacloud.com/help/en/oss/developer-reference/putobject)。供应商的 UploadId/CompleteMultipartUpload 接口未启用。
+每片是独立、私有、不可覆盖的 OSS PutObject，key 由媒体身份、冻结的全文摘要和片号确定。重建服务后，通过 HEAD 的大小和 ETag 恢复已确认片；默认只签发下一缺片，显式请求最多 16 个不重复片号。后台授权绑定原会话、generation、媒体身份、片号和截止时间。签名绑定长度，原生防覆盖规则见 [PutObject](https://www.alibabacloud.com/help/en/oss/developer-reference/putobject)。客户端不持有 OSS 的 UploadId。
 
-finalize 比对完整片清单和 ETag，再顺序读取各片；打开时及每次 Range 请求均检查对应 ETag，并在流结束前核对全文 SHA-256。最终对象继续通过已有的服务端暂存、摘要核验和不可覆盖 PUT 发布。这会使用服务端磁盘及双向流量，不能把客户端断点续传等同于已通过吞吐或费用验收。单次缺片查询最多执行 32 个 HEAD，显式片号只检查所请求的片；状态确认、最终校验和读取还会产生 HEAD/GET，部署需按实际文件大小与重试率计入请求预算。条件读取语义见 [GetObject](https://www.alibabacloud.com/help/en/oss/developer-reference/getobject)。
+finalize 比对片清单和 ETag，按版本读取暂存内容一次并核对全文 SHA-256。声明中的摘要不能作为独立校验证据。单对象校验后由 OSS 复制，多对象使用 [UploadPartCopy](https://www.alibabacloud.com/help/en/oss/developer-reference/uploadpartcopy) 和 [CompleteMultipartUpload](https://www.alibabacloud.com/help/en/oss/developer-reference/completemultipartupload) 组装。正常发布不再写本地临时原件或从服务端回传整份文件。启用 ClamAV 时保留单独扫描。进程崩溃可能留下尚未完成的多段上传，应仅为未完成的多段上传配置超时回收，保留所有已完成对象及删除标记。
 
-新建库 `im-current-78` 在发布事务内把上传会话标记为待清理；Account 为每个物理 owner 启动独立的 `resource_staging_cleanup` 循环。清理只读已完成会话的冻结 binding 和请求，不依赖用户设备仍在线，也不删除最终 placement。每次只领取一个会话，租约五分钟，单次提供方工作预算两分钟；取消会等待子任务结束，失败三十秒后重试，旧租约令牌不能确认或推迟新领取的工作。成功清理全部暂存 key 后才清除待办，发布响应不再等待云端清理成功。未完成会话的取消/到期仍由持久 purge outbox 恢复。
+当前库 `im-current-106` 在发布事务内把上传会话标记为待清理；Account 为每个物理 owner 启动独立的 `resource_staging_cleanup` 循环。清理只读已完成会话的冻结 binding 和请求，不依赖用户设备仍在线，也不删除最终 placement。每次只领取一个会话，租约五分钟，单次提供方工作预算两分钟；取消会等待子任务结束，失败三十秒后重试，旧租约令牌不能确认或推迟新领取的工作。成功清理全部暂存 key 后才清除待办，发布响应不再等待云端清理成功。未完成会话的取消/到期仍由持久 purge outbox 恢复。
 
-清理会把已上传与尚未上传的全部可能片 key 都写为永久 tombstone，确保已经签发或在途的旧 PUT 不能晚到复活。最多 32 片加整文件暂存 key，以及最终 placement，每次上传最多涉及 34 个永久对象身份；取消也可能为尚未上传的片创建标记。临时字节会被回收，标记本身继续保留。容量盘点的 `uploads/` 分类包含这些片 key；完成和取消后的标记都计入数量与费用。现场应监控 `resource_upload_sessions` 中 `staging_cleanup_pending=true` 的数量与最早重试时间；长期积压时排查凭据、提供方可用性和 worker 生命周期，不能清除待办或删除围栏来隐藏失败。
+清理会把已上传与尚未上传的全部可能片 key 都写为永久 tombstone，确保已经签发或在途的旧 PUT 不能晚到复活。最多 32 片加整文件暂存 key，以及最终 placement，这部分最多涉及 34 个永久对象身份，双档预览另占 2 个；取消也可能为尚未上传的片创建标记。临时字节会被回收，标记本身继续保留。容量盘点的 `uploads/` 分类包含这些片 key；完成和取消后的标记都计入数量与费用。现场应监控 `resource_upload_sessions` 中 `staging_cleanup_pending=true` 的数量与最早重试时间；长期积压时排查凭据、提供方可用性和 worker 生命周期，不能清除待办或删除围栏来隐藏失败。
 
 ## 永久对象的容量盘点与保留
 
@@ -63,7 +65,7 @@ python3 -m venv /tmp/im-oss-capacity
 
 凭据通过运行环境注入。STS 使用 `IM_OSS_SECURITY_TOKEN` 和 ISO-8601 `IM_OSS_CREDENTIAL_EXPIRATION`；环境变量模式的进程需要在凭据过期前轮换并重启。ECS RAM Role 部署可设置 `IM_OSS_CREDENTIAL_FILE=/run/im-oss-role/credentials.json`：服务按请求读取有界的凭据文件，拒绝缺失、损坏或过期内容，文件配置失败时不回退到环境变量凭据。宿主机通过 `scripts/refresh_ecs_oss_credentials.py --role-name <role> --output <absolute-path>` 使用 IMDS 获取角色凭据，原子替换权限为 0600 的文件；由 systemd timer 每 5 分钟执行。容器应只读挂载整个凭据目录，以便原子替换后的新文件立即可见。角色轮换无需重启 Account/Gateway。`OSSCredentialProvider(load:)` 仍支持装配层注入其他凭据来源。不得将本机 CLI 的临时登录当作长期部署凭据。
 
-运行权限应限制为目标 Bucket 的 `oss:GetBucketAcl`、`oss:GetBucketVersioning`，以及绑定 prefix 下的 `oss:GetObject`、`oss:PutObject`。Bucket 版本控制、ACL、生命周期变更不属于运行权限。
+运行权限应限制为目标 Bucket 的 `oss:GetBucketAcl`、`oss:GetBucketVersioning`，以及绑定 prefix 下的 `oss:GetObject`、`oss:PutObject` 和 [`oss:AbortMultipartUpload`](https://www.alibabacloud.com/help/en/oss/developer-reference/abortmultipartupload)。Bucket 版本控制、ACL、生命周期变更不属于运行权限。
 
 ## 资源扫描配置
 

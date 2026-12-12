@@ -79,27 +79,33 @@ type Pending = {
   reason: Reason;
   principal: string;
 };
-function readPending(): Pending | null {
+function pendingKey(principal: string) {
+  return `im-admin-pending-disable:${principal}`;
+}
+
+function readPending(principal: string): Pending | null {
   try {
     const value = JSON.parse(
-      sessionStorage.getItem("im-admin-pending-disable") ?? "null",
+      sessionStorage.getItem(pendingKey(principal)) ?? "null",
     );
-    const uuid = /^[a-f0-9-]{36}$/i;
+    const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
     return value &&
+      value.principal === principal &&
+      typeof value.operationID === "string" &&
       uuid.test(value.operationID) &&
+      typeof value.userID === "string" &&
       uuid.test(value.userID) &&
-      reasonLabels[value.reason as Reason] &&
-      typeof value.principal === "string"
+      typeof value.reason === "string" &&
+      Object.hasOwn(reasonLabels, value.reason)
       ? value
       : null;
   } catch {
     return null;
   }
 }
-function remember(value: Pending | null) {
-  if (value)
-    sessionStorage.setItem("im-admin-pending-disable", JSON.stringify(value));
-  else sessionStorage.removeItem("im-admin-pending-disable");
+
+function remember(value: Pending) {
+  sessionStorage.setItem(pendingKey(value.principal), JSON.stringify(value));
 }
 
 function Login({ onLogin }: { onLogin: (identity: Identity) => void }) {
@@ -219,14 +225,15 @@ function Workspace({
   const [confirmation, setConfirmation] = useState<User>();
   const [reason, setReason] = useState<Reason>("policy_enforcement");
   const [confirmHandle, setConfirmHandle] = useState("");
-  const [pending, setPending] = useState<Pending | null>(readPending);
+  const principal = `admin:${identity.username}`;
+  const [ownPending, setPending] = useState(() => readPending(principal));
+  const operationRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => operationRequest.current?.abort(), []);
   const [operating, setOperating] = useState(false);
   const [operationError, setOperationError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const requestGeneration = useRef(0);
   const detailGeneration = useRef(0);
-  const ownPending =
-    pending?.principal === `admin:${identity.username}` ? pending : null;
 
   useEffect(() => {
     const generation = ++requestGeneration.current;
@@ -267,14 +274,29 @@ function Workspace({
       void message.error(errorMessage(error));
     }
   }
-  function finishOperation(result: Audit) {
+  function finishOperation(operation: Pending, result: Audit) {
+    const current = readPending(principal);
+    if (current?.operationID !== operation.operationID) {
+      setPending(current);
+      return;
+    }
+    if (
+      result.operationID.toLowerCase() !== operation.operationID.toLowerCase() ||
+      result.principal !== principal ||
+      result.action !== "account_disable" ||
+      result.targetUserID?.toLowerCase() !== operation.userID.toLowerCase() ||
+      result.reason !== operation.reason
+    ) {
+      setOperationError("返回的审计记录与原操作不符，请核对操作编号。");
+      return;
+    }
     if (result.outcome === "pending") {
       setOperationError(
         "操作结果尚未确认。可以重试原操作；系统会使用同一个操作编号。",
       );
       return;
     }
-    remember(null);
+    sessionStorage.removeItem(pendingKey(principal));
     setPending(null);
     setOperationError("");
     setRefresh((value) => value + 1);
@@ -282,36 +304,32 @@ function Workspace({
     if (selected && selected.userID === result.targetUserID)
       void showUser(selected.userID);
   }
-  async function submit(operation: Pending) {
+
+  async function runOperation(operation: Pending, mode: "submit" | "check") {
+    if (operation.principal !== principal || operationRequest.current) return;
+    const controller = new AbortController();
+    operationRequest.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
     setOperating(true);
     setOperationError("");
     try {
-      finishOperation(
-        await api<Audit>(`/users/${operation.userID}/disable`, {
-          operationID: operation.operationID,
-          reason: operation.reason,
-        }),
-      );
+      const result = mode === "submit"
+        ? await api<Audit>(`/users/${operation.userID}/disable`, {
+            operationID: operation.operationID,
+            reason: operation.reason,
+          }, signal)
+        : await api<Audit>(`/audit/${operation.operationID}`, undefined, signal);
+      if (!controller.signal.aborted) finishOperation(operation, result);
     } catch (error) {
-      setOperationError(errorMessage(error));
-    } finally {
-      setOperating(false);
-    }
-  }
-  async function checkOperation() {
-    if (!ownPending) return;
-    setOperating(true);
-    setOperationError("");
-    try {
-      finishOperation(await api<Audit>(`/audit/${ownPending.operationID}`));
-    } catch (error) {
+      if (controller.signal.aborted) return;
       setOperationError(
-        error instanceof ApiError && error.status === 404
+        mode === "check" && error instanceof ApiError && error.status === 404
           ? "服务端尚未登记该操作。可重试原操作。"
           : errorMessage(error),
       );
     } finally {
-      setOperating(false);
+      operationRequest.current = null;
+      if (!controller.signal.aborted) setOperating(false);
     }
   }
   function beginDisable() {
@@ -320,7 +338,7 @@ function Workspace({
       operationID: crypto.randomUUID(),
       userID: confirmation.userID,
       reason,
-      principal: `admin:${identity.username}`,
+      principal,
     };
     // 先记录操作编号，刷新页面或响应丢失也不创建第二次禁用意图。
     try {
@@ -333,7 +351,7 @@ function Workspace({
     }
     setPending(operation);
     setConfirmation(undefined);
-    void submit(operation);
+    void runOperation(operation, "submit");
   }
   function openConfirmation(user: User) {
     setConfirmation(user);
@@ -455,7 +473,7 @@ function Workspace({
                           aria-label="查询结果"
                           loading={operating}
                           disabled={operating}
-                          onClick={checkOperation}
+                          onClick={() => void runOperation(ownPending, "check")}
                         >
                           查询结果
                         </Button>
@@ -463,7 +481,7 @@ function Workspace({
                           loading={operating}
                           disabled={operating || identity.role !== "operator"}
                           aria-label="重试原操作"
-                          onClick={() => void submit(ownPending)}
+                          onClick={() => void runOperation(ownPending, "submit")}
                         >
                           重试原操作
                         </Button>
@@ -961,7 +979,7 @@ function Root() {
             <Button onClick={() => void check()}>重新连接</Button>
           </main>
         ) : identity ? (
-          <Workspace identity={identity} onLogout={() => setIdentity(null)} />
+          <Workspace key={identity.username} identity={identity} onLogout={() => setIdentity(null)} />
         ) : (
           <Login onLogin={setIdentity} />
         )}

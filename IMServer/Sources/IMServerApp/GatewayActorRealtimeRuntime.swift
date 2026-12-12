@@ -43,7 +43,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
 
     static func build(configuration: GatewayRuntimeConfiguration, prepared: GatewayPreparedAssembly,
                       roomServices: GatewayRoomServicesAssembly, actors: RoomActorApplication,
-                      actorFactories: [String: RoomServerActivationFactory]) async throws -> GatewayActorRealtimeRuntime {
+                      actorFactories: RoomServerActivationFactories?) async throws -> GatewayActorRealtimeRuntime {
         let metrics = ActorRealtimeMetrics()
         let actor = prepared.roomOwners.actorConfiguration
         guard let serviceQualification = actors.serviceQualification else {
@@ -125,14 +125,12 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             serviceOwnerAccess: actor.realtimeServiceOwnerAccess,
             limits: .init(maximumConcurrentCalls: maximumCallbackCalls))
         do {
-            let orderedFactories = actorFactories.keys.sorted().compactMap { actorFactories[$0] }
-            await handle.configureRoomDeliveryPeerFailure { host, gateway in
-                for factory in orderedFactories {
-                    await factory.roomDeliveryPeerUnavailable(host: host, gateway: gateway)
+            if let actorFactories {
+                let deliverySessions = actorFactories.deliverySessions
+                await handle.configureRoomDeliveryPeerFailure { host, gateway in
+                    await deliverySessions.peerUnavailable(host: host, gateway: gateway)
                 }
-            }
-            for factory in orderedFactories {
-                try await factory.configureRoomSubscriptionDelivery(sendBatch: { batch, shard, target in
+                try await actorFactories.configureRoomSubscriptionDelivery(sendBatch: { batch, shard, target in
                     try await handle.sendRoomSubscriptionBatch(batch, sourceShardID: shard, to: target)
                 }, sendPulse: { pulse, shard, target in
                     try await handle.sendDeliverySession(pulse, sourceShardID: shard, to: target)
@@ -154,9 +152,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             try await registry.configureRoomSubscriptionPorts(ports, ingress: roomIngress,
                 maximumRelations: configuration.onlineDeliveryMaximumRelations, maximumConcurrentCalls: 32)
         } catch {
-            for factory in actorFactories.values {
-                await factory.shutdownRoomSubscriptionDelivery()
-            }
+            await actorFactories?.shutdownRoomSubscriptionDelivery()
             _ = await handle.stop(deadline: .now + .seconds(60))
             throw error
         }
@@ -168,6 +164,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
                     serviceOwnerAccess: actor.realtimeServiceOwnerAccess, discoveryPeers: actors.realtimeDiscoveryPeers,
                     serviceQualification: serviceQualification, allowedOwnerNodeIDs: allowedOwnerNodeIDs)
             } catch {
+                await actorFactories?.shutdownRoomSubscriptionDelivery()
                 await service.shutdown()
                 _ = await handle.stop(deadline: .now + .seconds(60))
                 throw error
@@ -204,6 +201,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
                     rotatePartitions: { await service.partitionsNeedingRollover() },
                     install: { try await installer.install($0) })
             } catch {
+                await actorFactories?.shutdownRoomSubscriptionDelivery()
                 await service.shutdown()
                 _ = await stopTransports()
                 throw error
@@ -239,6 +237,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             journal = try await GatewayJournalRuntime.build(catalog: catalog, handle: handle, service: service,
                 coordinator: coordinator, registry: registry, identity: identity)
         } catch {
+            await actorFactories?.shutdownRoomSubscriptionDelivery()
             await service.shutdown(); _ = await stopTransports()
             throw error
         }
@@ -250,9 +249,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
         let stop: @Sendable () async -> Bool = {
             var success = true
             shutdownLogger.notice("Realtime component drain started", metadata: ["stage": "room_delivery"])
-            for factory in actorFactories.values {
-                await factory.shutdownRoomSubscriptionDelivery()
-            }
+            await actorFactories?.shutdownRoomSubscriptionDelivery()
             shutdownLogger.notice("Realtime component drain finished", metadata: ["stage": "room_delivery"])
             shutdownLogger.notice("Realtime component drain started", metadata: ["stage": "partition_control"])
             do { try await control?.shutdown() } catch { success = false }

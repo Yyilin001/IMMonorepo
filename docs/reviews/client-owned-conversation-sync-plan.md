@@ -42,7 +42,7 @@ SQL 从 room_memberships_current_user_rooms_idx 的 user_id 前缀开始，过�
 
 请求为有界 room_id 集合，上限初定 100；按实际房间归属分组路由。返回每个请求 ID 的明确结果：state、unavailable、retryable/owner_changed，不能省略失败项后误认为已同步。
 
-成功状态至少包含 room_head、trimmed_through、viewer_membership_revision、read_through、latest_own_message_sequence、unread_count。保持当前未读产品公式，不在本次迁移中改变非消息事件计数语义。结果不包含排名；跨房间没有全局事务承诺，单个状态的权限、head 和未读必须来自一致数据库快照。
+成功状态至少包含 room_head、trimmed_through、viewer_membership_revision、read_through、latest_own_message_sequence、unread_count。未读只计已读线之后其他人发出的未撤回消息，最多 500 条。编辑和其他元数据事件不增加计数。结果不包含排名；跨房间没有全局事务承诺，单个状态的权限、head 和未读必须来自一致数据库快照。
 
 版本比较使用有类型的状态结构：成员修订先确定授权区间，区间内 head/read_through/latest_own_sequence 单调。不同响应互有领先时不能直接 max 合并 unread_count；丢弃过时计数并重新核对。负面成员事件优先于旧正面响应。每次客户端请求还绑定本地账号代际，旧账号和旧连接完成回调不能写入新账号状态。
 
@@ -80,6 +80,8 @@ Ready 的协议语义固定为监听入口可用，不代表全部成员房间�
 
 已有 group_event_cursors 继续保存实际已应用位置，不另造第二份正文游标。房间页落库、投影更新、游标推进与本轮待办完成条件检查同事务；拉取期间若新目标到达，不得用旧任务完成状态删除新待办。待办增加 request_revision，删除/完成采用条件更新。
 
+倒序页的 `oldest_returned_sequence` 与 `newest_returned_sequence` 表示本页实际扫描的区间，包含经授权过滤后没有可见正文的序号。没有扫描区间时两个边界均为零。按帧大小截短时只保留实际覆盖范围。客户端另存 `observed_head` 作为追赶目标。填平最后一个历史缺口后，客户端从实际覆盖位置正向拉取到该目标，中断后从 `room_recovery_work.tail_target` 恢复。
+
 明确状态：idle、establishingCoverage、reconciling、catchingUp、live、retryWaiting。live 表示本轮已知目标追平且覆盖已建立，不声称全系统永远没有尚未发布的提交。后台预算结束是暂停；协议缺口和无权限是不同结果。恢复所用任务由运行时持有，取消后可等待退出；不在 View 中启动游离任务。
 
 ## 6. 一轮恢复与持续核对
@@ -114,7 +116,7 @@ Ready 的协议语义固定为监听入口可用，不代表全部成员房间�
 
 同房间事件按 timeline_sequence 排序，跨房间列表用有效活动时间加稳定 room_id 作并列键；不同房间的序号不能直接比较。撤回后有效候选不在本地窗口时请求该房间最新摘要，不取本地旧值当完整事实。摘要带来源身份与状态位置，旧摘要不能覆盖较新的本地投影。
 
-未读保留服务端权威值，改为按 ID 状态刷新。个人 own_read_watermark 到达后更新同一状态仓储；本地乐观已读继续仅减少展示计数。未知计数与零分开；成员授权区间变化时重新校准。该规则独立于客户端排序。
+未读保留服务端权威值，改为按 ID 状态刷新。个人 own_read_watermark 到达后更新同一状态仓储；本地乐观已读继续仅减少展示计数。未知计数与零分开；成员授权区间变化时重新校准。该规则独立于客户端排序。系统角标按账号汇总，排除静音和归档的房间，封顶 500，详见[房间读模型合同](room-read-model-contract.md)。
 
 ## 8. 实施批次与文件边界
 

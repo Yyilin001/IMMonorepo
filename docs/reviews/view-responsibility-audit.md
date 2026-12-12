@@ -1,5 +1,7 @@
 # View 职责核查：纯视图盘点与架构分层复核
 
+本次盘点保留 2026-12-05 的范围和计数。已删除的资源管理页面、设置辅助视图和搜索框链接到各自移除前的源码快照。
+
 核查日期：2026-12-05。范围：`IMApp/IMApp` 下全部 108 个 SwiftUI `View` 声明（含 `private`/嵌套类型）；不含 `ViewModifier`、`UIViewRepresentable` 和 `UIViewControllerRepresentable`。本文先给出严格的纯/非纯盘点（诊断用），再按团队最新 SwiftUI 架构复核合规性。
 
 ## 最新架构口径（当前标准）
@@ -66,13 +68,13 @@
 | `SettingsLabel` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 只读 Environment |
 | `AccountHomeView` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 值 + 闭包 |
 | `PrivacyToggleRow` | [`PrivacySettings.swift`](../../IMApp/IMApp/Features/Settings/Privacy/PrivacySettings.swift) | 受控 Toggle + 闭包 |
-| `ResourceByteLimitPicker` | [`ResourceByteLimitPicker.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceByteLimitPicker.swift) | 值 + 闭包 + `NavigationLink` |
-| `Options` | [`ResourceByteLimitPicker.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceByteLimitPicker.swift) | 值 + 闭包 |
-| `ResourceSettingsPage` | [`ResourceStorageView.swift`](../../IMApp/IMApp/Features/Resources/Storage/ResourceStorageView.swift) | 泛型容器 |
-| `ResourceNavigationLabel` | [`ResourceCenterView.swift`](../../IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift) | 图标 + 文案 |
-| `ResourceDirectoryRow` | [`ResourceLibraryView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift) | 值 + 只读 Environment |
-| `ResourceMetadataRow` | [`ResourceLibraryView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift) | 值 + 只读 Environment |
-| `SearchField` | [`SearchField.swift`](../../IMApp/IMApp/Shared/UI/SearchField.swift) | `@Binding` + `@FocusState` |
+| `ResourceByteLimitPicker` | [`ResourceByteLimitPicker.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceByteLimitPicker.swift) | 值 + 闭包 + `NavigationLink` |
+| `Options` | [`ResourceByteLimitPicker.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceByteLimitPicker.swift) | 值 + 闭包 |
+| `ResourceSettingsPage` | [`ResourceStorageView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Storage/ResourceStorageView.swift) | 泛型容器 |
+| `ResourceNavigationLabel` | [`ResourceCenterView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift) | 图标 + 文案 |
+| `ResourceDirectoryRow` | [`ResourceLibraryView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift) | 值 + 只读 Environment |
+| `ResourceMetadataRow` | [`ResourceLibraryView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift) | 值 + 只读 Environment |
+| `SearchField` | [`SearchField.swift`](https://github.com/Yyilin001/IMMonorepo/blob/ea2babf49062a233d8ee0b0fbe73b22b341b9379/IMApp/IMApp/Shared/UI/SearchField.swift) | `@Binding` + `@FocusState` |
 | `SocialPendingStatusView` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/Contacts/Components/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
 | `AccountPreferencePendingView` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/Contacts/Components/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
 | `SocialProposalList` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/Contacts/Components/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
@@ -255,14 +257,14 @@
 | --- | --- |
 | `NameEditorView` | Store + Task 保存/确认/丢弃 |
 
-### [`OfflineProjectionPresentation.swift`](../../IMApp/IMApp/Features/Settings/Offline/OfflineProjectionPresentation.swift)
+### [`OfflineProjectionPresentation.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Settings/Offline/OfflineProjectionPresentation.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `OfflineRootView` | Presentation + Task 重试/翻页/退出 |
 | `OfflineMessagesView` | Presentation + `.task` 加载更早消息 |
 
-### [`PreferenceActivityUI.swift`](../../IMApp/IMApp/Features/Settings/Preferences/PreferenceActivityUI.swift)
+### [`PreferenceActivityUI.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Settings/Preferences/PreferenceActivityUI.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -296,56 +298,56 @@
 | `PublicIdentitySettingsView` | Store + `.task` load + Task 保存 |
 | `ProfileAvatarThumbnail` | Store + `.task` 缩略图 |
 
-### [`AvatarResourcePicker.swift`](../../IMApp/IMApp/Features/Resources/Library/AvatarResourcePicker.swift)
+### [`AvatarResourcePicker.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/AvatarResourcePicker.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `AvatarResourcePicker` | `@State` 创建 `ResourceLibraryStore`；`.task` observe + 选择 |
 
-### [`ResourceBusinessOwnersView.swift`](../../IMApp/IMApp/Features/Resources/Transfer/ResourceBusinessOwnersView.swift)
+### [`ResourceBusinessOwnersView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Transfer/ResourceBusinessOwnersView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceBusinessOwnersView` | `@State` 创建 Store + `.task` observe/open |
 
-### [`ResourceCenterUITestView.swift`](../../IMApp/IMApp/UITestSupport/ResourceCenterUITestView.swift)
+### [`ResourceCenterUITestView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/UITestSupport/ResourceCenterUITestView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceCenterUITestView` | 测试宿主，自建 fixture |
 
-### [`ResourceDetailView.swift`](../../IMApp/IMApp/Features/Resources/Detail/ResourceDetailView.swift)
+### [`ResourceDetailView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Detail/ResourceDetailView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceDetailView` | `@State` 创建 Store + `.task` observe/execute |
 
-### [`ResourceMediaCell.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceMediaCell.swift)
+### [`ResourceMediaCell.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceMediaCell.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceMediaCell` | Service + `.task` 缩略图 |
 
-### [`ResourceProfileIntentView.swift`](../../IMApp/IMApp/Features/Resources/Detail/ResourceProfileIntentView.swift)
+### [`ResourceProfileIntentView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Detail/ResourceProfileIntentView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceProfileIntentView` | Store + `.task` observe/execute |
 
-### [`ResourceSelectionCleanupView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceSelectionCleanupView.swift)
+### [`ResourceSelectionCleanupView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceSelectionCleanupView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceSelectionCleanupView` | `@Bindable` Selection + `commitCleanup()` |
 
-### [`ResourceStorageView.swift`](../../IMApp/IMApp/Features/Resources/Storage/ResourceStorageView.swift)
+### [`ResourceStorageView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Storage/ResourceStorageView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceStorageView` | `@State` 创建 Store + `.task` observe/execute |
 | `ResourceDownloadSettingsView` | `@State` 创建 Store + `.task` observe |
 
-### [`ResourceTransferView.swift`](../../IMApp/IMApp/Features/Resources/Transfer/ResourceTransferView.swift)
+### [`ResourceTransferView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Transfer/ResourceTransferView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -353,8 +355,8 @@
 
 ### Resources（已按 Screen 拆分）
 
-- [`ResourceCenterView.swift`](../../IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift)：`ResourceCenterView`
-- [`ResourceLibraryView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift)：`ResourceLibraryView`
+- [`ResourceCenterView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift)：`ResourceCenterView`
+- [`ResourceLibraryView.swift`](https://github.com/Yyilin001/IMMonorepo/blob/06b4605161cf3455b55108d225d864351d17825e/IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift)：`ResourceLibraryView`
 
 | 视图 | 原因 |
 | --- | --- |

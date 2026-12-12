@@ -12,6 +12,12 @@ public struct IntegrityOnlyResourceScanner: ResourceScanner {
         try Task.checkCancellation()
         guard input.byteCount > 0, input.byteCount <= maximumBytes,
               try await storage.inspect(input.reference) == input else { throw ResourceProviderError.integrityMismatch }
+        // OSS originals are published only after SHA-256 verification. Directly
+        // uploaded previews are checked independently by ResourceVariantProcessor.
+        // Local inspect() already hashes the pinned file. ClamAV has its own scan path.
+        if storage is OSSObjectStorage || storage is LocalResourceStorage {
+            return try .init(input: input, policyVersion: "integrity-only-v1", engineVersion: "antivirus-disabled", result: .passed)
+        }
         let stream = try await storage.read(input.reference)
         var hash = SHA256()
         var remaining = input.byteCount

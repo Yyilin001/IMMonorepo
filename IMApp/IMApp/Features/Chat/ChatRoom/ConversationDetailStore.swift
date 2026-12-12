@@ -93,9 +93,13 @@ final class ConversationDetailStore {
         return presentationKey
     }
 
-    private(set) var messages: [ConversationMessageItem] = []
+    private(set) var messages: [ConversationMessageItem] = [] {
+        didSet { pruneMediaOutsideWindow() }
+    }
     private(set) var timeline: [ConversationTimelineItem] = []
     private(set) var timelineRevision: UInt64 = 0
+    @ObservationIgnored private(set) var visibleRead: VisibleConversationMessage?
+    @ObservationIgnored private var lastReportedRead: UInt64 = 0
     private(set) var canLoadOlderTimeline = false
     /// 该房间的历史是否已被服务端保留裁剪掉一段。
     ///
@@ -400,10 +404,11 @@ final class ConversationDetailStore {
                         isSuppressingInitialTailFollow = false
                     }
                     canLoadOlderTimeline = page?.olderCursor != nil
-                    if !canLoadOlderTimeline,
-                       let firstSeq = refreshedTimeline.first?.cursor.timelineSequence,
-                       await hasOlderEventGap(before: firstSeq) {
-                        canLoadOlderTimeline = true
+                    if !canLoadOlderTimeline {
+                        let hasGap = await hasOlderEventGap(before: refreshedMessages.first?.roomSequence)
+                        try Task.checkCancellation()
+                        guard generation == refreshGeneration else { return }
+                        canLoadOlderTimeline = hasGap
                     }
                     if initialCatchUpState == .catchingUpInBackground,
                        !refreshedTimeline.isEmpty,
@@ -412,17 +417,6 @@ final class ConversationDetailStore {
                         isSuppressingInitialTailFollow = true
                     }
                 }
-            }
-            if refreshTimeline {
-                let visibleMediaIDs = Set(refreshedMessages.lazy
-                    .filter { !$0.isWithdrawn }
-                    .flatMap(\.media)
-                    .map(\.mediaID))
-                mediaDownloadStates = mediaDownloadStates.filter { visibleMediaIDs.contains($0.key) }
-                imagePreviewStates = imagePreviewStates.filter { visibleMediaIDs.contains($0.key) }
-                decodedPreviewSizes = decodedPreviewSizes.filter { visibleMediaIDs.contains($0.key) }
-                initialImagePreviews = initialImagePreviews.filter { visibleMediaIDs.contains($0.key) }
-                mediaNodes.resetUnavailable(retaining: visibleMediaIDs)
             }
             let keepLoadingForEmptyCatchUp = initialCatchUpState == .catchingUpInBackground
                 && timeline.isEmpty
@@ -451,10 +445,9 @@ final class ConversationDetailStore {
             isHistoryIncomplete = isHistoryIncomplete || refreshedHistoryIncomplete
             isBrowsingHistoricalTimeline = newerTimelineBoundary != nil
             if !keepLoadingForEmptyCatchUp { state = .loaded }
-            // The applied room cursor can advance for invisible or metadata-only
-            // events even when the rendered timeline is unchanged.
-            if !isSuppressingInitialTailFollow {
-                await advanceReadLineWhenAtLatestEnd()
+            // Metadata-only events can advance the checkpoint without changing the rendered rows.
+            if let visibleRead, visibleRead.messageID == messages.last?.id {
+                await advanceReadLine(visibleRead)
             }
         } catch is CancellationError {
             return
@@ -471,9 +464,9 @@ final class ConversationDetailStore {
 
     func loadOlderTimeline() async {
         guard timelineLocationID == nil, !isLoadingOlderTimeline, !isLoadingNewerTimeline, !isReturningToLatestTimeline,
-              canLoadOlderTimeline,
-              let first = timeline.first
-        else { return }
+              canLoadOlderTimeline else { return }
+        let cursor = timeline.first?.cursor
+        let firstMessageSequence = messages.first?.roomSequence
         refreshGeneration &+= 1
         let generation = refreshGeneration
         isLoadingOlderTimeline = true
@@ -483,26 +476,30 @@ final class ConversationDetailStore {
             var page = try await dataSource.timelinePage(
                 in: roomID,
                 for: userID,
-                before: first.cursor,
+                before: cursor,
                 limit: Self.timelinePageSize
             )
-            // 若本地已触及 Tail-First 留下的空洞边界，按需向服务端倒序拉一页补洞后重读。
-            if page.items.isEmpty,
-               let tailSync = activeHybridGroupSynchronizer as? any ActiveHybridGroupTailSynchronizing,
-               let gaps = try? await tailSync.roomEventGaps(roomID: roomID),
-               let nextGap = gaps.last(where: { $0.endSequence < first.cursor.timelineSequence }) {
-                _ = try? await tailSync.synchronizeTailPage(
-                    roomID: roomID,
-                    beforeRoomSequence: nextGap.endSequence + 1,
-                    pageSize: Self.timelinePageSize
-                )
+            try Task.checkCancellation()
+            guard generation == refreshGeneration else { return }
+            if let tailSync = activeHybridGroupSynchronizer as? any ActiveHybridGroupTailSynchronizing {
+                // Timeline ordering includes activity rows. Only message room sequences
+                // can be compared with the inclusive bounds of a room event gap.
+                let gaps = try await tailSync.roomEventGaps(roomID: roomID)
                 try Task.checkCancellation()
-                page = try await dataSource.timelinePage(
-                    in: roomID,
-                    for: userID,
-                    before: first.cursor,
-                    limit: Self.timelinePageSize
-                )
+                guard generation == refreshGeneration else { return }
+                if let gap = Self.nextOlderGap(in: gaps, before: firstMessageSequence),
+                   page.items.isEmpty || Self.messages(in: page.items).contains(where: { $0.roomSequence < gap.startSequence }) {
+                    guard gap.endSequence < .max, let result = try await tailSync.synchronizeTailPage(
+                        roomID: roomID, beforeRoomSequence: gap.endSequence + 1, pageSize: Self.timelinePageSize
+                    ) else { throw ClientProjectionError.invalidMessagePayload }
+                    try Task.checkCancellation()
+                    guard generation == refreshGeneration else { return }
+                    page = try await dataSource.timelinePage(in: roomID, for: userID, before: cursor, limit: Self.timelinePageSize)
+                    if let remaining = Self.nextOlderGap(in: result.remainingGaps, before: firstMessageSequence),
+                       Self.messages(in: page.items).contains(where: { $0.roomSequence < remaining.startSequence }) {
+                        throw ClientProjectionError.invalidMessagePayload
+                    }
+                }
             }
             try Task.checkCancellation()
             guard generation == refreshGeneration else { return }
@@ -526,10 +523,11 @@ final class ConversationDetailStore {
             timelineRevision &+= 1
             if page.olderCursor != nil {
                 canLoadOlderTimeline = true
-            } else if let earliestSeq = timeline.first?.cursor.timelineSequence {
-                canLoadOlderTimeline = await hasOlderEventGap(before: earliestSeq)
             } else {
-                canLoadOlderTimeline = false
+                let hasGap = await hasOlderEventGap(before: messages.first?.roomSequence)
+                try Task.checkCancellation()
+                guard generation == refreshGeneration else { return }
+                canLoadOlderTimeline = hasGap
             }
         } catch is CancellationError {
             return
@@ -583,9 +581,6 @@ final class ConversationDetailStore {
                 newerTimelineBoundary = nextBoundary
                 isBrowsingHistoricalTimeline = nextBoundary != nil
                 timelineRevision &+= 1
-                if nextBoundary == nil {
-                    await advanceReadLineWhenAtLatestEnd()
-                }
             case .unavailable, .withdrawn:
                 await returnToLatestTimeline()
             }
@@ -1041,11 +1036,15 @@ final class ConversationDetailStore {
         }
     }
 
-    private func hasOlderEventGap(before sequence: UInt64) async -> Bool {
+    private static func nextOlderGap(in gaps: [RoomEventGap], before sequence: UInt64?) -> RoomEventGap? {
+        gaps.filter { $0.endSequence < (sequence ?? .max) }.max { $0.endSequence < $1.endSequence }
+    }
+
+    private func hasOlderEventGap(before sequence: UInt64?) async -> Bool {
         guard let tailSync = activeHybridGroupSynchronizer as? any ActiveHybridGroupTailSynchronizing,
               let gaps = try? await tailSync.roomEventGaps(roomID: roomID)
         else { return false }
-        return gaps.contains(where: { $0.endSequence < sequence })
+        return Self.nextOlderGap(in: gaps, before: sequence) != nil
     }
 
     /// 等待下一次混合大群唤醒或兜底超时。
@@ -1103,79 +1102,41 @@ final class ConversationDetailStore {
         }
     }
 
-    /// 上报一条可见消息。
-    ///
-    /// 仅由惰性渲染的行在进入可见滚动区域之后调用；持久化发件箱会合并重复出现。
-    ///
-    /// - Parameter message: 已进入可见区域的消息。
-    func reportVisibleMessage(_ message: ConversationMessageItem) async {
-        if let parsedRoom = try? RoomID(roomID) {
-            let sequence = message.roomSequence
-            Task {
-                await DeliveredNotificationReconciler.shared.reconcileRead(
-                    roomID: parsedRoom,
-                    readThroughSequence: sequence
-                )
-            }
-        }
-        guard let readReceiptReporter else { return }
-        do {
-            _ = try await readReceiptReporter.recordReadThrough(roomID: roomID, roomSequence: message.roomSequence)
-        } catch is CancellationError {
-            return
-        } catch {
-            // Reading local history must remain available even if the durable
-            // receipt queue cannot currently accept an update.
-        }
+    func stopReportingVisibleMessages() {
+        visibleRead = nil
     }
 
-    /// 处于最新端时按合同 §5.4 推进已读线。
-    ///
-    /// 只上报最后一条**可见消息**的序号是不够的：服务端未读是
-    /// `head − max(已读线, 自己最新消息序号)`，而房间头还包含编辑、撤回、reaction、
-    /// 置顶、公告、角色变更这些非消息事件。房间尾部一旦是非消息事件，未读就会永久停在
-    /// 1 —— 用户打开房间、看完全部内容也无法清零。
-    ///
-    /// 因此这里推进到**本设备已应用到的房间序号**（它包含非消息事件），并只在确认已经
-    /// 追平服务端房间头时直接推进到 head。本地落后于 head（还有未收到的事件）时只上报
-    /// 真实已应用位置，既不虚报未读，也不假装已经读完没看到的内容。
-    ///
-    /// - Note: 可靠房间日志（私聊与混合大群）由本地游标精确回答；标准扇出群没有持久化
-    ///   游标，只按投影自带的来源序号尽力逼近，尾部非消息事件仍需按 §9 第 3 步切到
-    ///   读模型后才会完全消失。
-    private func advanceReadLineWhenAtLatestEnd() async {
-        guard newerTimelineBoundary == nil, let readReceiptReporter else { return }
-        guard let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID) else { return }
-        let applied = checkpoint.appliedRoomSequence
-        let target: UInt64?
-        switch (checkpoint.knownHead, applied) {
-        case let (head?, applied?):
-            // 已应用序号 ≥ 房间头：进入即推进到 head，无需任何往返；本地落后：只上报
-            // 真实已应用位置。
-            target = applied >= head ? head : applied
-        case (_, let applied?):
-            // 房间头未知（目录还没轮转到该房间）：只推进到本设备真实应用到的位置。
-            target = applied
-        case (_?, nil), (nil, nil):
-            // 不知道本地应用到哪：保持现状，宁可不推进也不虚报。
-            target = nil
+    func reportVisibleMessage(_ visible: VisibleConversationMessage) async {
+        guard !Task.isCancelled, visible.roomID == roomID, visible.timelineRevision == timelineRevision else { return }
+        visibleRead = visible
+        await advanceReadLine(visible)
+    }
+
+    private func advanceReadLine(_ visible: VisibleConversationMessage) async {
+        guard let readReceiptReporter, !Task.isCancelled, visibleRead == visible,
+              visible.roomID == roomID, timelineRevision == visible.timelineRevision,
+              let message = messages.last(where: { $0.id == visible.messageID }) else { return }
+        var target = message.roomSequence
+        // Only a matching projected tail proves the events after this row are metadata.
+        // A new message can already be in SQLite before its UI refresh starts.
+        if message.id == messages.last?.id, newerTimelineBoundary == nil, !isSuppressingInitialTailFollow,
+           let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID),
+           checkpoint.latestMessageSequence == message.roomSequence,
+           let applied = checkpoint.appliedRoomSequence {
+            target = max(target, min(applied, checkpoint.knownHead ?? applied))
         }
-        // 零不是合法的已读线：没有任何本地证据时保持现状，服务端也会拒绝。
-        guard let target, target > 0 else { return }
-        if let parsedRoom = try? RoomID(roomID) {
-            Task {
-                await DeliveredNotificationReconciler.shared.reconcileRead(
-                    roomID: parsedRoom,
-                    readThroughSequence: target
-                )
-            }
-        }
+        guard !Task.isCancelled, visibleRead == visible, timelineRevision == visible.timelineRevision,
+              timelineLocationID == nil, target > lastReportedRead else { return }
         do {
             _ = try await readReceiptReporter.recordReadThrough(roomID: roomID, roomSequence: target)
-        } catch is CancellationError {
-            return
+            lastReportedRead = max(lastReportedRead, target)
+            if let parsedRoom = try? RoomID(roomID) {
+                await DeliveredNotificationReconciler.shared.reconcileRead(
+                    roomID: parsedRoom, readThroughSequence: target
+                )
+            }
         } catch {
-            // 进入房间的本地效果必须保留：已读回执队列接不下时，下一次刷新会再试。
+            // The next exposure or refresh can retry a failed durable write.
         }
     }
 
@@ -1215,8 +1176,42 @@ final class ConversationDetailStore {
         return target.text.isEmpty ? "附件" : target.text
     }
 
+    // A file handle reserves one of the account cache's grants independently of
+    // the decoder lease. Retain only a small seed for rows not yet displayed.
+    @ObservationIgnored private var retainedFileMediaIDs: [MediaID] = []
+
+    private func pruneMediaOutsideWindow() {
+        let retained = Set(messages.lazy.filter { !$0.isWithdrawn }.flatMap(\.media).map(\.mediaID))
+        mediaDownloadStates = mediaDownloadStates.filter { retained.contains($0.key) }
+        imagePreviewStates = imagePreviewStates.filter { retained.contains($0.key) }
+        retainedFileMediaIDs.removeAll { !retained.contains($0) }
+        decodedPreviewSizes = decodedPreviewSizes.filter { retained.contains($0.key) }
+        initialImagePreviews = initialImagePreviews.filter { retained.contains($0.key) }
+        mediaNodes.resetUnavailable(retaining: retained)
+    }
+
+    private func retainRecentFile(for mediaID: MediaID) {
+        retainedFileMediaIDs.removeAll { $0 == mediaID }
+        retainedFileMediaIDs.append(mediaID)
+        if retainedFileMediaIDs.count > 32 {
+            releaseRowFiles(for: retainedFileMediaIDs[0])
+        }
+    }
+
+    /// Any still-presented row or viewer owns its own reference. The node pool
+    /// holds only weak references, so view teardown also releases those grants.
+    func releaseRowFiles(for mediaID: MediaID) {
+        retainedFileMediaIDs.removeAll { $0 == mediaID }
+        if case .downloaded = mediaDownloadStates[mediaID] { mediaDownloadStates[mediaID] = nil }
+        if case .downloaded = imagePreviewStates[mediaID] { imagePreviewStates[mediaID] = nil }
+    }
+
     func mediaDownloadState(for media: MediaReference) -> ConversationMediaDownloadState {
-        mediaDownloadStates[media.mediaID] ?? .notDownloaded
+        mediaDownloadStates[media.mediaID] ?? mediaNodes.existing(for: media.mediaID)?.downloadState ?? .notDownloaded
+    }
+
+    private func previewState(for mediaID: MediaID) -> ConversationMediaDownloadState? {
+        imagePreviewStates[mediaID] ?? mediaNodes.existing(for: mediaID)?.previewState
     }
 
     /// 返回指定媒体资源的独立 `@Observable` 节点，确保单个媒体下载/预览变化只重绘该槽位。
@@ -1239,11 +1234,13 @@ final class ConversationDetailStore {
 
     private func setMediaDownloadState(_ state: ConversationMediaDownloadState, for mediaID: MediaID) {
         mediaDownloadStates[mediaID] = state
+        if case .downloaded = state { retainRecentFile(for: mediaID) }
         mediaNodes.setDownloadState(state, for: mediaID)
     }
 
     private func setImagePreviewState(_ state: ConversationMediaDownloadState?, for mediaID: MediaID) {
         imagePreviewStates[mediaID] = state
+        if case .downloaded = state { retainRecentFile(for: mediaID) }
         mediaNodes.setPreviewState(state, for: mediaID)
     }
 
@@ -1333,7 +1330,7 @@ final class ConversationDetailStore {
     func loadImagePreview(_ media: MediaReference, from message: ConversationMessageItem) async {
         guard !message.isWithdrawn, message.media.contains(media), let mediaDownloader, let mediaThumbnails,
               !Task.isCancelled else { return }
-        if case .downloaded = imagePreviewStates[media.mediaID] { return }
+        if case .downloaded = previewState(for: media.mediaID) { return }
         let requestID = UUID()
         imagePreviewRequestIDs[media.mediaID] = requestID
         defer { if imagePreviewRequestIDs[media.mediaID] == requestID { imagePreviewRequestIDs[media.mediaID] = nil } }
@@ -1391,19 +1388,35 @@ final class ConversationDetailStore {
     }
 
     func imagePreviewUnavailable(_ file: DownloadedConversationMedia) {
-        guard imagePreviewStates[file.mediaID] == .downloaded(file) else { return }
+        guard previewState(for: file.mediaID) == .downloaded(file) else { return }
         setImagePreviewState(.failed, for: file.mediaID)
         setInitialImagePreview(nil, for: file.mediaID)
     }
 
+    /// The original is never prefetched as a replacement for a failed rendition.
+    /// Limit this opt-in fallback to known, bounded image objects.
+    static func allowsOriginalWithoutPreview(_ presentation: MediaPresentation) -> Bool {
+        (presentation.kind == .image || presentation.kind == .animatedImage)
+            && (1...32 * 1_024 * 1_024).contains(presentation.byteCount)
+    }
+
+    func originalWithoutPreview(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
+        guard let presentation = message.mediaPresentations.first(where: { $0.mediaID == media.mediaID }),
+              Self.allowsOriginalWithoutPreview(presentation) else { return nil }
+        return await originalImage(media, from: message)
+    }
+
     func originalImage(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
+        guard !Task.isCancelled, !message.isWithdrawn, messages.contains(where: {
+            $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media)
+        }) else { return nil }
         await downloadMedia(media, from: message)
         guard case .downloaded(let file) = mediaDownloadState(for: media), let mediaThumbnails else { return nil }
         do {
             let lease = try await file.borrowFile()
             let image = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 2048)
             await lease.release()
-            guard !Task.isCancelled, messages.contains(where: { $0.id == message.id && !$0.isWithdrawn && $0.media.contains(media) }) else { return nil }
+            guard !Task.isCancelled, messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }) else { return nil }
             return image?.image
         } catch { return nil }
     }
@@ -1425,7 +1438,7 @@ final class ConversationDetailStore {
     }
 
     func mediaFileUnavailable(_ downloaded: DownloadedConversationMedia) {
-        guard mediaDownloadStates[downloaded.mediaID] == .downloaded(downloaded) else { return }
+        guard mediaDownloadState(for: .init(mediaID: downloaded.mediaID)) == .downloaded(downloaded) else { return }
         setMediaDownloadState(.notDownloaded, for: downloaded.mediaID)
         setInitialImagePreview(nil, for: downloaded.mediaID)
         messageActionFeedback = "本地附件已不可用，请重新下载。"
@@ -1443,7 +1456,7 @@ final class ConversationDetailStore {
             let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
             let downloaded = try await mediaDownloader.download(media, message: location)
             try Task.checkCancellation()
-            guard messages.contains(where: { !$0.isWithdrawn && $0.media.contains(media) }) else {
+            guard messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }) else {
                 setMediaDownloadState(.notDownloaded, for: media.mediaID)
                 return
             }

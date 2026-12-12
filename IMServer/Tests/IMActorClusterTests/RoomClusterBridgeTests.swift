@@ -628,7 +628,7 @@ struct RoomClusterBridgeTests {
                         .init(token: item.token, query: item.query,
                             outcome: .result(.recovery(.state(.state(.init(roomID: item.query.roomID,
                                 ownerEpoch: UInt64(item.token.owner.epoch), viewerMembershipRevision: 1,
-                                head: 7, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0))))))
+                                head: 7, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0))))))
                     })
                 }) { token in
                     .init(restore: { _ in

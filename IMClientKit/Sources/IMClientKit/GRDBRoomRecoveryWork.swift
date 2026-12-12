@@ -39,6 +39,7 @@ extension GRDBLocalSyncStore {
                 SELECT w.*, EXISTS(
                     SELECT 1 FROM room_profile_projections AS p
                     WHERE p.room_id = w.room_id AND p.capacity_class = 'large'
+                      AND w.tail_target <= COALESCE((SELECT applied_room_sequence FROM group_event_cursors WHERE room_id=w.room_id), 0)
                 ) AS summary_only
                 FROM room_recovery_work AS w
                 WHERE w.next_attempt_at <= ?
@@ -118,13 +119,14 @@ extension GRDBLocalSyncStore {
         let ownsRequest = try Bool.fetchOne(try db.cachedStatement(sql: "SELECT request_revision = ? FROM room_recovery_work WHERE room_id = ?"),
             arguments: [work.requestRevision.uuidString, work.roomID.rawValue]) == true
         try db.cachedStatement(sql: """
-            INSERT INTO room_sync_states VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO room_sync_states VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(room_id) DO UPDATE SET owner_epoch = excluded.owner_epoch,
                 membership_revision = excluded.membership_revision, head = excluded.head,
                 trimmed_through = excluded.trimmed_through, read_through = excluded.read_through,
-                latest_own_sequence = excluded.latest_own_sequence, checked_at = excluded.checked_at
+                latest_own_sequence = excluded.latest_own_sequence, unread_count = excluded.unread_count, checked_at = excluded.checked_at
             """).execute(arguments: [state.roomID.rawValue, Int64(state.ownerEpoch), Int64(state.viewerMembershipRevision),
-                Int64(state.head), Int64(state.trimmedThrough), Int64(state.readThrough), Int64(state.latestOwnMessageSequence), now.timeIntervalSince1970])
+                Int64(state.head), Int64(state.trimmedThrough), Int64(state.readThrough), Int64(state.latestOwnMessageSequence),
+                Int64(state.unreadCount), now.timeIntervalSince1970])
         try db.cachedStatement(sql: """
             UPDATE room_recovery_work SET target_head = MAX(target_head, ?),
                 requires_state = CASE WHEN target_head <= ?
@@ -192,6 +194,8 @@ extension GRDBLocalSyncStore {
                     OR EXISTS (
                         SELECT 1 FROM room_profile_projections
                         WHERE room_id = ? AND capacity_class = 'large'
+                          AND room_recovery_work.tail_target <= COALESCE((SELECT applied_room_sequence
+                              FROM group_event_cursors WHERE room_id=room_recovery_work.room_id), 0)
                     )
                 )
             """).execute(arguments: [work.roomID.rawValue, work.requestRevision.uuidString, work.roomID.rawValue, work.roomID.rawValue])
@@ -267,6 +271,7 @@ extension GRDBLocalSyncStore {
             _ = try recoveryTimestamp(row, column)
         }
         _ = try recoveryInteger(row, "target_head")
+        _ = try recoveryInteger(row, "tail_target")
         _ = try recoveryInteger(row, "last_served_order")
         guard try recoveryInteger(row, "priority") <= 2 else { throw RoomRecoveryPersistenceError.invalidWork }
         for column in ["directory_membership_revision", "directory_owner_epoch"] {
@@ -304,6 +309,7 @@ extension GRDBLocalSyncStore {
         return try .init(roomID: roomID, ownerEpoch: UInt64(try recoveryInteger(row, "owner_epoch")),
             viewerMembershipRevision: UInt64(try recoveryInteger(row, "membership_revision")), head: UInt64(try recoveryInteger(row, "head")),
             trimmedThrough: UInt64(try recoveryInteger(row, "trimmed_through")), readThrough: UInt64(try recoveryInteger(row, "read_through")),
-            latestOwnMessageSequence: UInt64(try recoveryInteger(row, "latest_own_sequence")))
+            latestOwnMessageSequence: UInt64(try recoveryInteger(row, "latest_own_sequence")),
+            unreadCount: UInt64(try recoveryInteger(row, "unread_count")))
     }
 }

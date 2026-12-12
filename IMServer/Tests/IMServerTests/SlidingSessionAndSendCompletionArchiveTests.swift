@@ -108,6 +108,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 accessToken: rotated2.accessToken,
                 deviceID: slidingDevice
             )
+            // The delayed activity writer retains this fixture's PostgreSQL pool.
+            // Drain it before the schema and its EventLoop are torn down.
+            await authenticator.flushActivityForTesting()
             #expect(authenticated.userID == user)
 
             let redeemTime = start.addingTimeInterval(1_700)
@@ -643,6 +646,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 now: now
             )
             #expect(initialResolved.badgeCount == 2)
+            let snapshots = try PostgresRoomRecoveryStore(database: database)
+            let viewer = UserID(uuid: memberTwoUUID)
+            guard case .state(let before)? = try await snapshots.states(roomIDs: [roomID], actorUserID: viewer)[roomID] else {
+                Issue.record("expected room state alongside notification"); return
+            }
+            #expect(before.unreadCount == 2)
 
             // memberTwo 已读推进到第一条消息后，剩余未读角标降为 1。
             try await sql.raw("""
@@ -655,6 +664,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 now: now
             )
             #expect(afterPartialRead.badgeCount == 1)
+            guard case .state(let partial)? = try await snapshots.states(roomIDs: [roomID], actorUserID: viewer)[roomID] else {
+                Issue.record("expected room state after partial read"); return
+            }
+            #expect(partial.unreadCount == 1)
 
             // 将该会话设为免打扰后，未读角标自动排除免打扰会话（降为 0）。
             try await sql.raw("""

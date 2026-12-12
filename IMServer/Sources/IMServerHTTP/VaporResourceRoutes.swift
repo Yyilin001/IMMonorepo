@@ -18,7 +18,12 @@ public struct VaporResourceRoutes: Sendable {
             headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"
             return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(service.capabilities())))
         }
-        routes.on(.post, "api", "resource-uploads", maxBodySize: "512kb") { request async throws -> Response in
+        routes.on(.post, "api", "resource-uploads", "previews", maxBodySize: "512kb") { request async throws -> Response in
+            try await respond(request, ResourcePreviewSubmission.self) { input, identity in
+                try await service.previews(input, actor: identity.userID, device: identity.deviceID)
+            }
+        }
+        routes.on(.post, "api", "resource-uploads", maxBodySize: "16kb") { request async throws -> Response in
             try await respond(request, ResourceUploadRequest.self) { input, identity in
                 try await service.create(input, actor: identity.userID, device: identity.deviceID)
             }

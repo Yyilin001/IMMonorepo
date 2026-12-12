@@ -117,11 +117,11 @@ extension ProtobufSyncTransport: ClientRoomRecoveryTransport {
             switch item.result {
             case .state(let state):
                 guard (try? RoomID(wireBytes: state.roomID)) == id else { throw RealtimeTransportError.unexpectedResponse }
-                let value = try RoomSynchronizationState(roomID: id, ownerEpoch: state.ownerEpoch,
+                guard let value = try? RoomSynchronizationState(roomID: id, ownerEpoch: state.ownerEpoch,
                     viewerMembershipRevision: state.viewerMembershipRevision, head: state.head,
                     trimmedThrough: state.trimmedThrough, readThrough: state.readThrough,
-                    latestOwnMessageSequence: state.latestOwnMessageSequence)
-                guard value.unreadCount == state.unreadCount else { throw RealtimeTransportError.unexpectedResponse }
+                    latestOwnMessageSequence: state.latestOwnMessageSequence, unreadCount: state.unreadCount)
+                else { throw RealtimeTransportError.unexpectedResponse }
                 result[id] = .state(value)
             case .unavailable: result[id] = .unavailable
             case .retry(let retry): result[id] = .retry(afterSeconds: retry.retryAfterSeconds)

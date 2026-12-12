@@ -42,9 +42,9 @@ protocol PushDeviceTokenReceiving: AnyObject {
 @MainActor
 protocol PushNotificationPresentationHandling: AnyObject {
     /// 判断当前前台状态下是否应展示该会话的系统通知横幅。
-    func shouldPresentForegroundNotification(for roomID: RoomID?) -> Bool
+    func shouldPresentForegroundNotification(_ alert: PushNotificationAlertPayload) -> Bool
     /// 响应用户点击系统通知，路由到对应会话。
-    func openConversationFromNotification(roomID: RoomID, messageID: MessageID?)
+    func openConversationFromNotification(_ alert: PushNotificationAlertPayload)
 }
 
 /// 承载 `UIApplication` 与 `UNUserNotificationCenter` 回调边界的应用推送委托。
@@ -149,21 +149,17 @@ final class AppDelegate: NSObject, PlatformApplicationDelegate, RemoteNotificati
         _: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let roomID = PushNotificationAlertPayload.targetRoomID(from: notification.request.content.userInfo)
-        let shouldPresent = notificationPresenter?.shouldPresentForegroundNotification(for: roomID) ?? true
-        return shouldPresent ? [.banner, .list, .sound] : []
+        guard let alert = PushNotificationAlertPayload(userInfo: notification.request.content.userInfo),
+              notificationPresenter?.shouldPresentForegroundNotification(alert) == true else { return [] }
+        return [.banner, .list, .sound]
     }
 
     func userNotificationCenter(
         _: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let isDefaultTap = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-        let userInfo = response.notification.request.content.userInfo
-        let roomID = PushNotificationAlertPayload.targetRoomID(from: userInfo)
-        let messageID = PushNotificationAlertPayload.targetMessageID(from: userInfo)
-        if isDefaultTap, let roomID {
-            notificationPresenter?.openConversationFromNotification(roomID: roomID, messageID: messageID)
-        }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let alert = PushNotificationAlertPayload(userInfo: response.notification.request.content.userInfo) else { return }
+        notificationPresenter?.openConversationFromNotification(alert)
     }
 }

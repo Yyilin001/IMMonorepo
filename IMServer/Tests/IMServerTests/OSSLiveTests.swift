@@ -35,10 +35,10 @@ struct OSSLiveTests {
             let delivery = try SignedResourceDelivery(registry: registry, baseURL: URL(string: "https://resource.example")!,
                 keyID: "test", keys: ["test": Data(repeating: 8, count: 32)])
             let download = try await delivery.issue(.init(facts: expected, expiresAt: Date().addingTimeInterval(60)))
-            let capability = try #require(URLComponents(url: download.url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "cap" })?.value)
-            let served = try await delivery.stream(placementID: reference.placementID, capability: capability)
-            do { #expect(try await collect(served.bytes) == bytes); await served.close() }
-            catch { await served.close(); throw error }
+            #expect(download.url.host == client.configuration.clientEndpoint.host)
+            let (downloaded, response) = try await URLSession.shared.data(from: download.url)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(downloaded == bytes)
             let different = Data(repeating: 7, count: bytes.count)
             await #expect(throws: ResourceProviderError.integrityMismatch) {
                 _ = try await storage.write(reference, byteCount: expected.byteCount,

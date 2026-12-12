@@ -24,7 +24,7 @@ struct AccountRoomHeadTests {
                 #expect(work.targetHead == sequence)
                 _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1,
                     viewerMembershipRevision: 1, head: sequence, trimmedThrough: 0, readThrough: 0,
-                    latestOwnMessageSequence: 0), work: work, now: .now)
+                    latestOwnMessageSequence: 0, unreadCount: 0), work: work, now: .now)
                 let payload = try testRoomEventPayloadData([
                     "event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": sequence,
                     "message_id": MessageID(uuid: UUID()).rawValue, "message_revision": 1,

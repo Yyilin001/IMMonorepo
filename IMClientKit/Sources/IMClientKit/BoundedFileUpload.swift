@@ -6,19 +6,28 @@ import FoundationNetworking
 /// File upload task delegate drops response bytes after bounded accounting;
 /// it never collects a provider error body or persists a signed request.
 struct BoundedFileUpload: Sendable {
+    enum Source: Sendable {
+        case file(URL)
+        case preview(Data)
+    }
     let session: URLSession
     var diagnostics: NetworkDiagnostics? = nil
     var metricMode: ResourceTransferMetric.Mode = .upload
-    func send(_ request: URLRequest,file: URL,deadline: ContinuousClock.Instant) async throws -> HTTPURLResponse {
+    func send(_ request: URLRequest, source: Source, deadline: ContinuousClock.Instant) async throws -> HTTPURLResponse {
         let deadline = min(deadline, HTTPRequestDeadline.deadline(for: request) ?? deadline, HTTPRequestDeadline.current ?? deadline)
         try Task.checkCancellation()
         guard ContinuousClock.now < deadline else { throw HTTPFailure(kind: .deadlineExceeded, service: "mediaProvider") }
-        let delegate = FileUploadDelegate(diagnostics: diagnostics, mode: metricMode, retry: NetworkWorkScope.context?.isRetry ?? false, progress: ResourceTransferProgressScope.reporter)
+        // The enclosing transfer's progress measures original bytes only.
+        let progress: ResourceTransferProgressReporter? = if case .file = source { ResourceTransferProgressScope.reporter } else { nil }
+        let delegate = FileUploadDelegate(diagnostics: diagnostics, mode: metricMode, retry: NetworkWorkScope.context?.isRetry ?? false, progress: progress)
         return try await withTaskCancellationHandler {
             try await withThrowingTaskGroup(of: HTTPURLResponse.self) { group in
                 group.addTask {
                     try await withCheckedThrowingContinuation { continuation in
-                        let task = session.uploadTask(with: request,fromFile: file)
+                        let task: URLSessionUploadTask = switch source {
+                        case .file(let file): session.uploadTask(with: request, fromFile: file)
+                        case .preview(let data): session.uploadTask(with: request, from: data)
+                        }
                         task.delegate = delegate
                         delegate.start(task,continuation: continuation)
                     }

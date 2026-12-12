@@ -80,7 +80,8 @@ public struct RoomActorApplicationConfiguration: Sendable {
                       hostsRooms: hostsRooms, configuredShardIDs: configuredShardIDs,
                       batchWaitMilliseconds: batchWaitMilliseconds,
                       idleTimeoutMilliseconds: idleTimeoutMilliseconds,
-                      idleEvictSubscribedAfterMilliseconds: idleEvictSubscribedAfterMilliseconds)
+                      idleEvictSubscribedAfterMilliseconds: idleEvictSubscribedAfterMilliseconds,
+                      discoveryPeersPath: environment.value(for: "IM_CLUSTER_DISCOVERY_PEERS_FILE"))
         configurationPath = path
     }
 
@@ -143,7 +144,8 @@ public struct RoomActorApplicationConfiguration: Sendable {
     init(document: Document, hostsRooms: Bool?, configuredShardIDs: Set<String>,
          batchWaitMilliseconds: Int64 = 2,
          idleTimeoutMilliseconds: Int64 = 300_000,
-         idleEvictSubscribedAfterMilliseconds: Int64? = nil) throws {
+         idleEvictSubscribedAfterMilliseconds: Int64? = nil,
+         discoveryPeersPath: String? = nil) throws {
         let cpu = max(1, GatewayRuntimeConfiguration.effectiveCPUCount)
         let rpcThreads = document.threadPoolSize ?? min(8, (cpu + 1) / 2)
         guard !document.name.isEmpty, document.name.utf8.count <= 128,
@@ -314,7 +316,8 @@ public struct RoomActorApplicationConfiguration: Sendable {
         }
         self.trust = try .init(services: trusted)
         self.tls = tls
-        self.discovery = try .init(peers: peers)
+        self.discovery = try .init(peers: peers,
+            peerProvider: Self.discoveryPeerProvider(path: discoveryPeersPath, excluding: identity?.hostID))
         self.allowedShards = allowed
         guard !document.realtimePeers.isEmpty, document.realtimePeers.count <= 64,
               Set(document.realtimePeers.map(\.nodeID)).count == document.realtimePeers.count,
@@ -369,6 +372,20 @@ public struct RoomActorApplicationConfiguration: Sendable {
         let labels = address.split(separator: ".", omittingEmptySubsequences: false)
         return !labels.allSatisfy { Int($0) != nil } && labels.allSatisfy {
             (1...63).contains($0.utf8.count) && $0.first != "-" && $0.last != "-"
+        }
+    }
+
+    /// File formats and environment settings belong to application assembly.
+    /// Discovery only receives validated peers and never decodes RPC as JSON.
+    static func discoveryPeerProvider(path: String?, excluding local: ActorHostID?) -> RoomDiscoveryConfiguration.PeerProvider? {
+        guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else { return nil }
+        return {
+            let bytes = try readFile(path, maximumBytes: 1_048_576)
+            let peers = try ServerJSON.decode([RoomDiscoveryPeer].self, from: bytes)
+            guard (1...64).contains(peers.count), Set(peers.map(\.hostID)).count == peers.count else {
+                throw RoomActorApplicationConfigurationError.invalidConfiguration
+            }
+            return peers.filter { $0.hostID != local }
         }
     }
 

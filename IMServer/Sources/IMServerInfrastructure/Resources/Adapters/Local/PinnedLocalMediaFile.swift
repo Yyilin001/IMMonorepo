@@ -122,8 +122,8 @@ final class PinnedLocalMediaFile: @unchecked Sendable {
         return result
     }
 
-    func stream() -> ResourceByteStream {
-        let reader = PinnedLocalMediaReader(file: self)
+    func stream(range: Range<Int64>? = nil) -> ResourceByteStream {
+        let reader = PinnedLocalMediaReader(file: self, range: range ?? 0..<byteCount)
         return .init { try await reader.next() }
     }
 
@@ -138,16 +138,23 @@ final class PinnedLocalMediaFile: @unchecked Sendable {
 
 private actor PinnedLocalMediaReader {
     private let file: PinnedLocalMediaFile
-    private var offset: Int64 = 0
+    private var offset: Int64
+    private let end: Int64
     private var reading = false
-    init(file: PinnedLocalMediaFile) { self.file = file }
+    init(file: PinnedLocalMediaFile, range: Range<Int64>) {
+        self.file = file
+        offset = range.lowerBound
+        end = range.upperBound
+    }
     func next() async throws -> Data? {
         try Task.checkCancellation()
         guard !reading else { throw ResourceProviderError.preconditionFailed }
         reading = true
         defer { reading = false }
         let file = file, offset = offset
-        let bytes = try await PinnedLocalMediaFile.blocking { try file.read(offset: offset, maximumBytes: 65_536) }
+        guard offset < end else { return nil }
+        let size = Int(min(end - offset, 65_536))
+        let bytes = try await PinnedLocalMediaFile.blocking { try file.read(offset: offset, maximumBytes: size) }
         self.offset += Int64(bytes.count)
         return bytes.isEmpty ? nil : bytes
     }

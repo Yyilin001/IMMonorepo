@@ -18,13 +18,13 @@ public extension ActorRoomSynchronizationStateWire {
         self.init(roomID: value.roomID, ownerEpoch: value.ownerEpoch,
                   viewerMembershipRevision: value.viewerMembershipRevision, head: value.head,
                   trimmedThrough: value.trimmedThrough, readThrough: value.readThrough,
-                  latestOwnMessageSequence: value.latestOwnMessageSequence)
+                  latestOwnMessageSequence: value.latestOwnMessageSequence, unreadCount: value.unreadCount)
     }
     func domainValue() throws -> RoomSynchronizationState {
         try .init(roomID: roomID, ownerEpoch: ownerEpoch,
                   viewerMembershipRevision: viewerMembershipRevision, head: head,
                   trimmedThrough: trimmedThrough, readThrough: readThrough,
-                  latestOwnMessageSequence: latestOwnMessageSequence)
+                  latestOwnMessageSequence: latestOwnMessageSequence, unreadCount: unreadCount)
     }
 }
 

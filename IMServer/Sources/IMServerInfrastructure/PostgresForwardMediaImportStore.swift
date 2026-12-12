@@ -191,6 +191,35 @@ public struct PostgresForwardMediaImportStore: Sendable {
         return result
     }
 
+    func prepareForwardDetails(_ lease: ForwardMediaImportLease, details: ForwardResourceDetails,
+                               output: StoredObjectFacts, now: Date,
+                               allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference
+    ) async throws -> [Int: StoredObjectReference] {
+        guard let references = try await withClaim(lease, now: now, { sql, job, _ -> [Int: StoredObjectReference] in
+            guard try await readResourceOutput(lease, sql: sql) == output,
+                  try await sql.raw("SELECT 1 FROM im.media_objects WHERE media_id=\(bind: job.targetID) AND state='pending_upload' FOR UPDATE").first() != nil
+            else { throw ResourceProviderError.preconditionFailed }
+            try await sql.raw("""
+                UPDATE im.resource_catalog SET duration_ms=\(bind: details.duration),pixel_width=\(bind: details.width),
+                    pixel_height=\(bind: details.height) WHERE media_id=\(bind: job.targetID) AND generation=1
+                """).run()
+            if details.previews.isEmpty { return [:] }
+            return try await ResourceVariantProcessor.reserve(sql: sql, mediaID: job.targetID,
+                generation: 1, recipe: .preview, sizes: Array(details.previews.keys),
+                binding: output.reference.binding, allocate: allocate).references
+        }) else { throw ResourceProviderError.preconditionFailed }
+        return references
+    }
+
+    func publishForwardPreviews(_ lease: ForwardMediaImportLease, copies: [Int: StoredObjectFacts], now: Date) async throws {
+        guard try await withClaim(lease, now: now, { sql, job, _ in
+            guard try await sql.raw("SELECT 1 FROM im.media_objects WHERE media_id=\(bind: job.targetID) AND state='pending_upload' FOR UPDATE").first() != nil
+            else { throw ResourceProviderError.preconditionFailed }
+            try await ResourceVariantProcessor.publishCopies(sql: sql, mediaID: job.targetID, generation: 1, copies: copies)
+            return true
+        }) == true else { throw ResourceProviderError.preconditionFailed }
+    }
+
     private func readResourceOutput(_ lease: ForwardMediaImportLease, sql: any SQLDatabase) async throws -> StoredObjectFacts? {
         guard let row = try await sql.raw("""
             SELECT reference_json::text AS reference,byte_count,sha256 FROM im.resource_forward_outputs

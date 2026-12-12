@@ -15,7 +15,7 @@ struct ActorRoomRecoveryMapperTests {
         let ids = [room, unavailable, retry]
         let state = try RoomSynchronizationState(roomID: room, ownerEpoch: 0,
             viewerMembershipRevision: 3, head: 21, trimmedThrough: 2,
-            readThrough: 7, latestOwnMessageSequence: 11)
+            readThrough: 7, latestOwnMessageSequence: 11, unreadCount: 4)
         let states: [RoomID: RoomStateReadResult] = [
             room: .state(state), unavailable: .unavailable, retry: .retry,
         ]
@@ -23,7 +23,7 @@ struct ActorRoomRecoveryMapperTests {
         let stateDecoded = try JSONDecoder().decode(ActorRoomStateBatchWire.self,
             from: JSONEncoder().encode(stateWire))
         #expect(try stateDecoded.domainValue(expectedRoomIDs: ids) == states)
-        #expect(state.unreadCount == 10)
+        #expect(state.unreadCount == 4)
 
         let message = try RoomLatestVisible.Message(id: MessageID("message-1"),
             senderID: UserID("user-1"), sequence: 19, revision: 4,
@@ -47,7 +47,7 @@ struct ActorRoomRecoveryMapperTests {
         let mismatched = ActorRoomStateBatchWire(items: [
             .init(roomID: room, result: .state(.init(roomID: other, ownerEpoch: 0,
                 viewerMembershipRevision: 1, head: 1, trimmedThrough: 0,
-                readThrough: 0, latestOwnMessageSequence: 0)))])
+                readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)))])
         #expect(throws: ActorRoomRecoveryWireError.invalidResult) {
             try mismatched.domainValue(expectedRoomIDs: [room])
         }
@@ -57,7 +57,7 @@ struct ActorRoomRecoveryMapperTests {
         }
         let badState = ActorRoomSynchronizationStateWire(roomID: room, ownerEpoch: 0,
             viewerMembershipRevision: 1, head: 2, trimmedThrough: 3,
-            readThrough: 0, latestOwnMessageSequence: 0)
+            readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         #expect(throws: RoomSynchronizationError.invalidState) { try badState.domainValue() }
         let badLatest = ActorRoomLatestVisibleWire(roomID: room, ownerEpoch: 0,
             membershipRevision: 1, head: 1,
@@ -67,7 +67,7 @@ struct ActorRoomRecoveryMapperTests {
         #expect(throws: RoomSynchronizationError.invalidState) { try badLatest.domainValue() }
         let overEpoch = ActorRoomSynchronizationStateWire(roomID: room,
             ownerEpoch: UInt64(Int64.max) + 1, viewerMembershipRevision: 1,
-            head: 0, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)
+            head: 0, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         #expect(throws: RoomSynchronizationError.invalidState) { try overEpoch.domainValue() }
     }
 }

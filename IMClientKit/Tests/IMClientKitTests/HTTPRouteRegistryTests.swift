@@ -23,6 +23,7 @@ struct HTTPRouteRegistryTests {
         }
         #expect(seen.contains("POST /api/device-credentials"))
         #expect(seen.contains("POST /api/resource-uploads/targets"))
+        #expect(seen.contains("POST /api/resource-uploads/previews"))
         // Message submission/recovery are registered on TCP, with no retired
         // HTTP fallback exposed through the account transport policy.
         for action in ["send", "recover"] {

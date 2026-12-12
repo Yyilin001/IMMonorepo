@@ -321,8 +321,11 @@ public actor HostRoomRecoveryQueryBatcher {
     // Each request owns one array header. Keep the existing per-entry and
     // identifier wrapper charges while reusing the typed token and pull costs.
     private static func turnInputBytes(_ turn: GrantedRoomReadTurn) -> Int {
-        ActorPayloadBudget.sum(128, turn.token.actorRetainedBytes,
-            ActorPayloadBudget.textBytes(turn.actorUserID.rawValue))
+        // Identifier stores either a UUID or an opaque String. Formatting a
+        // UUID would charge a temporary string that the queue never retains.
+        let valueBytes = turn.actorUserID.uuidValue == nil
+            ? ActorPayloadBudget.textBytes(turn.actorUserID.rawValue) : 32
+        return ActorPayloadBudget.sum(128, turn.token.actorRetainedBytes, valueBytes)
     }
 
     private func inputBytes(_ request: Request) -> Int {

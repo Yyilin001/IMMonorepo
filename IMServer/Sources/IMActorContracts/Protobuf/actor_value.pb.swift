@@ -309,8 +309,8 @@ package nonisolated struct Im_Actor_V1_AuthenticatedReply: Sendable {
   fileprivate var _host: Im_Actor_V1_HostIdentity? = nil
 }
 
-/// Fixed hot contracts. cold_value is reserved for low-frequency operations;
-/// hot branches must never be emitted or accepted through that escape hatch.
+/// Only low-frequency operations may use cold_value. Hot branches always
+/// encode and decode through the typed contracts below.
 package nonisolated struct Im_Actor_V1_HotEmpty: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -6467,7 +6467,7 @@ nonisolated extension Im_Actor_V1_HotSubscriptionBatchCall: SwiftProtobuf.Messag
 
 nonisolated extension Im_Actor_V1_HotSubscriptionBatchReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   package static let protoMessageName: String = _protobuf_package + ".HotSubscriptionBatchReply"
-  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}header\0\u{2}\u{2}results\0\u{c}\u{2}\u{1}")
+  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}header\0\u{2}\u{2}results\0")
 
   package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {

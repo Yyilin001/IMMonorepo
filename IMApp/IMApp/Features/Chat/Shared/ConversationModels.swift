@@ -234,23 +234,27 @@ struct ConversationListPage: Equatable, Sendable {
     let nextCursor: ClientConversationListCursor?
 }
 
-/// 进入房间推进已读线所需的本地事实。
-///
-/// 合同 §5.4 要推进到的是**房间头**，而不是最后一条可见消息的序号：房间头包含编辑、
-/// 撤回、reaction、置顶、公告、角色变更这些非消息事件，只按可见消息上报会让未读永久
-/// 停在 1。两个字段都是"知道多少说多少"：本地已应用序号缺失时不推进，房间头缺失时
-/// 只推进到本地已应用位置，绝不凭空推进。
+/// 只由实际展示的时间线产生，异步回执必须再次匹配房间与窗口版本。
+struct VisibleConversationMessage: Equatable, Sendable {
+    let roomID: String
+    let timelineRevision: UInt64
+    let messageID: String
+}
+
+/// 同一份本地投影中已应用的进度和最新消息，供判断尾部是否只有元数据。
 struct ConversationRoomReadCheckpoint: Equatable, Sendable {
     /// 服务端摘要给出的房间头；目录还没覆盖到该房间时为空。
     let knownHead: UInt64?
     /// 本设备已应用到本地的房间序号（含非消息事件）；没有本地证据时为空。
     let appliedRoomSequence: UInt64?
+    let latestMessageSequence: UInt64?
     /// 群容量等级（`.large` 大群在进房时优先走 1-RTT 倒序尾部拉取）。
     let capacityClass: GroupCapacityClass?
 
-    init(knownHead: UInt64?, appliedRoomSequence: UInt64?, capacityClass: GroupCapacityClass? = nil) {
+    init(knownHead: UInt64?, appliedRoomSequence: UInt64?, latestMessageSequence: UInt64? = nil, capacityClass: GroupCapacityClass? = nil) {
         self.knownHead = knownHead
         self.appliedRoomSequence = appliedRoomSequence
+        self.latestMessageSequence = latestMessageSequence
         self.capacityClass = capacityClass
     }
 

@@ -161,7 +161,7 @@ struct RoomRefClientsTests {
         let actor = UserID(uuid: UUID())
         let state = ActorRoomSynchronizationStateWire(roomID: other, ownerEpoch: 0,
             viewerMembershipRevision: 1, head: 1, trimmedThrough: 0,
-            readThrough: 0, latestOwnMessageSequence: 0)
+            readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)
         let caller = RoomRefUserCaller(timeout: .seconds(5)) { _, _, _ in
             .recovery(.state(.state(state)))
         }

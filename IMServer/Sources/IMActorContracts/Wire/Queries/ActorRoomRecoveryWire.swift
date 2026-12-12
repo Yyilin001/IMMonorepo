@@ -37,14 +37,16 @@ public struct ActorRoomSynchronizationStateWire: Codable, Equatable, Sendable {
     public let trimmedThrough: UInt64
     public let readThrough: UInt64
     public let latestOwnMessageSequence: UInt64
+    public let unreadCount: UInt64
 
     public init(roomID: RoomID, ownerEpoch: UInt64, viewerMembershipRevision: UInt64,
                 head: UInt64, trimmedThrough: UInt64, readThrough: UInt64,
-                latestOwnMessageSequence: UInt64) {
+                latestOwnMessageSequence: UInt64, unreadCount: UInt64) {
         self.roomID = roomID; self.ownerEpoch = ownerEpoch
         self.viewerMembershipRevision = viewerMembershipRevision
         self.head = head; self.trimmedThrough = trimmedThrough
         self.readThrough = readThrough; self.latestOwnMessageSequence = latestOwnMessageSequence
+        self.unreadCount = unreadCount
     }
 }
 

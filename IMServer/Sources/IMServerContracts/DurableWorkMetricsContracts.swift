@@ -79,6 +79,7 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
     public let scheduledMediaScans: Int
     /// 已暂停的媒体扫描任务数量。
     public let pausedMediaScans: Int
+    public let oldestUnfinishedMediaScanAgeSeconds: Int
     /// 待处理的媒体清理任务数量。
     public let readyMediaPurges: Int
     /// 已被认领的媒体清理任务数量。
@@ -87,6 +88,7 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
     public let scheduledMediaPurges: Int
     /// 已暂停的媒体清理任务数量。
     public let pausedMediaPurges: Int
+    public let oldestUnfinishedMediaPurgeAgeSeconds: Int
     /// 用户同步日志行数的 PostgreSQL 规划器估算值。
     ///
     /// 使用估算可避免在每次 Prometheus 抓取时对高写入的保留同步日志执行精确 `COUNT(*)` 扫描。
@@ -164,10 +166,12 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
         leasedMediaScans: Int = 0,
         scheduledMediaScans: Int = 0,
         pausedMediaScans: Int = 0,
+        oldestUnfinishedMediaScanAgeSeconds: Int = 0,
         readyMediaPurges: Int = 0,
         leasedMediaPurges: Int = 0,
         scheduledMediaPurges: Int = 0,
         pausedMediaPurges: Int = 0,
+        oldestUnfinishedMediaPurgeAgeSeconds: Int = 0,
         userSyncLogEstimatedRows: Int = 0,
         userSyncLogRelationBytes: Int = 0,
         userProjectionEffectsEstimatedRows: Int = 0,
@@ -214,10 +218,12 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
         self.leasedMediaScans = max(0, leasedMediaScans)
         self.scheduledMediaScans = max(0, scheduledMediaScans)
         self.pausedMediaScans = max(0, pausedMediaScans)
+        self.oldestUnfinishedMediaScanAgeSeconds = max(0, oldestUnfinishedMediaScanAgeSeconds)
         self.readyMediaPurges = max(0, readyMediaPurges)
         self.leasedMediaPurges = max(0, leasedMediaPurges)
         self.scheduledMediaPurges = max(0, scheduledMediaPurges)
         self.pausedMediaPurges = max(0, pausedMediaPurges)
+        self.oldestUnfinishedMediaPurgeAgeSeconds = max(0, oldestUnfinishedMediaPurgeAgeSeconds)
         self.userSyncLogEstimatedRows = max(0, userSyncLogEstimatedRows)
         self.userSyncLogRelationBytes = max(0, userSyncLogRelationBytes)
         self.userProjectionEffectsEstimatedRows = max(0, userProjectionEffectsEstimatedRows)

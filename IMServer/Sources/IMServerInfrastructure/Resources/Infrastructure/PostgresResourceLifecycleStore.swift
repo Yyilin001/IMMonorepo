@@ -39,7 +39,8 @@ public struct PostgresResourceLifecycleStore: Sendable {
             let key = "resource-upload:\(homeKind):\(homeID):\(actor)"
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: key), 0))").run()
             if let row = try await sql.raw("""
-                SELECT s.*, s.request_json::text AS request_text, s.placement_json::text AS placement_text, m.state AS media_state
+                SELECT s.session_id,s.media_id,s.device_id,s.generation,s.state,s.expires_at,s.claim_token,s.lease_expires_at,
+                    s.request_json::text AS request_text, s.placement_json::text AS placement_text, m.state AS media_state
                 FROM im.resource_upload_sessions s JOIN im.media_objects m ON m.media_id = s.media_id
                 WHERE s.home_kind = \(bind: homeKind) AND s.home_id = \(bind: homeID)
                   AND s.actor_user_id = \(bind: actor) AND s.operation_id = \(bind: operation)
@@ -83,6 +84,26 @@ public struct PostgresResourceLifecycleStore: Sendable {
             return try await load(session: session, actor: actor, device: device, on: transaction, lock: false).value()
         }
     }
+    public func uploadUsage(session: UUID, actor: UUID, device: UUID) async throws -> ResourceUsage {
+        try await database.transaction { transaction in
+            try await authorize(transaction)
+            guard let sql = transaction as? any SQLDatabase,
+                  let row = try await sql.raw("""
+                    SELECT c.usage_kind AS usage, c.home_id AS home
+                    FROM im.resource_upload_sessions s JOIN im.resource_catalog c USING(media_id)
+                    WHERE s.session_id=\(bind: session) AND s.actor_user_id=\(bind: actor) AND s.device_id=\(bind: device)
+                      AND s.home_id=c.home_id AND s.home_kind=c.home_kind
+                    """).first(decoding: UploadUsageRow.self)
+            else { throw MediaStoreError.uploadNotAuthorized }
+            switch row.usage {
+            case "user_avatar" where row.home == actor: return .userAvatar
+            case "group_avatar": return .groupAvatar(.init(uuid: row.home))
+            case "message_attachment": return .messageAttachment(.init(uuid: row.home))
+            default: throw MediaStoreError.uploadNotAuthorized
+            }
+        }
+    }
+
     public func status(session: UUID, actor: UUID, device: UUID) async throws -> PersistedResourceUpload {
         try await database.transaction { transaction in
             try await authorize(transaction)
@@ -164,7 +185,8 @@ public struct PostgresResourceLifecycleStore: Sendable {
         guard let sql = database as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
         let suffix: SQLQueryString = lock ? "FOR UPDATE OF s, m" : ""
         guard let row = try await sql.raw("""
-            SELECT s.*,s.request_json::text AS request_text,s.placement_json::text AS placement_text,m.state AS media_state
+            SELECT s.session_id,s.media_id,s.device_id,s.generation,s.state,s.expires_at,s.claim_token,s.lease_expires_at,
+                   s.request_json::text AS request_text,s.placement_json::text AS placement_text,m.state AS media_state
             FROM im.resource_upload_sessions s JOIN im.media_objects m ON m.media_id=s.media_id
             WHERE s.session_id=\(bind: session) AND s.actor_user_id=\(bind: actor) AND s.device_id=\(bind: device)
             \(suffix)
@@ -172,6 +194,7 @@ public struct PostgresResourceLifecycleStore: Sendable {
         return row
     }
 }
+private struct UploadUsageRow: Decodable { let usage: String; let home: UUID }
 private struct ResourceReservationRow: Decodable { let count: Int64; let bytes: Int64 }
 private struct ResourceUploadRow: Decodable {
     let sessionID: UUID; let mediaID: UUID; let deviceID: UUID; let generation: Int64
@@ -182,5 +205,35 @@ private struct ResourceUploadRow: Decodable {
     }
     func value(state override: String? = nil, claimToken token: UUID? = nil) throws -> PersistedResourceUpload {
         try .init(sessionID: sessionID,mediaID: mediaID,generation: generation,state: override ?? state,mediaState: mediaState,requestJSON: requestText,placement: ServerJSON.decode(StoredObjectReference.self,from: Data(placementText.utf8)),expiresAt: expiresAt.date,claimToken: token ?? claimToken)
+    }
+}
+
+extension PostgresResourceLifecycleStore: ResourcePreviewReserving {
+    public func publishImportedPreviews(_ copies: [Int: StoredObjectFacts], for row: ResourceUploadSnapshot,
+                                        actor: UUID, device: UUID) async throws {
+        try await database.transaction { transaction in
+            try await authorize(transaction)
+            let current = try await load(session: row.sessionID, actor: actor, device: device, on: transaction, lock: true)
+            guard current.generation == row.generation, current.mediaID == row.mediaID,
+                  current.mediaState == "pending_upload", ["created", "uploading"].contains(current.state),
+                  current.expiresAt.date > Date(), let sql = transaction as? any SQLDatabase
+            else { throw ResourceProviderError.preconditionFailed }
+            try await ResourceVariantProcessor.publishCopies(sql: sql, mediaID: row.mediaID, generation: row.generation, copies: copies)
+        }
+    }
+
+    public func reservePreviews(for row: ResourceUploadSnapshot, actor: UUID, device: UUID,
+        allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference) async throws -> [Int: StoredObjectReference] {
+        try await database.transaction { transaction in
+            try await authorize(transaction)
+            let current = try await load(session: row.sessionID, actor: actor, device: device, on: transaction, lock: true)
+            guard current.generation == row.generation, current.mediaID == row.mediaID,
+                  current.mediaState == "pending_upload", ["created", "uploading"].contains(current.state),
+                  current.expiresAt.date > Date(), let sql = transaction as? any SQLDatabase
+            else { throw ResourceProviderError.preconditionFailed }
+            return try await ResourceVariantProcessor.reserve(sql: sql, mediaID: row.mediaID,
+                generation: row.generation, recipe: .preview, sizes: [320, 1280], binding: row.placement.binding,
+                allocate: allocate).references
+        }
     }
 }

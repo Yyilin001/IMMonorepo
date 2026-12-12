@@ -17,6 +17,7 @@ struct GatewayOwnerMaintenanceAssembly {
     let messageProjectionStateBodyCompactionWorker: PostgresMessageProjectionStateBodyCompactionWorker
     let messageProjectionStateGCWorker: PostgresMessageProjectionStateGCWorker
     let durableWorkMetrics: AggregateDurableWorkMetricsSource
+    let resourceStores: [ResourceMaintenanceStore]
     let userShardWorks: [GatewayUserShardWork]
     let userShardWorkKeys: [String]
     let userStateWorker: UserStateEventWorker?
@@ -73,6 +74,12 @@ struct GatewayOwnerMaintenanceAssembly {
             PostgresRoomMessageStateMetricsSource(database: maintenanceDatabase),
             PostgresSendCompletionMetricsSource(database: maintenanceDatabase)
         ]
+        let resourceStores = try ResourceMaintenanceStore.resolve(storage: configuration.fixedStorage,
+            controlURL: configuration.databaseURL) { topology.database(forURL: $0, preferredRole: .maintenance) }
+        // The control database already contributes its queues to the full snapshot.
+        for store in resourceStores where store.id != configuration.databaseURL {
+            metricSources.append(PostgresResourceQueueMetricsSource(database: store.database))
+        }
         metricSources.append(contentsOf: userShardWorks.map(\.userShardMetricsSource))
         let durableWorkMetrics = AggregateDurableWorkMetricsSource(sources: metricSources)
 
@@ -183,6 +190,7 @@ struct GatewayOwnerMaintenanceAssembly {
             messageProjectionStateBodyCompactionWorker: messageProjectionStateBodyCompactionWorker,
             messageProjectionStateGCWorker: messageProjectionStateGCWorker,
             durableWorkMetrics: durableWorkMetrics,
+            resourceStores: resourceStores,
             userShardWorks: userShardWorks,
             userShardWorkKeys: userShardWorkKeys,
             userStateWorker: userStateWorker,

@@ -7,6 +7,8 @@ public struct OSSConfiguration: Sendable {
     public let bucket: String
     public let region: String
     public let endpoint: URL
+    // Backend traffic may use the VPC endpoint. iOS must receive a publicly routable URL.
+    let clientEndpoint: URL
     public let prefix: String
     public let binding: StorageBinding
 
@@ -14,7 +16,8 @@ public struct OSSConfiguration: Sendable {
         func validLabel(_ value: String) -> Bool {
             !value.isEmpty && value.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
         }
-        guard validLabel(bucket), (3...63).contains(bucket.count), !bucket.hasPrefix("-"), !bucket.hasSuffix("-"),
+        guard let publicURL = URL(string: "https://\(bucket).oss-\(region).aliyuncs.com"),
+              validLabel(bucket), (3...63).contains(bucket.count), !bucket.hasPrefix("-"), !bucket.hasSuffix("-"),
               validLabel(region), endpoint.scheme == "https", endpoint.port == nil,
               endpoint.host == "\(bucket).oss-\(region).aliyuncs.com" || endpoint.host == "\(bucket).oss-\(region)-internal.aliyuncs.com",
               endpoint.path.isEmpty || endpoint.path == "/", endpoint.query == nil, endpoint.fragment == nil,
@@ -23,6 +26,7 @@ public struct OSSConfiguration: Sendable {
               prefix.split(separator: "/").allSatisfy({ validLabel(String($0)) })
         else { throw ResourceProviderError.configurationInvalid }
         self.bucket = bucket; self.region = region; self.endpoint = endpoint
+        self.clientEndpoint = publicURL
         self.prefix = prefix; self.binding = binding
     }
 }

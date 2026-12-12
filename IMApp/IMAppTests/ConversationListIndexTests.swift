@@ -109,6 +109,32 @@ struct ConversationListIndexTests {
         #expect(store.listRevision == revisionAfterPromote)
     }
 
+    @Test("系统角标按账号投影刷新，切到隐藏会话时仍更新，未知进度不写零")
+    func badgeObservationIgnoresListFilterAndWaitsForAccountSnapshot() async throws {
+        let source = IncrementalConversationDataSourceSpy(initial: [])
+        let notifier = ProjectionChangeNotifier()
+        let store = ConversationListStore(environment: .init(
+            userID: "user-1", projections: .init(dataSource: source),
+            runtime: .init(projectionChangeNotifier: notifier)
+        ))
+        var values: [Int] = []
+        let task = Task { await store.observeUnreadBadge { values.append($0) } }
+        defer { task.cancel() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await source.badgeReads == 0 { try #require(ContinuousClock.now < deadline); await Task.yield() }
+        await store.toggleArchivedConversations()
+        #expect(store.isShowingArchived && values.isEmpty)
+        for next in [2, 500, 0] {
+            await source.setBadge(next)
+            await notifier.publish(.init(scopes: .conversations, requiresImmediateRefresh: true, roomIDs: ["main-list-room"]))
+            while values.last != next { try #require(ContinuousClock.now < deadline); await Task.yield() }
+            #expect(store.unmutedUnreadBadgeCount == next)
+        }
+        #expect(values == [2, 500, 0])
+        task.cancel()
+        await task.value
+    }
+
     @Test("ConversationListCollection 满足 RandomAccessCollection，支持窗口切片与内容更新复用顺序")
     func collectionRandomAccessAndWindowing() async throws {
         var index = ConversationListIndex()
@@ -358,7 +384,16 @@ struct ConversationListIndexTests {
     }
 }
 
-private actor IncrementalConversationDataSourceSpy: ConversationDataSource, IncrementalConversationReading {
+private actor IncrementalConversationDataSourceSpy: ConversationDataSource, IncrementalConversationReading, AccountUnreadBadgeReading {
+    private var badge: Int?
+    private(set) var badgeReads = 0
+    func setBadge(_ value: Int?) { badge = value }
+    func accountUnreadBadgeCount(for userID: String) async throws -> Int? {
+        #expect(userID == "user-1")
+        badgeReads += 1
+        return badge
+    }
+
     private var rooms: [String: ConversationListItem]
     private(set) var fullReadCount = 0
     private(set) var incrementalReads: [Set<String>] = []

@@ -21,11 +21,39 @@ extension ResourceTransferPlan {
     }
 }
 
-/// Authorizes one byte stream before returning its immutable byte facts.
-/// Callers must await close after reads finish, including cancellation and failure.
+
+public enum ResourceResponseRange: Equatable, Sendable {
+    case full
+    case selected(Int64, Int64) // Exclusive upper bound.
+    case unsatisfiable
+}
+
+public struct ResourceByteResponse: Sendable {
+    public let byteCount: Int64
+    public let etag: String
+    public let range: ResourceResponseRange
+    public let bytes: ResourceByteStream
+    public let close: @Sendable () async -> Void
+
+    public init(byteCount: Int64, etag: String, range: ResourceResponseRange,
+                bytes: ResourceByteStream, close: @escaping @Sendable () async -> Void) {
+        self.byteCount = byteCount
+        self.etag = etag
+        self.range = range
+        self.bytes = bytes
+        self.close = close
+    }
+}
+
+/// Evaluate the requested interval against the authenticated immutable version
+/// before opening storage. Never serve a prefix of a different version.
 public protocol ResourceByteServing: Sendable {
-    func stream(placementID: UUID, capability: String) async throws -> (
-        byteCount: Int64, etag: String, bytes: ResourceByteStream,
-        close: @Sendable () async -> Void
-    )
+    func stream(placementID: UUID, capability: String,
+                select: @Sendable (Int64, String) -> ResourceResponseRange) async throws -> ResourceByteResponse
+}
+
+extension ResourceByteServing {
+    public func stream(placementID: UUID, capability: String) async throws -> ResourceByteResponse {
+        try await stream(placementID: placementID, capability: capability) { _, _ in .full }
+    }
 }

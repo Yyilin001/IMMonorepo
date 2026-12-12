@@ -102,8 +102,9 @@ struct RoomSubscriptionOwnerTests {
             #expect(bodies.map(\.roomSequence) == (offersBody ? [1] : []))
             if offersBody {
                 let body = try #require(bodies.first)
-                let payload = try #require(JSONSerialization.jsonObject(with: body.payload) as? [String: Any])
-                #expect(payload["text"] as? String == "large-room committed text")
+                let payload = try MessageProjectionState(payloadData: body.payload)
+                #expect(payload.text == "large-room committed text")
+                #expect(payload.roomID == room && payload.acceptedRoomSequence == body.roomSequence)
                 #expect(body.groupMembershipRevision == 0)
             }
             let changedMembership = try fact(3, revision: 1, in: room, body: offersBody)

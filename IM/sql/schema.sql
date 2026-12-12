@@ -2439,14 +2439,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-105'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-105'::text))
+    schema_id text DEFAULT 'im-current-106'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-106'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-105');
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-106');
 
 CREATE TABLE im.special_account_message_audit (
     message_id uuid NOT NULL,
@@ -3716,6 +3716,7 @@ CREATE TABLE im.resource_catalog (
     pixel_width integer,
     pixel_height integer,
     duration_ms bigint CHECK(duration_ms BETWEEN 1 AND 2678400000),
+    storage_purged_at timestamptz,
     CHECK ((pixel_width IS NULL AND pixel_height IS NULL) OR
            (pixel_width IS NOT NULL AND pixel_height IS NOT NULL AND pixel_width BETWEEN 1 AND 16384
             AND pixel_height BETWEEN 1 AND 16384 AND pixel_width::bigint * pixel_height <= 40000000)),
@@ -3767,7 +3768,7 @@ CREATE TABLE im.resource_upload_sessions (
     actor_user_id uuid NOT NULL,
     device_id uuid NOT NULL,
     operation_id uuid NOT NULL,
-    request_json jsonb NOT NULL,
+    request_json jsonb NOT NULL CHECK (request_json->'clientPreviews' IS NULL),
     generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
     state text NOT NULL DEFAULT 'created' CHECK (state IN ('created','uploading','finalizing','completed','cancelled','expired','failed')),
     storage_binding_id text NOT NULL,

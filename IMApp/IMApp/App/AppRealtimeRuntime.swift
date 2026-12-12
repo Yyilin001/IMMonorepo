@@ -1269,8 +1269,10 @@ struct AppRealtimeRuntime {
         groupRolePolicyChanger = OperationGroupRolePolicyChanger(service:groups.capabilities)
         groupReadReceiptReader = RealtimeGroupReadReceiptReader(service: readReceipts)
         conversationLiveActivity = RealtimeConversationLiveActivity(transport: transport, events: connection,localStore:localStore)
-        let resourceControl = try HTTPResourceUploadClient(endpoint: configuration.endpoint("api/resource-uploads"), credentials: accountHTTP, transport: accountHTTP)
-        let resourceEngine = ResourceTransferEngine(store: localStore, control: resourceControl, executor: URLSessionResourcePlanExecutor(scheduler: accountRuntime.scheduler, diagnostics: accountRuntime.networkDiagnostics), resources: resourceCenter,
+        let uploadExecutor = URLSessionResourcePlanExecutor(scheduler: accountRuntime.scheduler, diagnostics: accountRuntime.networkDiagnostics)
+        let resourceControl = try HTTPResourceUploadClient(endpoint: configuration.endpoint("api/resource-uploads"), credentials: accountHTTP,
+            transport: accountHTTP, previewExecutor: uploadExecutor)
+        let resourceEngine = ResourceTransferEngine(store: localStore, control: resourceControl, executor: uploadExecutor, resources: resourceCenter,
             capabilities: ResourceCapabilitiesCache(reader: resourceControl))
         self.resourceTransfers = resourceEngine
         try await resourceCenter.attachUploads(resourceEngine)

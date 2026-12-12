@@ -417,6 +417,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 CREATE TABLE room_event_tail_cursors (
                     room_id TEXT PRIMARY KEY,
                     tail_applied_room_sequence INTEGER NOT NULL CHECK (tail_applied_room_sequence >= 0),
+                    observed_head INTEGER NOT NULL CHECK (observed_head >= tail_applied_room_sequence),
                     updated_at REAL NOT NULL
                 );
                 """)

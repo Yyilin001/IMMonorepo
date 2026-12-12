@@ -22,7 +22,9 @@ struct LocalSchemaContractTests {
         #expect(try migrationIdentifiers(in: primary) == ["createCurrentSchema"])
         #expect(try migrationIdentifiers(in: search) == ["createCurrentMessageSearchSchema"])
         let primaryObjectCount = try schemaObjectCount(in: primary)
-        #expect(primaryObjectCount == 282)
+        #expect(primaryObjectCount == 284)
+        #expect(try schemaObjectExists(named: "room_sync_unread_by_room", in: primary))
+        #expect(try schemaObjectExists(named: "send_intents_pending_order", in: primary))
         #expect(try schemaObjectExists(named: "local_profile_display_meta", in: primary) == false)
         #expect(try schemaObjectExists(named: "room_unread_directory", in: primary) == false)
         #expect(try schemaObjectExists(named: "room_unread_rotation", in: primary) == false)
@@ -39,8 +41,8 @@ struct LocalSchemaContractTests {
             #expect(try schemaObjectExists(named: table, in: primary) == false)
         }
         let primaryFingerprint = try schemaFingerprint(in: primary)
-        // The canonical asset table stores timed metadata and a bounded JPEG pair.
-        #expect(primaryFingerprint == 0x6ad1665be6f3b5cc)
+        // Includes durable tail catch-up, authoritative unread counts and text freeze ordering.
+        #expect(primaryFingerprint == 0x3afd86cc28563771)
         #expect(try schemaObjectCount(in: search) == 6)
         #expect(try schemaFingerprint(in: search) == 0x6723192dc6632b1e)
 

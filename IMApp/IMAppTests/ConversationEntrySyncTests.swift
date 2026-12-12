@@ -10,9 +10,11 @@ struct ConversationEntrySyncTests {
     private actor MutableEntryDataSource: ConversationDataSource {
         private var messages: [ConversationMessageItem]
         private var checkpoint: ConversationRoomReadCheckpoint
+        private let timelineOffset: UInt64
         private(set) var timelineReadCount = 0
 
-        init(messages: [ConversationMessageItem], checkpoint: ConversationRoomReadCheckpoint) {
+        init(messages: [ConversationMessageItem], checkpoint: ConversationRoomReadCheckpoint, timelineOffset: UInt64 = 0) {
+            self.timelineOffset = timelineOffset
             self.messages = messages
             self.checkpoint = checkpoint
         }
@@ -37,8 +39,8 @@ struct ConversationEntrySyncTests {
 
         func timelinePage(in _: String, for _: String, before cursor: ConversationTimelineCursor?, limit: Int) async throws -> ConversationTimelinePage {
             timelineReadCount += 1
-            let candidates = messages.filter { $0.roomSequence < (cursor?.timelineSequence ?? .max) }
-            let items = candidates.suffix(limit).map { ConversationTimelineItem.message($0, timelineSequence: $0.roomSequence) }
+            let candidates = messages.filter { $0.roomSequence - timelineOffset < (cursor?.timelineSequence ?? .max) }
+            let items = candidates.suffix(limit).map { ConversationTimelineItem.message($0, timelineSequence: $0.roomSequence - timelineOffset) }
             return ConversationTimelinePage(items: items, olderCursor: candidates.count > limit ? items.first?.cursor : nil)
         }
     }
@@ -508,6 +510,44 @@ struct ConversationEntrySyncTests {
             wakeWaiter?.resume(throwing: CancellationError())
             wakeWaiter = nil
         }
+    }
+
+    @Test("旧缓存非空时先补最近一段缺口，失败保留当前窗口和重试入口")
+    func olderCachedPageNeverSkipsMissingEvents() async {
+        let previous = (1...10).map { Self.makeMessage(seq: UInt64($0), text: "旧缓存") }
+        let current = (251...330).map { Self.makeMessage(seq: UInt64($0), text: "尾页") }
+        let middle = (171...250).map { Self.makeMessage(seq: UInt64($0), text: "历史") }
+        for shouldFail in [true, false] {
+            let source = MutableEntryDataSource(messages: previous + current, checkpoint: .unknown)
+            let sync = TailFirstFakeSynchronizer(failTailWithUnsupported: shouldFail, gaps: [.init(startSequence: 11, endSequence: 250)]) { _ in
+                await source.setMessages(previous + middle + current, applied: 10)
+                return 80
+            }
+            let store = Self.makeStore(dataSource: source, roomID: "history-gap", notifier: .init(), synchronizer: sync)
+            await store.refresh()
+            await store.loadOlderTimeline()
+            #expect(await sync.tailPullCalls == [251])
+            #expect(store.messages == (shouldFail ? current : middle + current))
+            #expect(store.olderTimelineLoadFailed == shouldFail)
+            #expect(store.canLoadOlderTimeline)
+        }
+    }
+
+    @Test("时间线排序号小于缺口起点仍按房间事件序号倒拉")
+    func historyGapUsesRoomSequenceInsteadOfTimelineOrder() async {
+        let tail = Self.makeMessage(seq: 251, text: "尾部")
+        let next = Self.makeMessage(seq: 250, text: "前一条")
+        let source = MutableEntryDataSource(messages: [tail], checkpoint: .unknown, timelineOffset: 248)
+        let sync = TailFirstFakeSynchronizer(gaps: [.init(startSequence: 11, endSequence: 250)]) { _ in
+            await source.setMessages([next, tail], applied: 10)
+            return 1
+        }
+        let store = Self.makeStore(dataSource: source, roomID: "history-offset", notifier: .init(), synchronizer: sync)
+        await store.refresh()
+        #expect(store.canLoadOlderTimeline)
+        await store.loadOlderTimeline()
+        #expect(await sync.tailPullCalls == [251])
+        #expect(store.messages == [next, tail])
     }
 
     @Test("超大缺口优先走 1-RTT Tail-First 倒序首屏，无需正向逐页拉取")

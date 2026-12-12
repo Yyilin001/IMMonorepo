@@ -84,7 +84,11 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
 
     public func verifyReferencedBindings() async throws {
         let sql = try sqlDatabase()
-        let sessions = try await sql.raw("SELECT DISTINCT storage_binding_id,storage_configuration_revision FROM im.resource_upload_sessions")
+        let sessions = try await sql.raw("""
+            SELECT DISTINCT storage_binding_id,storage_configuration_revision
+            FROM im.resource_upload_sessions LEFT JOIN im.resource_catalog USING(media_id)
+            WHERE storage_purged_at IS NULL
+            """)
             .all(decoding: ResourceBindingRow.self)
         for row in sessions {
             let binding = try row.binding

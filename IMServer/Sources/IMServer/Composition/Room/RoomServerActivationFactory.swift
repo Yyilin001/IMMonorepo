@@ -160,33 +160,58 @@ private final class RoomServerOwnerResourceReference: Sendable {
     init(_ value: RoomServerOwnerResources) { self.value = value }
 }
 
+/// A delivery generation belongs to the Host/Gateway pair. All shard pumps
+/// on this Host share that generation, its room references and its lifecycle.
+package struct RoomServerActivationFactories: Sendable {
+    package let byShard: [String: RoomServerActivationFactory]
+    package let deliverySessions: RoomDeliverySessionHost
+
+    package init(resources: [String: RoomServerOwnerResources], safetyActorUserID: UserID?) throws {
+        let sessions = RoomDeliverySessionHost()
+        var factories: [String: RoomServerActivationFactory] = [:]
+        for (shardID, owner) in resources.sorted(by: { $0.key < $1.key }) {
+            factories[shardID] = try RoomServerActivationFactory(shardID: shardID, resources: owner,
+                safetyActorUserID: safetyActorUserID, deliverySessions: sessions)
+        }
+        byShard = factories
+        deliverySessions = sessions
+    }
+
+    package func configureRoomSubscriptionDelivery(
+        sendBatch: @escaping RoomSubscriptionDeliveryPump.SendBatch,
+        sendPulse: @escaping RoomDeliverySessionHost.SendPulse,
+        hostReady: @escaping @Sendable () async -> Bool,
+        invalidations: AsyncStream<Void>, maximumCalls: Int
+    ) async throws {
+        guard maximumCalls > 0 else { throw ActorContractError.invalidConfiguration("subscription calls") }
+        await deliverySessions.configure(send: sendPulse, hostReady: hostReady, invalidations: invalidations)
+        let sender = deliverySessions.guardedSender(sendBatch)
+        for factory in byShard.values {
+            try await factory.owner.value.subscriptionHost.configure(sendBatch: sender, maximumCalls: maximumCalls)
+        }
+    }
+
+    package func shutdownRoomSubscriptionDelivery() async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        await deliverySessions.close()
+        for factory in byShard.values {
+            await factory.owner.value.shutdownRoomSubscriptionDelivery(deadline: deadline)
+        }
+    }
+}
+
 /// Server 持有具体的领域处理器；Runtime 负责调度与生命周期，
 /// Cluster 负责认证与传输。后两者都不导入 Server。
 public struct RoomServerActivationFactory: Sendable {
     package let shardID: String
-    private let owner: RoomServerOwnerResourceReference
+    fileprivate let owner: RoomServerOwnerResourceReference
     package var database: any Database { owner.value.database }
-    private let deliverySessions = RoomDeliverySessionHost()
+    package let deliverySessions: RoomDeliverySessionHost
     private let safetyActorUserID: UserID?
     private let now: @Sendable () -> Date
 
-    public func configureRoomSubscriptionDelivery(sendBatch: @escaping RoomSubscriptionDeliveryPump.SendBatch, sendPulse: @escaping RoomDeliverySessionHost.SendPulse, hostReady: @escaping @Sendable () async -> Bool, invalidations: AsyncStream<Void>, maximumCalls: Int) async throws {
-        guard maximumCalls > 0 else { throw ActorContractError.invalidConfiguration("subscription calls") }
-        await deliverySessions.configure(send: sendPulse, hostReady: hostReady, invalidations: invalidations)
-        try await owner.value.subscriptionHost.configure(sendBatch: deliverySessions.guardedSender(sendBatch), maximumCalls: maximumCalls)
-    }
-
-    public func roomDeliveryPeerUnavailable(host: ActorHostIdentity, gateway: GatewayRealtimeIdentity) async {
-        await deliverySessions.peerUnavailable(host: host, gateway: gateway)
-    }
-
-    public func shutdownRoomSubscriptionDelivery() async {
-        let deadline = ContinuousClock.now + .seconds(5)
-        await deliverySessions.close()
-        await owner.value.shutdownRoomSubscriptionDelivery(deadline: deadline)
-    }
-
     public init(shardID: String, resources: RoomServerOwnerResources, safetyActorUserID: UserID?,
+                deliverySessions: RoomDeliverySessionHost = .init(),
                 now: @escaping @Sendable () -> Date = Date.init) throws {
         _ = try RoomDataOwner(shardID: shardID, epoch: 0)
         guard let policies = resources.policyAuthorizations else {
@@ -214,6 +239,7 @@ public struct RoomServerActivationFactory: Sendable {
             }
             return .init(store: store, batcher: batcher, directPreparation: directPreparation)
         }
+        self.deliverySessions = deliverySessions
         self.owner = RoomServerOwnerResourceReference(resources)
         self.shardID = shardID
         self.safetyActorUserID = safetyActorUserID

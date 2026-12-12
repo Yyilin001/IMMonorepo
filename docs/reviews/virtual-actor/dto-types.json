@@ -4,9 +4,9 @@
   "types": [
     {
       "name": "ClientMessageID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 172,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 359,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias ClientMessageID = Identifier<ClientMessageIDTag>",
@@ -14,9 +14,9 @@
     },
     {
       "name": "ContactAliasOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 199,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 386,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias ContactAliasOperationID = Identifier<ContactAliasOperationIDTag>",
@@ -24,9 +24,9 @@
     },
     {
       "name": "DeviceID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 169,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 356,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias DeviceID = Identifier<DeviceIDTag>",
@@ -34,9 +34,9 @@
     },
     {
       "name": "DirectRoomOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 181,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 367,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias DirectRoomOperationID = Identifier<DirectRoomOperationIDTag>",
@@ -44,9 +44,9 @@
     },
     {
       "name": "EventID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 171,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 358,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias EventID = Identifier<EventIDTag>",
@@ -54,9 +54,9 @@
     },
     {
       "name": "GroupAnnouncementOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 192,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 377,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupAnnouncementOperationID = Identifier<GroupAnnouncementOperationIDTag>",
@@ -74,9 +74,9 @@
     },
     {
       "name": "GroupInviteID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 203,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 389,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupInviteID = Identifier<GroupInviteIDTag>",
@@ -84,9 +84,9 @@
     },
     {
       "name": "GroupInviteOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 204,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 390,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupInviteOperationID = Identifier<GroupInviteOperationIDTag>",
@@ -94,9 +94,9 @@
     },
     {
       "name": "GroupJoinDecisionOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 207,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 393,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupJoinDecisionOperationID = Identifier<GroupJoinDecisionOperationIDTag>",
@@ -104,9 +104,9 @@
     },
     {
       "name": "GroupJoinRequestID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 205,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 391,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupJoinRequestID = Identifier<GroupJoinRequestIDTag>",
@@ -114,9 +114,9 @@
     },
     {
       "name": "GroupJoinRequestOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 206,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 392,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupJoinRequestOperationID = Identifier<GroupJoinRequestOperationIDTag>",
@@ -124,9 +124,9 @@
     },
     {
       "name": "GroupNicknameOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 200,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 387,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupNicknameOperationID = Identifier<GroupNicknameOperationIDTag>",
@@ -134,9 +134,9 @@
     },
     {
       "name": "GroupPermissionOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 193,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 378,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupPermissionOperationID = Identifier<GroupPermissionOperationIDTag>",
@@ -144,9 +144,9 @@
     },
     {
       "name": "GroupRoleOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 194,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 379,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupRoleOperationID = Identifier<GroupRoleOperationIDTag>",
@@ -154,9 +154,9 @@
     },
     {
       "name": "GroupRoomOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 182,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 368,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias GroupRoomOperationID = Identifier<GroupRoomOperationIDTag>",
@@ -329,13 +329,17 @@
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MediaDownloadSessionID = Identifier<MediaDownloadSessionIDTag>",
-      "members": []
+      "members": [],
+      "status": "retired",
+      "replacedBy": [
+        "ResourceTransferPlan"
+      ]
     },
     {
       "name": "MediaID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 196,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 383,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MediaID = Identifier<MediaIDTag>",
@@ -343,9 +347,9 @@
     },
     {
       "name": "MediaUploadOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 197,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 384,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MediaUploadOperationID = Identifier<MediaUploadOperationIDTag>",
@@ -353,9 +357,9 @@
     },
     {
       "name": "MediaUploadSessionID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 201,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 388,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MediaUploadSessionID = Identifier<MediaUploadSessionIDTag>",
@@ -363,9 +367,9 @@
     },
     {
       "name": "MembershipOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 175,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 362,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MembershipOperationID = Identifier<MembershipOperationIDTag>",
@@ -373,9 +377,9 @@
     },
     {
       "name": "MessageEditOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 179,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 365,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MessageEditOperationID = Identifier<MessageEditOperationIDTag>",
@@ -383,9 +387,9 @@
     },
     {
       "name": "MessageForwardOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 195,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 382,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MessageForwardOperationID = Identifier<MessageForwardOperationIDTag>",
@@ -393,29 +397,19 @@
     },
     {
       "name": "MessageID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 170,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 357,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MessageID = Identifier<MessageIDTag>",
       "members": []
     },
     {
-      "name": "MessageReactionOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 178,
-      "kind": "typealias",
-      "explicitCodable": true,
-      "declaration": "public typealias MessageReactionOperationID = Identifier<MessageReactionOperationIDTag>",
-      "members": []
-    },
-    {
       "name": "MessageWithdrawalOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 176,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 363,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias MessageWithdrawalOperationID = Identifier<MessageWithdrawalOperationIDTag>",
@@ -423,9 +417,9 @@
     },
     {
       "name": "ModerationOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 177,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 364,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias ModerationOperationID = Identifier<ModerationOperationIDTag>",
@@ -433,9 +427,9 @@
     },
     {
       "name": "PinnedMessageOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 191,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 376,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias PinnedMessageOperationID = Identifier<PinnedMessageOperationIDTag>",
@@ -443,9 +437,9 @@
     },
     {
       "name": "ReadReceiptOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 180,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 366,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias ReadReceiptOperationID = Identifier<ReadReceiptOperationIDTag>",
@@ -453,9 +447,9 @@
     },
     {
       "name": "ReadReceiptPreferenceOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 185,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 371,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias ReadReceiptPreferenceOperationID = Identifier<ReadReceiptPreferenceOperationIDTag>",
@@ -463,9 +457,9 @@
     },
     {
       "name": "RoomID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 167,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 354,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias RoomID = Identifier<RoomIDTag>",
@@ -473,9 +467,9 @@
     },
     {
       "name": "StrangerMessagePreferenceOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 183,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 369,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias StrangerMessagePreferenceOperationID = Identifier<StrangerMessagePreferenceOperationIDTag>",
@@ -483,9 +477,9 @@
     },
     {
       "name": "UserAddPreferenceOperationID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 184,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 370,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias UserAddPreferenceOperationID = Identifier<UserAddPreferenceOperationIDTag>",
@@ -493,9 +487,9 @@
     },
     {
       "name": "UserID",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/Identifiers.swift",
-      "line": 168,
+      "target": "IMCoreIdentifiers",
+      "path": "IMCore/Sources/IMCoreIdentifiers/Identifiers.swift",
+      "line": 355,
       "kind": "typealias",
       "explicitCodable": true,
       "declaration": "public typealias UserID = Identifier<UserIDTag>",
@@ -619,27 +613,6 @@
       ]
     },
     {
-      "name": "AuthenticatedMessageReaction",
-      "target": "IMServerApplication",
-      "path": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
-      "line": 9,
-      "kind": "struct",
-      "explicitCodable": false,
-      "declaration": "public struct AuthenticatedMessageReaction: Sendable",
-      "members": [
-        "public let roomID: RoomID",
-        "public let actorUserID: UserID",
-        "public let operationID: MessageReactionOperationID",
-        "public let messageID: MessageID",
-        "public let reaction: String",
-        "public let action: MessageReactionAction"
-      ],
-      "status": "retired",
-      "replacedBy": [
-        "ChangeMessageReactionCommand"
-      ]
-    },
-    {
       "name": "AuthenticatedMessageWithdrawal",
       "target": "IMServerApplication",
       "path": "IMServer/Sources/IMServerApplication/MessageWithdrawalOutcomes.swift",
@@ -735,23 +708,6 @@
       ]
     },
     {
-      "name": "ChangeMessageReactionCommand",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/MessageReaction.swift",
-      "line": 22,
-      "kind": "struct",
-      "explicitCodable": false,
-      "declaration": "public struct ChangeMessageReactionCommand: Equatable, Sendable",
-      "members": [
-        "public let roomID: RoomID",
-        "public let actorUserID: UserID",
-        "public let operationID: MessageReactionOperationID",
-        "public let messageID: MessageID",
-        "public let reaction: String",
-        "public let action: MessageReactionAction"
-      ]
-    },
-    {
       "name": "ChangeRoomMembershipCommand",
       "target": "IMCore",
       "path": "IMCore/Sources/IMCore/RoomMembership.swift",
@@ -782,6 +738,10 @@
         "public let downloadSessionID: MediaDownloadSessionID",
         "public let expiresAt: Date",
         "public let claimToken: UUID"
+      ],
+      "status": "retired",
+      "replacedBy": [
+        "ResourceTransferPlan"
       ]
     },
     {
@@ -2287,6 +2247,36 @@
         "public let mediaID: MediaID",
         "public let downloadSessionID: MediaDownloadSessionID",
         "public let expiresAt: Date"
+      ],
+      "status": "retired",
+      "replacedBy": [
+        "ResourceTransferPlan"
+      ]
+    },
+    {
+      "name": "MediaImagePreviewSize",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MediaReference.swift",
+      "line": 85,
+      "kind": "enum",
+      "explicitCodable": true,
+      "declaration": "public enum MediaImagePreviewSize: Int, Codable, Sendable",
+      "members": [
+        "case thumbnail = 320",
+        "case large = 1280"
+      ]
+    },
+    {
+      "name": "MediaDownloadTargetEnvelope",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MediaReference.swift",
+      "line": 87,
+      "kind": "struct",
+      "explicitCodable": true,
+      "declaration": "public struct MediaDownloadTargetEnvelope: Codable, Equatable, Sendable",
+      "members": [
+        "public let plan: ResourceTransferPlan",
+        "public let preview: ResourceVariantDescriptor?"
       ]
     },
     {
@@ -2442,55 +2432,6 @@
         "public let lengthUTF16: Int",
         "public let kind: Kind",
         "public let linkURL: URL?"
-      ]
-    },
-    {
-      "name": "MessageReactionAction",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/MessageReaction.swift",
-      "line": 4,
-      "kind": "enum",
-      "explicitCodable": true,
-      "declaration": "public enum MessageReactionAction: String, Codable, Equatable, Sendable",
-      "members": [
-        "case add",
-        "case remove"
-      ]
-    },
-    {
-      "name": "MessageReactionChange",
-      "target": "IMCore",
-      "path": "IMCore/Sources/IMCore/MessageReaction.swift",
-      "line": 59,
-      "kind": "struct",
-      "explicitCodable": false,
-      "declaration": "public struct MessageReactionChange: Equatable, Sendable",
-      "members": [
-        "public let roomID: RoomID",
-        "public let messageID: MessageID",
-        "public let actorUserID: UserID",
-        "public let reaction: String",
-        "public let action: MessageReactionAction",
-        "public let roomSequence: UInt64",
-        "public let eventID: EventID",
-        "public let createdAt: Date"
-      ]
-    },
-    {
-      "name": "MessageReactionOutcome",
-      "target": "IMServerApplication",
-      "path": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
-      "line": 39,
-      "kind": "enum",
-      "explicitCodable": false,
-      "declaration": "public enum MessageReactionOutcome: Equatable, Sendable",
-      "members": [
-        "case changed(MessageReactionChange)",
-        "case idempotent(MessageReactionChange)",
-        "case idempotencyConflict",
-        "case alreadyInDesiredState",
-        "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
@@ -3477,6 +3418,19 @@
         "case submit(inviteID: GroupInviteID, tokenDigest: Data, note: String?)",
         "case cancel(requestID: GroupJoinRequestID)",
         "case decide(requestID: GroupJoinRequestID, decision: GroupJoinDecision, expectedMembershipRevision: UInt64)"
+      ]
+    }
+  ],
+  "removedFeatures": [
+    {
+      "retiredPath": "IMCore/Sources/IMCore/MessageReaction.swift",
+      "types": [
+        "AuthenticatedMessageReaction",
+        "ChangeMessageReactionCommand",
+        "MessageReactionAction",
+        "MessageReactionChange",
+        "MessageReactionOperationID",
+        "MessageReactionOutcome"
       ]
     }
   ]

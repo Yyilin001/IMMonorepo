@@ -35,3 +35,9 @@ public protocol BackgroundUploadTransport: UploadTransport {
         checksum: ResourceChecksum, requestedParts: [Int], sessionID: MediaUploadSessionID,
         generation: Int64, issuedAt: Date, expiresAt: Date) async throws -> [ResourceTransferPlan]
 }
+
+/// A provider that can promote immutable staged bytes without proxying a PUT
+/// through the application. The resulting digest must be independently verified.
+public protocol NativeUploadPublishing: UploadTransport {
+    func publish(mediaID: MediaID, parts: [ResourceUploadPart], expected: StoredObjectFacts) async throws -> StoredObjectFacts
+}

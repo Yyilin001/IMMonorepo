@@ -21,21 +21,16 @@ struct ResourceForwardPostgresTests {
         try await exercise(owner: "same", scenario: "download-" + scenario)
     }
 
-    #if canImport(ImageIO) && canImport(CoreGraphics)
-    @Test("forwarded image generates previews without an upload session",
-          .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil))
-    func imageVariants() async throws { try await exercise(owner: "same", scenario: "image") }
-    #endif
     @Test("sealed resources copy between room homes on one database",
           .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil),
-          arguments: ["same", "logical"], ["copy", "ack-loss", "expired-lease", "delete-intent", "scan-retry", "expired-source"])
+          arguments: ["same", "logical"], ["image", "copy", "ack-loss", "expired-lease", "delete-intent", "scan-retry", "expired-source"])
     func colocated(owner: String, scenario: String) async throws {
         try await exercise(owner: owner, scenario: scenario)
     }
 
     @Test("sealed resources copy between physical owner databases",
           .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_FORWARD_TARGET_DATABASE_URL"] != nil),
-          arguments: ["copy", "ack-loss", "expired-lease", "delete-intent", "scan-retry", "expired-source"])
+          arguments: ["image", "copy", "ack-loss", "expired-lease", "delete-intent", "scan-retry", "expired-source"])
     func physical(scenario: String) async throws {
         try await exercise(owner: "physical", scenario: scenario)
     }
@@ -104,6 +99,19 @@ struct ResourceForwardPostgresTests {
                         INSERT INTO im.resource_blob_placements(placement_id,media_id,generation,reference_json,byte_count,sha256,state,verified_at)
                         VALUES(\(bind:facts.reference.placementID),\(bind:mediaID.uuidValue!),1,\(bind:referenceJSON)::jsonb,\(bind:facts.byteCount),\(bind:facts.sha256),'active',\(bind:now))
                         """).run()
+                    if scenario == "image" {
+                        let previews = try reviewJPEGPreviews()
+                        let outputs = try [320: storageA.allocate(), 1280: storageA.allocate()]
+                        let written = try await ResourcePreviewWriter.storePreviews(previews, outputs: outputs, registry: registry)
+                        for (size, variant) in written {
+                            let json = String(decoding: try ServerJSON.encode(variant.reference), as: UTF8.self)
+                            try await sourceSQL.raw("""
+                                INSERT INTO im.resource_variants(media_id,generation,recipe,size,reference_json,byte_count,sha256,state,created_at)
+                                VALUES(\(bind: mediaID.uuidValue!),1,'preview',\(bind: size),\(bind: json)::jsonb,\(bind: variant.byteCount),
+                                    \(bind: variant.sha256),'ready',clock_timestamp())
+                                """).run()
+                        }
+                    }
                     let sourceCommand = try SendMessageCommand(roomID: sourceRoom, senderUserID: actor,
                         clientMessageID: .init(uuid: UUID()), text: "resource forward", media: [.init(mediaID: mediaID)], limits: limits)
                     let accepted = try await sourceWrite.accept(command: sourceCommand, capacityProfile: profile, identifiers: AcceptanceIDFactory().make(at: now), now: now)
@@ -197,7 +205,7 @@ struct ResourceForwardPostgresTests {
                     }
                     let importer = try PostgresForwardMediaImportStore(database: targetDB)
                     let lease = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 1))
-                    let oldCopier = try ResourceForwardMediaCopier(shardID: shard, database: sourceDB, target: importer, registry: registry,
+                    let oldCopier = try ResourceForwardMediaCopier(sourceDatabases: [shard: sourceDB].merging([targetShard: targetDB]) { a, _ in a }, target: importer, registry: registry,
                         maximumBytes: 1_024, allocate: { _ in try storageA.allocate() }, now: { now })
                     #expect(try await importer.resourceCopyOutput(lease, now: now) == nil)
                     let reserved: StoredObjectFacts
@@ -243,7 +251,7 @@ struct ResourceForwardPostgresTests {
                             }
                         }
                         let fixedNow = copyAt
-                        let copier = try ResourceForwardMediaCopier(shardID: shard, database: sourceDB, target: importer,
+                        let copier = try ResourceForwardMediaCopier(sourceDatabases: [shard: sourceDB].merging([targetShard: targetDB]) { a, _ in a }, target: importer,
                             registry: switched, maximumBytes: 1_024, allocate: { _ in
                                 Issue.record("A retry allocated a different target identity")
                                 throw ResourceProviderError.configurationInvalid
@@ -251,20 +259,17 @@ struct ResourceForwardPostgresTests {
                         let receipt = try await copier.copy(currentLease)
                         #expect(try await importer.resourceCopyOutput(currentLease, now: copyAt) == reserved)
                         #expect(try await importer.recordCopied(currentLease, receipt: receipt, now: copyAt))
-                        let variants: ResourceVariantProcessor?
-                        if scenario == "image" {
-                            let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                            let transformer = try LocalResourceTransformer(executable: package.appendingPathComponent(".build/debug/IMResourceImageWorker"),
-                                temporaryDirectory: root.appendingPathComponent("processing"))
-                            variants = .init(database: targetDB, registry: switched, transformer: transformer, allocate: { binding in
-                                #expect(binding == a)
-                                return try storageA.allocate()
-                            })
-                        } else { variants = nil }
-                        let scanner = PlacementMediaScanner(database: targetDB, registry: switched,
-                            scanner: LocalResourceScanner(), variants: variants)
+                        let scanner = PlacementMediaScanner(database: targetDB, registry: switched, scanner: LocalResourceScanner())
                         #expect(try await scanner.scan(mediaID: currentLease.targetMediaID) == .passed)
                         if scenario == "image" {
+                            let previews = try reviewJPEGPreviews()
+                            for (size, data) in [(320, previews.thumbnailJPEG), (1280, previews.posterJPEG)] {
+                                let digest = Data(SHA256.hash(data: data))
+                                #expect(try await targetSQL.raw("""
+                                    SELECT 1 FROM im.resource_variants WHERE media_id=\(bind: currentLease.targetMediaID.uuidValue!)
+                                      AND size=\(bind: size) AND sha256=\(bind: digest) AND state='ready'
+                                    """).first() != nil)
+                            }
                             #expect(try await targetSQL.raw("SELECT count(*) AS value FROM im.resource_variants WHERE media_id=\(bind:currentLease.targetMediaID.uuidValue!) AND recipe='preview' AND state='ready' AND size IN (320,1280)").first(decoding: ResourceForwardCount.self)?.value == 2)
                         }
                         #expect(try await importer.complete(currentLease, receipt: receipt, result: .passed, now: copyAt))

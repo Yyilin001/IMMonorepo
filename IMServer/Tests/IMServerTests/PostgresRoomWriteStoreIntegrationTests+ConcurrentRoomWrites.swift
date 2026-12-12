@@ -88,7 +88,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.message_forward_delivery_jobs", on: sourceSQL) == 1)
             let inbox = PostgresForwardInboxStore(database: targetDB)
             let importer = try PostgresForwardMediaImportStore(database: targetDB)
-            let copier = try ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer,
+            let copier = try ResourceForwardMediaCopier(sourceDatabases: ["room-a": sourceDB], target: importer,
                 registry: registry, maximumBytes: 1024, allocate: { _ in try storage.allocate() }, now: { now })
             let scanner = PlacementMediaScanner(database: targetDB, registry: registry, scanner: LocalResourceScanner())
             let mediaWorker = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: scanner, now: { now })
@@ -459,7 +459,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             } else {
                 try await PostgresForwardInboxStore(database: targetDB).receive(export, now: now)
                 let lease = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 30))
-                let copier = try ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer,
+                let copier = try ResourceForwardMediaCopier(sourceDatabases: ["room-a": sourceDB], target: importer,
                     registry: resource.registry, maximumBytes: 1024, allocate: { _ in try resource.storage.allocate() }, now: { now })
                 let copied = try await copier.copy(lease)
                 #expect(try await importer.recordCopied(lease, receipt: copied, now: now))

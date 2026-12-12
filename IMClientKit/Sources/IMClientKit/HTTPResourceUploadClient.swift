@@ -8,17 +8,20 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
     private let endpoint: URL
     private let credentials: any ClientMediaEdgeCredentialProvider
     private let transport: any ClientMediaEdgeHTTPTransport
+    private let previewExecutor: URLSessionResourcePlanExecutor
 
-    public init(endpoint: URL, credentials: any ClientMediaEdgeCredentialProvider, transport: any ClientMediaEdgeHTTPTransport) throws {
+    public init(endpoint: URL, credentials: any ClientMediaEdgeCredentialProvider, transport: any ClientMediaEdgeHTTPTransport,
+                previewExecutor: URLSessionResourcePlanExecutor = .init()) throws {
         guard endpoint.scheme == "https", endpoint.host != nil, endpoint.user == nil, endpoint.password == nil else { throw ClientMediaTransferError.invalidMediaEdgeEndpoint }
         self.endpoint = endpoint; self.credentials = credentials; self.transport = transport
+        self.previewExecutor = previewExecutor
     }
     public func capabilities() async throws -> ResourceCapabilities {
         try await send(path: nil, body: Optional<Bool>.none,
                        capabilityEndpoint: endpoint.deletingLastPathComponent().appendingPathComponent("resource-capabilities"))
     }
     public func create(_ request: ResourceUploadRequest) async throws -> ResourceUploadSession {
-        let result: ResourceUploadSession = try await send(path: nil, body: request)
+        let result: ResourceUploadSession = try await send(path: nil, body: request.uploadDeclaration())
         guard result.mediaID == request.mediaID else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
         switch request.usage {
         case .messageAttachment(let room), .groupAvatar(let room):
@@ -27,7 +30,48 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
             // Exact account identity is enforced by the account-bound journal.
             guard case .account = result.locator.home else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
         }
+        if result.state == .created || result.state == .uploading,
+           let previews = request.clientPreviews, let manifest = request.previewManifest {
+            try await uploadPreviews(previews, manifest: manifest, session: result)
+        }
         return result
+    }
+
+    private func uploadPreviews(_ previews: ResourceClientPreviews, manifest: ResourcePreviewManifest,
+                                session: ResourceUploadSession) async throws {
+        let targets: ResourcePreviewTargets = try await send(path: "previews", body: ResourcePreviewSubmission(session: session)) {
+            response, credential in
+            guard case .direct(let thumbnail, let poster) = response else { return }
+            // Validate both destinations before sending either JPEG.
+            guard thumbnail.url != poster.url else { throw ClientMediaTransferError.invalidTarget }
+            for (plan, part) in [(thumbnail, manifest.thumbnail), (poster, manifest.poster)] {
+                guard plan.mode == .httpPut, plan.backgroundAuthorization == nil,
+                      plan.expectedByteCount == part.byteCount, plan.checksum == part.checksum,
+                      Self.isolated(plan, from: credential) else { throw ClientMediaTransferError.invalidTarget }
+                guard plan.expiresAt > Date() else { throw ClientMediaTransferError.targetExpired }
+            }
+        }
+        switch targets {
+        case .stored: return
+        case .supply:
+            let confirmation: ResourcePreviewTargets = try await send(path: "previews",
+                body: ResourcePreviewSubmission(session: session, previews: previews))
+            guard case .stored = confirmation else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
+        case .direct(let thumbnail, let poster):
+            try await previewExecutor.uploadPreview(previews.thumbnailJPEG, plan: thumbnail)
+            try await previewExecutor.uploadPreview(previews.posterJPEG, plan: poster)
+        }
+    }
+
+    private static func isolated(_ plan: ResourceTransferPlan, from credential: ClientMediaEdgeCredentials) -> Bool {
+        func leaks(_ value: String) -> Bool {
+            let decoded = value.removingPercentEncoding ?? value
+            return value.contains(credential.accessToken) || decoded.contains(credential.accessToken)
+                || decoded.localizedCaseInsensitiveContains(credential.deviceID.rawValue)
+        }
+        return !leaks(plan.url.absoluteString) && !plan.headers.contains {
+            $0.name.lowercased().hasPrefix("x-im-") || leaks($0.name) || leaks($0.value)
+        }
     }
     public func status(_ locator: ResourceUploadLocator) async throws -> ResourceUploadSession {
         let result: ResourceUploadSession = try await send(path: "status", body: locator)
@@ -41,10 +85,8 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
         try await target(session, background: true)
     }
     private func target(_ session: ResourceUploadSession, background: Bool) async throws -> ResourceTransferPlan? {
-        let plans: [ResourceTransferPlan] = try await send(path: "targets", body: ResourceUploadTargetsRequest(locator: session.locator, generation: session.generation, background: background), validating: { plans, businessToken in
-            guard plans.allSatisfy({ plan in
-                !plan.headers.contains(where: { $0.value.contains(businessToken) }) && !plan.url.absoluteString.contains(businessToken)
-            }) else { throw ClientMediaTransferError.invalidTarget }
+        let plans: [ResourceTransferPlan] = try await send(path: "targets", body: ResourceUploadTargetsRequest(locator: session.locator, generation: session.generation, background: background), validating: { plans, credential in
+            guard plans.allSatisfy({ Self.isolated($0, from: credential) }) else { throw ClientMediaTransferError.invalidTarget }
         })
         guard plans.count <= 1, plans.allSatisfy({ $0.mode == .httpPut || $0.mode == .httpPartPut }) else { throw ClientMediaTransferError.invalidTarget }
         guard plans.allSatisfy({ ($0.backgroundAuthorization != nil) == background }) else { throw ClientMediaTransferError.invalidTarget }
@@ -62,7 +104,7 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
         }
         return result
     }
-    private func send<Request: Encodable & Sendable, Response: Decodable & Sendable>(path: String?, body: Request, capabilityEndpoint: URL? = nil, validating: (@Sendable (Response, String) throws -> Void)? = nil) async throws -> Response {
+    private func send<Request: Encodable & Sendable, Response: Decodable & Sendable>(path: String?, body: Request, capabilityEndpoint: URL? = nil, validating: (@Sendable (Response, ClientMediaEdgeCredentials) throws -> Void)? = nil) async throws -> Response {
         try Task.checkCancellation()
         let credential = try await credentials.mediaEdgeCredentials()
         try Task.checkCancellation()
@@ -89,7 +131,7 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
         let decoded: Response
         do { decoded = try JSONDecoder().decode(Response.self, from: data) }
         catch { throw ClientMediaTransferError.invalidMediaEdgeResponse }
-        try validating?(decoded, credential.accessToken)
+        try validating?(decoded, credential)
         return decoded
     }
 }
@@ -113,7 +155,16 @@ public actor URLSessionResourcePlanExecutor: ResourcePlanExecuting {
         // Byte transport does not own any filesystem publication or cleanup.
         guard sourceBytes == plan.expectedByteCount,
               plan.mode == .httpPartPut ? plan.byteRange?.byteCount == sourceBytes : plan.byteRange == nil else { throw ClientMediaTransferError.byteCountMismatch }
-        let transferFile = fileURL
+        try await upload(.file(fileURL), plan: plan)
+    }
+
+    fileprivate func uploadPreview(_ bytes: Data, plan: ResourceTransferPlan) async throws {
+        guard plan.mode == .httpPut, plan.expectedByteCount == bytes.count,
+              bytes.count <= ResourceClientPreviews.maximumPosterBytes else { throw ClientMediaTransferError.invalidTarget }
+        try await upload(.preview(bytes), plan: plan)
+    }
+
+    private func upload(_ source: BoundedFileUpload.Source, plan: ResourceTransferPlan) async throws {
         try Task.checkCancellation()
         guard plan.expiresAt > Date() else { throw ClientMediaTransferError.targetExpired }
         var request = URLRequest(url: plan.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60)
@@ -123,12 +174,14 @@ public actor URLSessionResourcePlanExecutor: ResourcePlanExecuting {
         let deadline = min(transportDeadline, HTTPRequestDeadline.deadline(for: request) ?? transportDeadline, HTTPRequestDeadline.current ?? transportDeadline)
         let permit = try await scheduler?.acquire(.init(service: "mediaProvider",priority: NetworkWorkScope.context?.priority ?? .interactive,kind: .byteTransfer(.upload),isRetry: NetworkWorkScope.context?.isRetry ?? false),deadline: deadline)
         do {
-            let http = try await BoundedFileUpload(session: session, diagnostics: diagnostics, metricMode: plan.mode == .httpPartPut ? .multipartUpload : .upload).send(request,file: transferFile,deadline: deadline)
+            let http = try await BoundedFileUpload(session: session, diagnostics: diagnostics, metricMode: plan.mode == .httpPartPut ? .multipartUpload : .upload).send(request, source: source, deadline: deadline)
             if [429,503].contains(http.statusCode), let retry = RetryAfter.date(from: http.value(forHTTPHeaderField: "Retry-After")) {
                 await scheduler?.coolDown(service: "mediaProvider", for: retry.timeIntervalSinceNow)
             }
             try Task.checkCancellation()
-            guard (200...299).contains(http.statusCode) else { throw HTTPFailure.status(http,service: "mediaProvider") }
+            // Immutable preview replays can race a prior PUT. Finalization verifies both digests.
+            let replay = if case .preview = source { [409, 412].contains(http.statusCode) } else { false }
+            guard (200...299).contains(http.statusCode) || replay else { throw HTTPFailure.status(http,service: "mediaProvider") }
             if let permit { _ = await scheduler?.release(permit) }
         } catch {
             if let failure = error as? HTTPFailure, [429,503].contains(failure.statusCode ?? 0), let retry = failure.retryAfter {

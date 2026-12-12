@@ -125,7 +125,7 @@ private actor ScaleRecoveryWire: ClientRoomRecoveryTransport, ClientGroupEventTr
         stateReads += roomIDs.count
         return try Dictionary(uniqueKeysWithValues: roomIDs.map {
             ($0, .state(try .init(roomID: $0, ownerEpoch: 1, viewerMembershipRevision: 1,
-                head: head($0), trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0)))
+                head: head($0), trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0, unreadCount: 0)))
         })
     }
     func latestVisible(roomIDs: [RoomID]) throws -> [RoomID: ClientRoomLatestVisibleResult] {

@@ -14,8 +14,13 @@ public struct ResourceImportSourceGrant: Sendable {
     public let contentType: String
     public let facts: StoredObjectFacts
     public let displayName: ResourceDisplayName
+    public let duration: Int64?
+    public let previews: [Int: StoredObjectFacts]
     public let recheck: @Sendable () async throws -> Void
-    public init(contentType: String, facts: StoredObjectFacts, displayName: ResourceDisplayName, recheck: @escaping @Sendable () async throws -> Void) {
+    public init(contentType: String, facts: StoredObjectFacts, displayName: ResourceDisplayName,
+                duration: Int64? = nil, previews: [Int: StoredObjectFacts] = [:], recheck: @escaping @Sendable () async throws -> Void) {
+        self.duration = duration
+        self.previews = previews
         self.contentType = contentType; self.facts = facts; self.displayName = displayName; self.recheck = recheck
     }
 }
@@ -90,15 +95,33 @@ public struct ResourceImportService: Sendable {
         let upload = try ResourceUploadRequest(operationID: .init(request.operationID.rawValue),
             mediaID: request.targetMediaID, usage: request.targetUsage, contentType: source.contentType,
             byteCount: source.facts.byteCount,
-            checksum: .init(value: source.facts.sha256.map { String(format: "%02x", $0) }.joined()), clientModes: [.httpPut], displayName: source.displayName)
+            checksum: .init(sha256WireBytes: source.facts.sha256), clientModes: [.httpPut], displayName: source.displayName,
+            clientDurationMilliseconds: source.duration)
         let session = try await resources.create(upload, actor: actor, device: device)
         try await persistence.attach(session, locator: locator, actor: actor, device: device)
         let store = try await resolve(locator.home, request.targetUsage, actor, device)
         let target = try await store.upload(session: try session.locator.sessionID.requireUUID(), actor: try actor.requireUUID(), device: try device.requireUUID())
         guard let transport = transports[target.placement.binding] else { throw ResourceProviderError.configurationInvalid }
-        let bytes = try await registry.storage(for: source.facts.reference.binding).read(source.facts.reference)
-        try await transport.importBytes(mediaID: request.targetMediaID, contentType: source.contentType,
-            byteCount: source.facts.byteCount, bytes: bytes)
+        if !source.previews.isEmpty {
+            guard Set(source.previews.keys) == [320, 1280], let reservations = store as? any ResourcePreviewReserving
+            else { throw ResourceProviderError.integrityMismatch }
+            let refs = try await reservations.reservePreviews(for: target, actor: actor.requireUUID(),
+                device: device.requireUUID(), allocate: resources.allocate)
+            var copies: [Int: StoredObjectFacts] = [:]
+            for (size, facts) in source.previews {
+                guard let destination = refs[size], destination != target.placement else { throw ResourceProviderError.integrityMismatch }
+                copies[size] = try await registry.copyVerified(facts, to: destination)
+            }
+            try await reservations.publishImportedPreviews(copies, for: target, actor: actor.requireUUID(), device: device.requireUUID())
+        }
+        let origin = try registry.storage(for: source.facts.reference.binding)
+        if source.facts.reference.binding == target.placement.binding, origin is any NativeObjectCopying {
+            _ = try await registry.copyVerified(source.facts, to: target.placement)
+        } else {
+            let bytes = try await origin.read(source.facts.reference)
+            try await transport.importBytes(mediaID: request.targetMediaID, contentType: source.contentType,
+                byteCount: source.facts.byteCount, bytes: bytes)
+        }
         try await source.recheck()
         let completed = try await resources.finalize(.init(locator: session.locator, generation: session.generation), actor: actor, device: device)
         let state = Self.importState(completed)

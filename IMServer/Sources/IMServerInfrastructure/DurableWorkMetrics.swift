@@ -95,38 +95,7 @@ public struct PostgresDurableWorkMetricsSource: DurableWorkMetricsSource {
                     FROM im.content_review_jobs, snapshot_now
                     WHERE state IN ('pending', 'claimed', 'paused')
                 ),
-                media_scan_metrics AS (
-                    SELECT
-                        COUNT(*) FILTER (
-                            WHERE (state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= snapshot_now.value))
-                               OR (state = 'claimed' AND lease_expires_at <= snapshot_now.value)
-                        ) AS ready_media_scans,
-                        COUNT(*) FILTER (
-                            WHERE state = 'claimed' AND lease_expires_at > snapshot_now.value
-                        ) AS leased_media_scans,
-                        COUNT(*) FILTER (
-                            WHERE state = 'pending' AND next_attempt_at > snapshot_now.value
-                        ) AS scheduled_media_scans,
-                        COUNT(*) FILTER (WHERE state = 'paused') AS paused_media_scans
-                    FROM im.media_scan_outbox, snapshot_now
-                    WHERE state <> 'completed'
-                ),
-                media_purge_metrics AS (
-                    SELECT
-                        COUNT(*) FILTER (
-                            WHERE (state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= snapshot_now.value))
-                               OR (state = 'claimed' AND lease_expires_at <= snapshot_now.value)
-                        ) AS ready_media_purges,
-                        COUNT(*) FILTER (
-                            WHERE state = 'claimed' AND lease_expires_at > snapshot_now.value
-                        ) AS leased_media_purges,
-                        COUNT(*) FILTER (
-                            WHERE state = 'pending' AND next_attempt_at > snapshot_now.value
-                        ) AS scheduled_media_purges,
-                        COUNT(*) FILTER (WHERE state = 'paused') AS paused_media_purges
-                    FROM im.media_purge_outbox, snapshot_now
-                    WHERE state <> 'completed'
-                ),
+                \(resourceQueueMetricsCTEs),
                 sync_metrics AS (
                     SELECT
                         COALESCE(SUM(
@@ -260,10 +229,12 @@ public struct PostgresDurableWorkMetricsSource: DurableWorkMetricsSource {
             leasedMediaScans: metricCount(row.leasedMediaScans),
             scheduledMediaScans: metricCount(row.scheduledMediaScans),
             pausedMediaScans: metricCount(row.pausedMediaScans),
+            oldestUnfinishedMediaScanAgeSeconds: metricCount(row.oldestUnfinishedMediaScanAgeSeconds),
             readyMediaPurges: metricCount(row.readyMediaPurges),
             leasedMediaPurges: metricCount(row.leasedMediaPurges),
             scheduledMediaPurges: metricCount(row.scheduledMediaPurges),
             pausedMediaPurges: metricCount(row.pausedMediaPurges),
+            oldestUnfinishedMediaPurgeAgeSeconds: metricCount(row.oldestUnfinishedMediaPurgeAgeSeconds),
             userSyncLogEstimatedRows: includesUserShardMetrics ? metricCount(row.userSyncLogEstimatedRows) : 0,
             userSyncLogRelationBytes: includesUserShardMetrics ? metricCount(row.userSyncLogRelationBytes) : 0,
             userProjectionEffectsEstimatedRows: includesUserShardMetrics ? metricCount(row.userProjectionEffectsEstimatedRows) : 0,
@@ -295,6 +266,106 @@ public struct PostgresDurableWorkMetricsSource: DurableWorkMetricsSource {
             return .unavailable
         }
     }
+}
+
+/// External room stores contribute only resource queues. The control store
+/// already counts its own queues alongside the other durable work.
+package struct PostgresResourceQueueMetricsSource: DurableWorkMetricsSource {
+    package let database: any Database
+    package init(database: any Database) { self.database = database }
+
+    package func durableWorkMetricsSnapshot() async -> DurableWorkMetricsSnapshot {
+        guard let sql = database as? any SQLDatabase else { return .unavailable }
+        do {
+            guard let row = try await sql.raw("""
+                WITH snapshot_now AS (SELECT CURRENT_TIMESTAMP AS value),
+                     \(resourceQueueMetricsCTEs)
+                SELECT * FROM media_scan_metrics, media_purge_metrics
+                """).first(decoding: QueueRow.self) else { return .unavailable }
+            return .init(
+                isAvailable: true,
+                readyMediaScans: metricCount(row.readyMediaScans),
+                leasedMediaScans: metricCount(row.leasedMediaScans),
+                scheduledMediaScans: metricCount(row.scheduledMediaScans),
+                pausedMediaScans: metricCount(row.pausedMediaScans),
+                oldestUnfinishedMediaScanAgeSeconds: metricCount(row.oldestUnfinishedMediaScanAgeSeconds),
+                readyMediaPurges: metricCount(row.readyMediaPurges),
+                leasedMediaPurges: metricCount(row.leasedMediaPurges),
+                scheduledMediaPurges: metricCount(row.scheduledMediaPurges),
+                pausedMediaPurges: metricCount(row.pausedMediaPurges),
+                oldestUnfinishedMediaPurgeAgeSeconds: metricCount(row.oldestUnfinishedMediaPurgeAgeSeconds)
+            )
+        } catch {
+            return .unavailable
+        }
+    }
+
+    private struct QueueRow: Decodable {
+        let readyMediaScans: Int64
+        let leasedMediaScans: Int64
+        let scheduledMediaScans: Int64
+        let pausedMediaScans: Int64
+        let oldestUnfinishedMediaScanAgeSeconds: Int64
+        let readyMediaPurges: Int64
+        let leasedMediaPurges: Int64
+        let scheduledMediaPurges: Int64
+        let pausedMediaPurges: Int64
+        let oldestUnfinishedMediaPurgeAgeSeconds: Int64
+
+        enum CodingKeys: String, CodingKey {
+            case readyMediaScans = "ready_media_scans"
+            case leasedMediaScans = "leased_media_scans"
+            case scheduledMediaScans = "scheduled_media_scans"
+            case pausedMediaScans = "paused_media_scans"
+            case oldestUnfinishedMediaScanAgeSeconds = "oldest_unfinished_media_scan_age_seconds"
+            case readyMediaPurges = "ready_media_purges"
+            case leasedMediaPurges = "leased_media_purges"
+            case scheduledMediaPurges = "scheduled_media_purges"
+            case pausedMediaPurges = "paused_media_purges"
+            case oldestUnfinishedMediaPurgeAgeSeconds = "oldest_unfinished_media_purge_age_seconds"
+        }
+    }
+}
+
+private var resourceQueueMetricsCTEs: SQLQueryString {
+    """
+    media_scan_metrics AS (
+        SELECT
+            COUNT(*) FILTER (
+                WHERE (state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= snapshot_now.value))
+                   OR (state = 'claimed' AND lease_expires_at <= snapshot_now.value)
+            ) AS ready_media_scans,
+            COUNT(*) FILTER (
+                WHERE state = 'claimed' AND lease_expires_at > snapshot_now.value
+            ) AS leased_media_scans,
+            COUNT(*) FILTER (
+                WHERE state = 'pending' AND next_attempt_at > snapshot_now.value
+            ) AS scheduled_media_scans,
+            COUNT(*) FILTER (WHERE state = 'paused') AS paused_media_scans,
+            COALESCE(FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(created_at)))), 0)::bigint
+                AS oldest_unfinished_media_scan_age_seconds
+        FROM im.media_scan_outbox, snapshot_now
+        WHERE state <> 'completed'
+    ),
+    media_purge_metrics AS (
+        SELECT
+            COUNT(*) FILTER (
+                WHERE (state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= snapshot_now.value))
+                   OR (state = 'claimed' AND lease_expires_at <= snapshot_now.value)
+            ) AS ready_media_purges,
+            COUNT(*) FILTER (
+                WHERE state = 'claimed' AND lease_expires_at > snapshot_now.value
+            ) AS leased_media_purges,
+            COUNT(*) FILTER (
+                WHERE state = 'pending' AND next_attempt_at > snapshot_now.value
+            ) AS scheduled_media_purges,
+            COUNT(*) FILTER (WHERE state = 'paused') AS paused_media_purges,
+            COALESCE(FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(created_at)))), 0)::bigint
+                AS oldest_unfinished_media_purge_age_seconds
+        FROM im.media_purge_outbox, snapshot_now
+        WHERE state <> 'completed'
+    )
+    """
 }
 
 private func deviceRevocationCursor(for nodeID: String) -> SQLQueryString {
@@ -487,10 +558,12 @@ private struct DurableWorkMetricsRow: Decodable {
     let leasedMediaScans: Int64
     let scheduledMediaScans: Int64
     let pausedMediaScans: Int64
+    let oldestUnfinishedMediaScanAgeSeconds: Int64
     let readyMediaPurges: Int64
     let leasedMediaPurges: Int64
     let scheduledMediaPurges: Int64
     let pausedMediaPurges: Int64
+    let oldestUnfinishedMediaPurgeAgeSeconds: Int64
     let userSyncLogEstimatedRows: Int64
     let userSyncLogRelationBytes: Int64
     let userProjectionEffectsEstimatedRows: Int64
@@ -524,10 +597,12 @@ private struct DurableWorkMetricsRow: Decodable {
         case leasedMediaScans = "leased_media_scans"
         case scheduledMediaScans = "scheduled_media_scans"
         case pausedMediaScans = "paused_media_scans"
+        case oldestUnfinishedMediaScanAgeSeconds = "oldest_unfinished_media_scan_age_seconds"
         case readyMediaPurges = "ready_media_purges"
         case leasedMediaPurges = "leased_media_purges"
         case scheduledMediaPurges = "scheduled_media_purges"
         case pausedMediaPurges = "paused_media_purges"
+        case oldestUnfinishedMediaPurgeAgeSeconds = "oldest_unfinished_media_purge_age_seconds"
         case userSyncLogEstimatedRows = "user_sync_log_estimated_rows"
         case userSyncLogRelationBytes = "user_sync_log_relation_bytes"
         case userProjectionEffectsEstimatedRows = "user_projection_effects_estimated_rows"

@@ -2,8 +2,23 @@ import Foundation
 import GRDB
 
 extension GRDBLocalSyncStore {
+    // Text FIFO starts at freeze, before a usable server clock exists. Unfinished
+    // uploads, cancelled sends and explicit-attention rows never block later text.
+    static let earlierTextPending = """
+        EXISTS (SELECT 1 FROM send_intents earlier
+                WHERE earlier.room_id=s.room_id AND earlier.freeze_sequence<s.freeze_sequence
+                  AND earlier.stage='preparing' AND earlier.attempts<5
+                  AND NOT EXISTS (SELECT 1 FROM send_intent_dependencies WHERE intent_id=earlier.intent_id)
+                  AND NOT EXISTS (SELECT 1 FROM send_intent_import_dependencies WHERE intent_id=earlier.intent_id))
+        """
+    static let textOrderAllowsHandoff = """
+        (EXISTS (SELECT 1 FROM send_intent_dependencies WHERE intent_id=s.intent_id)
+         OR EXISTS (SELECT 1 FROM send_intent_import_dependencies WHERE intent_id=s.intent_id)
+         OR NOT \(earlierTextPending))
+        """
     private static let readySendPredicate = """
         s.stage='preparing' AND s.attempts<5
+        AND \(textOrderAllowsHandoff)
         AND NOT EXISTS (SELECT 1 FROM send_intent_dependencies d JOIN resource_transfer_jobs r ON r.job_id=d.job_id WHERE d.intent_id=s.intent_id AND r.stage<>'ready')
         AND NOT EXISTS (SELECT 1 FROM send_intent_import_dependencies d JOIN resource_import_jobs r ON r.job_id=d.job_id WHERE d.intent_id=s.intent_id AND r.stage<>'ready')
         """
@@ -29,7 +44,7 @@ extension GRDBLocalSyncStore {
     }
     public func duePreparedSendIntents(now: Date = Date()) throws -> [SendIntent] {
         try databasePool.read { db in
-            try String.fetchAll(db, sql: "SELECT intent_id FROM send_intents s WHERE \(Self.readySendPredicate) AND retry_at<=? ORDER BY created_at LIMIT 16", arguments: [now.timeIntervalSince1970]).map {
+            try String.fetchAll(db, sql: "SELECT intent_id FROM send_intents s WHERE \(Self.readySendPredicate) AND retry_at<=? ORDER BY freeze_sequence LIMIT 16", arguments: [now.timeIntervalSince1970]).map {
                 guard let id = UUID(uuidString: $0), let intent = try Self.readSendIntent(id, db: db) else { throw ResourceJournalError.invalidRecord }
                 return intent
             }

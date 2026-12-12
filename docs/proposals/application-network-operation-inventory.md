@@ -145,11 +145,12 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 | `VaporResourceImportRoutes.swift` | 17 | `routes.post("api","resource-imports","status")` |
 | `VaporResourceImportRoutes.swift` | 22 | `routes.post("api","resource-imports","cancel")` |
 | `VaporResourceRoutes.swift` | 14 | `routes.get("api", "resource-capabilities")` |
-| `VaporResourceRoutes.swift` | 20 | `routes.post("api", "resource-uploads")` |
-| `VaporResourceRoutes.swift` | 25 | `routes.post("api", "resource-uploads", "status")` |
-| `VaporResourceRoutes.swift` | 30 | `routes.post("api", "resource-uploads", "targets")` |
-| `VaporResourceRoutes.swift` | 35 | `routes.post("api", "resource-uploads", "finalize")` |
-| `VaporResourceRoutes.swift` | 40 | `routes.post("api", "resource-uploads", "cancel")` |
+| `VaporResourceRoutes.swift` | 21 | `routes.on(.post, "api", "resource-uploads", "previews", maxBodySize: "512kb")` |
+| `VaporResourceRoutes.swift` | 26 | `routes.on(.post, "api", "resource-uploads", maxBodySize: "16kb")` |
+| `VaporResourceRoutes.swift` | 31 | `routes.post("api", "resource-uploads", "status")` |
+| `VaporResourceRoutes.swift` | 36 | `routes.post("api", "resource-uploads", "targets")` |
+| `VaporResourceRoutes.swift` | 41 | `routes.post("api", "resource-uploads", "finalize")` |
+| `VaporResourceRoutes.swift` | 46 | `routes.post("api", "resource-uploads", "cancel")` |
 | `VaporSocialOperationRoutes.swift` | 13 | `routes.get("api","social","targets",":targetUserID","baseline")` |
 | `VaporSocialOperationRoutes.swift` | 20 | `routes.on(.post,"api","social","operations","submit",maxBodySize:"4kb")` |
 | `VaporSocialOperationRoutes.swift` | 26 | `routes.on(.post,"api","social","operations","recover",maxBodySize:"4kb")` |

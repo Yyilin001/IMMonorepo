@@ -115,7 +115,8 @@ room wake 的 viewer/room 数同样是进程内短暂兴趣状态，必须单独
 `im_profile_security_invalidation_backlog`、
 `im_read_receipt_preference_propagation_backlog`、
 `im_content_review_backlog`、`im_media_scan_backlog`、
-`im_media_purge_backlog`、
+`im_media_purge_backlog`、`im_media_scan_oldest_unfinished_age_seconds`、
+`im_media_purge_oldest_unfinished_age_seconds`、
 `im_user_sync_log_estimated_rows`、`im_user_sync_log_relation_bytes`、
 `im_user_projection_effects_estimated_rows`、
 `im_user_projection_effects_relation_bytes`、
@@ -145,6 +146,11 @@ operator replay 才会再次入队的 durable row，绝不能将它当作已投�
 direct-profile outbox 只使用 `ready`/`leased`：资料投递 worker 每轮按接收者预算
 推进 checkpoint，因而没有独立的退避或 paused 状态；`leased` 超时会重新变为
 `ready`。它不含用户、room 或 shard 标签。
+资源扫描与清理队列覆盖控制库及全部房间库，同一连接 URL 只统计一次。使用相同 URL 配置同库的多个分片。
+任务计数取各库之和，最老未完成任务的年龄取各库最大值，空队列为零。若年龄持续增长，先检查
+`im_durable_work_metrics_available`，再检查对应队列中 `ready`、`leased`、`scheduled` 和 `paused` 的变化。
+Account 错误日志中的 `resource_store` 用 `control` 表示控制库，`room_1`、`room_2` 等按房间配置中外部库首次出现的顺序编号。日志与指标不输出数据库 URL。
+
 个人事件投递统计覆盖本副本部署 registry 显式配置的全部逻辑 user-shard bucket，
 但不把 bucket 值作为标签。同步、projection、snapshot、GC、compaction 与 relation-size
 指标会并发查询每个去重后的物理 `(database, schema)` user store 后无标签聚合；计数与

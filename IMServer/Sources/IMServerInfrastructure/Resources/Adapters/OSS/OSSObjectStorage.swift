@@ -132,7 +132,7 @@ actor OSSRangeReader {
                 guard response.headers["content-range"] == "bytes \(offset)-\(end)/\(size)",
                       response.headers["etag"] == etag, Int64(response.body.count) == length
                 else { throw ResourceProviderError.integrityMismatch }
-                hash.update(data: response.body)
+                if expectedHash != nil { hash.update(data: response.body) }
                 offset = end + 1
                 if offset == size, let expectedHash, Data(hash.finalize()) != expectedHash {
                     throw ResourceProviderError.integrityMismatch

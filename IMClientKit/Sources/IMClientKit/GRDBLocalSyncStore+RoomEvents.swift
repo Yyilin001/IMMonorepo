@@ -175,6 +175,11 @@ extension GRDBLocalSyncStore {
     }
 
     public func roomAppliedRoomSequence(roomID: RoomID) throws -> UInt64 {
+        try roomReadProgress(roomID: roomID).applied
+    }
+
+    /// The read decision must see the message frontier and metadata frontier in one snapshot.
+    public func roomReadProgress(roomID: RoomID) throws -> (applied: UInt64, latestMessage: UInt64?) {
         try databasePool.read { db in
             // Sparse invalid-value indexes check every source without scanning valid history.
             // Both validation and indexed maxima share this statement's read snapshot.
@@ -221,7 +226,9 @@ extension GRDBLocalSyncStore {
                 """, arguments: StatementArguments(Array(repeating: roomID.rawValue, count: 18))) else {
                 throw ClientSyncError.storageRangeExceeded
             }
-            return try Self.storageUnsigned(row, column: "value")
+            let latest = try Int64.fetchOne(db, sql: "SELECT MAX(room_sequence) FROM message_projections WHERE room_id=?",
+                                          arguments: [roomID.rawValue])
+            return (try Self.storageUnsigned(row, column: "value"), latest.flatMap(UInt64.init(exactly:)))
         }
     }
 
@@ -321,6 +328,7 @@ extension GRDBLocalSyncStore {
             )
             insertedEvents += 1
         }
+        var applied = page.nextRoomSequence
         if page.nextRoomSequence > 0 {
             try Self.subtractCoveredRangeFromGaps(
                 roomID: page.roomID,
@@ -328,6 +336,14 @@ extension GRDBLocalSyncStore {
                 coveredEnd: page.nextRoomSequence,
                 db: db
             )
+            if let tail = try Row.fetchOne(db, sql: "SELECT * FROM room_event_tail_cursors WHERE room_id=?",
+                                           arguments: [page.roomID.rawValue]),
+               try Self.readRoomEventGaps(roomID: page.roomID, db: db).isEmpty {
+                applied = max(applied, try Self.storageUnsigned(tail, column: "tail_applied_room_sequence"))
+                try Self.retainTailCatchUp(roomID: page.roomID, through: applied,
+                    target: Self.storageUnsigned(tail, column: "observed_head"), db: db)
+                try db.execute(sql: "DELETE FROM room_event_tail_cursors WHERE room_id=?", arguments: [page.roomID.rawValue])
+            }
         }
         // 缺口判定使用本事务开头验证过的游标：本页之前本地只应用到 cursor，
         // 服务端已裁剪至 trimmed；若它超过旧游标，两者之间就是永久缺口。
@@ -352,7 +368,7 @@ extension GRDBLocalSyncStore {
                 """).execute(
             arguments: [
                 page.roomID.rawValue,
-                try Self.storageInteger(page.nextRoomSequence),
+                try Self.storageInteger(applied),
                 trimmedThrough,
                 hasGap ? 1 : 0
             ]
@@ -362,7 +378,7 @@ extension GRDBLocalSyncStore {
                 try Self.recordRoomRecoveryService(recoveryWork, db: db)
             }
         }
-        return try .init(appliedThrough: page.nextRoomSequence, insertedEventCount: insertedEvents)
+        return try .init(appliedThrough: applied, insertedEventCount: insertedEvents)
     }
 
     static func isRevokedRoomRecord(_ record: ClientSyncRecord, isRoomEvent: Bool, db: Database) throws -> Bool {

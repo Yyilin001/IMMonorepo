@@ -9,6 +9,21 @@ import Testing
 
 @Suite("Resource preparation due scheduling")
 struct ResourcePreparationTests {
+    @Test func unfinishedImportDoesNotDelayAnIndependentText() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("send-fifo-\(UUID()).sqlite")
+        let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: .init(value: UUID()), userID: .init(uuid: UUID()))
+        let id = UUID(), room = RoomID(uuid: UUID())
+        try await store.prepareResourceImport(id: id, request: importRequest(room: room))
+        let attachment = try SendIntent(id: UUID(), roomID: room, clientMessageID: .init(uuid: UUID()), text: "media", attachmentJobIDs: [id])
+        let text = try SendIntent(id: UUID(), roomID: room, clientMessageID: .init(uuid: UUID()), text: "text", attachmentJobIDs: [])
+        try await store.freezeMetadataSendIntent(attachment)
+        try await store.freezeMetadataSendIntent(text)
+        #expect(try await store.duePreparedSendIntents().map(\.id) == [text.id])
+        try await store.handOffSendIntent(text.id)
+        #expect(try await store.dueOperationWork(now: Date(), kinds: [.sendMessage]).map(\.intentID) == [text.id])
+        try await store.close()
+    }
+
     @Test(arguments: [false, true], [false, true])
     func expiredUnsubmittedPreparationRenewsResourcesAndSurvivesRepeatedRetry(imported: Bool, messageExpired: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
