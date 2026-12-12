@@ -96,22 +96,198 @@ struct ConversationImageZoomView: UIViewRepresentable {
     }
 }
 #else
+import AppKit
+
 struct ConversationImageZoomView: View {
     let image: PlatformImage
-    @State private var scale: CGFloat = 1
+    @State private var baseScale: CGFloat = 1
+    @State private var gestureScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var dragOffset: CGSize = .zero
+    @State private var feedback: String?
+
+    private var effectiveScale: CGFloat {
+        min(5.0, max(1.0, baseScale * gestureScale))
+    }
 
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
+        ZStack {
+            Color.black
             Image(platformImage: image)
                 .resizable()
                 .scaledToFit()
-                .scaleEffect(scale)
+                .scaleEffect(effectiveScale)
+                .offset(
+                    x: offset.width + dragOffset.width,
+                    y: offset.height + dragOffset.height
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            gestureScale = value.magnification
+                        }
+                        .onEnded { value in
+                            baseScale = min(5.0, max(1.0, baseScale * value.magnification))
+                            gestureScale = 1
+                            if baseScale <= 1.01 {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    baseScale = 1
+                                    offset = .zero
+                                }
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture()
+                        .onChanged { value in
+                            guard effectiveScale > 1.02 else { return }
+                            dragOffset = value.translation
+                        }
+                        .onEnded { value in
+                            guard effectiveScale > 1.02 else {
+                                dragOffset = .zero
+                                return
+                            }
+                            offset.width += value.translation.width
+                            offset.height += value.translation.height
+                            dragOffset = .zero
+                        }
+                )
                 .onTapGesture(count: 2) {
-                    withAnimation { scale = scale > 1.05 ? 1 : 2.5 }
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        if baseScale > 1.05 {
+                            baseScale = 1
+                            offset = .zero
+                        } else {
+                            baseScale = 2.5
+                        }
+                    }
+                }
+                .contextMenu {
+                    Button("拷贝图片", systemImage: "doc.on.doc") { copyImage() }
+                    Button("存储到“下载”", systemImage: "square.and.arrow.down") { saveImageToDownloads() }
+                    Divider()
+                    Button("适应窗口", systemImage: "arrow.up.left.and.arrow.down.right") { resetZoom() }
                 }
         }
-        .background(.black)
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                if let feedback {
+                    Text(feedback)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .transition(.opacity)
+                }
+                HStack(spacing: 4) {
+                    zoomToolButton("minus.magnifyingglass", help: "缩小 (⌘-)") {
+                        adjustZoom(by: 1 / 1.35)
+                    }
+                    .keyboardShortcut("-", modifiers: .command)
+
+                    Text("\(Int((effectiveScale * 100).rounded()))%")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(minWidth: 46)
+
+                    zoomToolButton("plus.magnifyingglass", help: "放大 (⌘+)") {
+                        adjustZoom(by: 1.35)
+                    }
+                    .keyboardShortcut("=", modifiers: .command)
+
+                    Divider()
+                        .frame(height: 14)
+                        .overlay(.white.opacity(0.25))
+                        .padding(.horizontal, 4)
+
+                    zoomToolButton("1.magnifyingglass", help: "适应窗口 (⌘0)") {
+                        resetZoom()
+                    }
+                    .keyboardShortcut("0", modifiers: .command)
+
+                    zoomToolButton("doc.on.doc", help: "拷贝图片") {
+                        copyImage()
+                    }
+
+                    zoomToolButton("square.and.arrow.down", help: "存储到“下载”") {
+                        saveImageToDownloads()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .environment(\.colorScheme, .dark)
+            }
+            .padding(.bottom, 16)
+        }
+    }
+
+    private func zoomToolButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white)
+        }
+        .buttonStyle(PlatformIconButtonStyle(size: 30))
+        .help(help)
+    }
+
+    private func adjustZoom(by factor: CGFloat) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            baseScale = min(5.0, max(1.0, baseScale * factor))
+            if baseScale <= 1.01 {
+                baseScale = 1
+                offset = .zero
+            }
+        }
+    }
+
+    private func resetZoom() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            baseScale = 1
+            gestureScale = 1
+            offset = .zero
+            dragOffset = .zero
+        }
+    }
+
+    private func copyImage() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects([image])
+        showFeedback("已拷贝图片")
+    }
+
+    private func saveImageToDownloads() {
+        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+              let data = image.pngDataCompat() else {
+            showFeedback("无法导出图片")
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let filename = "IM-\(formatter.string(from: Date())).png"
+        let target = downloads.appendingPathComponent(filename)
+        do {
+            try data.write(to: target, options: .atomic)
+            showFeedback("已保存到“下载/\(filename)”")
+        } catch {
+            showFeedback("保存失败")
+        }
+    }
+
+    private func showFeedback(_ text: String) {
+        withAnimation { feedback = text }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            if feedback == text {
+                withAnimation { feedback = nil }
+            }
+        }
     }
 }
 #endif

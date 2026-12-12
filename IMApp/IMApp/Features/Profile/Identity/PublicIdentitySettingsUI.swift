@@ -474,6 +474,7 @@ struct PublicIdentitySettingsView: View {
                         chevron
                     }.frame(minHeight: 76)
                 }
+                .buttonStyle(PlatformListRowButtonStyle())
                 .disabled(!store.canEdit)
                 .accessibilityLabel("更换头像")
                 .accessibilityIdentifier("im.profile.avatar.choose")
@@ -487,6 +488,7 @@ struct PublicIdentitySettingsView: View {
                         chevron
                     }.frame(minHeight: 36)
                 }
+                .buttonStyle(PlatformListRowButtonStyle())
                 .disabled(!store.canEdit)
                 .accessibilityIdentifier("im.identity.name.open")
 
@@ -507,6 +509,7 @@ struct PublicIdentitySettingsView: View {
                             .accessibilityHidden(true)
                     }.frame(minHeight: 36)
                 }
+                .buttonStyle(PlatformListRowButtonStyle())
                 .disabled(store.handle.isEmpty)
                 .accessibilityHint("复制用于查找和添加好友的公开 ID")
                 .accessibilityIdentifier("im.identity.handle.copy")
@@ -525,9 +528,11 @@ struct PublicIdentitySettingsView: View {
                     }
                     if store.needsAttention {
                         Button("重试") { run { await store.resumePendingSave() } }
+                            .buttonStyle(PlatformListRowButtonStyle())
                             .disabled(store.isSaving).accessibilityIdentifier("im.profile.save.retry")
                         if store.canReplacePending {
                             Button("取消这次更改", role: .destructive) { modal = .cancelChange }
+                                .buttonStyle(PlatformDestructiveRowButtonStyle())
                                 .disabled(store.isSaving)
                         }
                     }
@@ -539,6 +544,7 @@ struct PublicIdentitySettingsView: View {
                     Text("有尚未保存的更改").foregroundStyle(.secondary)
                     if let feedback = store.feedback { Text(feedback).font(.footnote).foregroundStyle(.secondary) }
                     Button("保存更改") { run { await store.save() } }
+                        .buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("im.identity.save")
                 }
             } else if let feedback = store.feedback {

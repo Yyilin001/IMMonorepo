@@ -509,6 +509,7 @@ struct PrivacySettingsView: View {
                     description: Text("请检查本地数据后重试。")
                 )
                 Button("重试") { run { await store.refresh() } }
+                    .buttonStyle(PlatformListRowButtonStyle())
             case .loaded:
                 Section {
                     PrivacyToggleRow(
@@ -633,6 +634,7 @@ private struct UserBlockSettingsSection: View {
                     }
                     Spacer()
                     Button("解除屏蔽") { Task { await store.unblockKnownUser(user.targetUserID) } }
+                        .buttonStyle(.bordered)
                         .disabled(store.isChanging)
                 }
             }
@@ -647,15 +649,17 @@ private struct UserBlockSettingsSection: View {
             Text("屏蔽会解除已有好友关系并阻止新的私聊消息。可从上方列表解除屏蔽；解除后不会自动恢复好友。")
                 .font(.body)
                 .foregroundStyle(.secondary)
-            HStack {
+            HStack(spacing: 12) {
                 Button("屏蔽", role: .destructive) {
                     run(action: .block)
                 }
+                .buttonStyle(.bordered)
                 .disabled(handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isChanging)
                 .accessibilityIdentifier("im.privacy.block.submit")
                 Button("解除屏蔽") {
                     run(action: .unblock)
                 }
+                .buttonStyle(.bordered)
                 .disabled(handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isChanging)
                 .accessibilityIdentifier("im.privacy.unblock.submit")
             }

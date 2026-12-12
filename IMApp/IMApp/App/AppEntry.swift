@@ -24,8 +24,25 @@ struct IMAppApp: App {
                 .tint(VisualStyle.accent)
                 .background(KeyboardDismissal())
                 #if os(macOS)
+                .formStyle(.grouped)
                 .frame(minWidth: 920, minHeight: 620)
                 #endif
         }
+        #if os(macOS)
+        .defaultSize(width: 1120, height: 740)
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(after: .textEditing) {
+                Button("搜索会话或联系人") {
+                    NotificationCenter.default.post(name: .imFocusInlineSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
+            }
+        }
+        #endif
     }
+}
+
+extension Notification.Name {
+    static let imFocusInlineSearch = Notification.Name("com.stskcxfz.imapp.focusInlineSearch")
 }

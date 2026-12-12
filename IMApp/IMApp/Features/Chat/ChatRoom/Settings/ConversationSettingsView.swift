@@ -52,7 +52,7 @@ struct ConversationSettingsView: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PlatformListRowButtonStyle())
                         .accessibilityIdentifier("im.message.search.current-room")
                     } else {
                         NavigationLink(value: ConversationDetailDestination.chatSearch) {
@@ -87,7 +87,12 @@ struct ConversationSettingsView: View {
                             Text(item.muteUntil.map({ $0 > Date() }) == true ? "已开启" : "未开启")
                                 .foregroundStyle(.secondary)
                         }
-                    }.accessibilityIdentifier("im.chat-settings.mute")
+                    }
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    #endif
+                    .accessibilityIdentifier("im.chat-settings.mute")
                 }.disabled(isUpdating)
             }
             if store.isGroupConversation { groupSections }
@@ -104,17 +109,20 @@ struct ConversationSettingsView: View {
         .accessibilityIdentifier("im.chat-settings")
         .userProfileSheet(item: $profile)
         .sheet(item: $presentedSheet) { sheet in
-            switch sheet {
-            case .members: GroupMembersSheet(store: store.groupManagement)
-            case .announcement: GroupAnnouncementSheet(store: store.groupManagement)
-            case .permissions: GroupPermissionsSheet(store: store.groupManagement)
-            case .avatar(let manager): GroupAvatarManagementView(store: manager)
-            case .nickname(let editor): NameEditorView(store: editor)
-            case .invitations:
-                if let groupInvitationStore {
-                    GroupInvitationManagementSheet(store: groupInvitationStore, roomID: store.roomID)
+            Group {
+                switch sheet {
+                case .members: GroupMembersSheet(store: store.groupManagement)
+                case .announcement: GroupAnnouncementSheet(store: store.groupManagement)
+                case .permissions: GroupPermissionsSheet(store: store.groupManagement)
+                case .avatar(let manager): GroupAvatarManagementView(store: manager)
+                case .nickname(let editor): NameEditorView(store: editor)
+                case .invitations:
+                    if let groupInvitationStore {
+                        GroupInvitationManagementSheet(store: groupInvitationStore, roomID: store.roomID)
+                    }
                 }
             }
+            .platformSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 460, idealHeight: 560)
         }
         // Include sheet presentation in the same live avatar authority scope.
         .authorPresentationPage(context: .list(avatarPageID))
@@ -140,7 +148,9 @@ struct ConversationSettingsView: View {
                             Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
                         }.foregroundStyle(.primary).padding(.vertical, 6)
                     }
-                }.accessibilityIdentifier("im.chat-settings.profile")
+                }
+                .buttonStyle(PlatformListRowButtonStyle())
+                .accessibilityIdentifier("im.chat-settings.profile")
             }
         } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
             Section {
@@ -211,7 +221,9 @@ struct ConversationSettingsView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
             }
-        }.accessibilityIdentifier(identifier)
+        }
+        .buttonStyle(PlatformListRowButtonStyle())
+        .accessibilityIdentifier(identifier)
     }
     private func mute(seconds: TimeInterval) { update(muteUntil: .some(Date().addingTimeInterval(seconds))) }
     private func update(isPinned: Bool? = nil, isArchived: Bool? = nil, muteUntil: Date?? = nil) {

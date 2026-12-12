@@ -17,13 +17,10 @@ struct SplitNavigationRail: View {
     let onOpenPublicIdentity: () -> Void
 
     @State private var hoveredTab: RootNavigationStore.Tab?
+    @State private var isHoveringAvatar = false
 
     var body: some View {
         VStack(spacing: 8) {
-            Divider()
-                .frame(width: 28)
-                .padding(.bottom, 2)
-
             railItem(
                 tab: .conversations,
                 title: "消息",
@@ -56,6 +53,7 @@ struct SplitNavigationRail: View {
 
             Spacer(minLength: 0)
         }
+        .padding(.top, 10)
         .padding(.horizontal, 7)
         .frame(width: 68)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -68,25 +66,29 @@ struct SplitNavigationRail: View {
     private var profileAvatar: some View {
         let avatarView = Group {
             if let avatarKey {
-                AuthorizedAvatarView(key: avatarKey, size: 36)
+                AuthorizedAvatarView(key: avatarKey, size: 34)
                     .id(avatar?.mediaID)
             } else {
-                AvatarPlaceholder(title: displayName, size: 36)
+                AvatarPlaceholder(title: displayName, size: 34)
             }
         }
         if canOpenPublicIdentity {
             Button(action: onOpenPublicIdentity) {
                 avatarView
-                    .frame(width: 44, height: 44)
+                    .frame(width: 42, height: 42)
+                    .background(
+                        Circle().fill(isHoveringAvatar ? Color.primary.opacity(0.08) : Color.clear)
+                    )
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .onHover { isHoveringAvatar = $0 }
             .help("编辑个人资料")
             .accessibilityLabel("编辑个人资料")
             .accessibilityIdentifier("im.rail.profile")
         } else {
             avatarView
-                .frame(width: 44, height: 44)
+                .frame(width: 42, height: 42)
         }
     }
 

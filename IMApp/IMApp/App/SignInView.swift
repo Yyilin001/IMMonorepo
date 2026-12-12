@@ -59,6 +59,7 @@ struct SignInView: View {
                         Text("登录").tag(AppStore.PasswordMode.signIn)
                         Text("注册").tag(AppStore.PasswordMode.register)
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("im.password.mode")
                 }
@@ -138,7 +139,14 @@ struct SignInView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("im.security.open")
                 }
-            }.padding(dynamicTypeSize.isAccessibilitySize ? 16 : 24).frame(maxWidth: 480).frame(maxWidth: .infinity)
+            }
+            .padding(dynamicTypeSize.isAccessibilitySize ? 16 : 24)
+            #if os(macOS)
+            .frame(maxWidth: 400)
+            #else
+            .frame(maxWidth: 480)
+            #endif
+            .frame(maxWidth: .infinity)
         }
         .platformScrollDismissesKeyboardInteractively()
         .pageSurface()
@@ -147,6 +155,7 @@ struct SignInView: View {
         .sheet(isPresented: $securityPresented) {
             if let client = store.passwordLifecycleClient() {
                 NavigationStack(path: $accountRecoveryPath) { AccountSecurityView(client: client, initialAction: .recover) }
+                    .platformSheetFrame(minWidth: 460, idealWidth: 500, minHeight: 500, idealHeight: 560)
             }
         }
         .onAppear {

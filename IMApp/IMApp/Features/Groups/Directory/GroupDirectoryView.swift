@@ -89,13 +89,19 @@ struct GroupDirectoryView: View {
 
     var body: some View {
         @Bindable var store = store
-        List {
+        PlatformGroupedList {
             Section {
-                Button("新建群聊", systemImage: "square.and.pencil") { creating = true }
-                    .accessibilityIdentifier("im.groups.create")
+                Button { creating = true } label: {
+                    Label("新建群聊", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(PlatformListRowButtonStyle())
+                .accessibilityIdentifier("im.groups.create")
                 if let invitations {
-                    Button("加入群聊", systemImage: "qrcode.viewfinder") { invitations.isPresentingJoin = true }
-                        .accessibilityIdentifier("im.groups.join")
+                    Button { invitations.isPresentingJoin = true } label: {
+                        Label("加入群聊", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(PlatformListRowButtonStyle())
+                    .accessibilityIdentifier("im.groups.join")
                 }
             }
             Section("我加入的群组") {
@@ -104,6 +110,7 @@ struct GroupDirectoryView: View {
                 case .failed:
                     ContentUnavailableView("无法读取群组", systemImage: "exclamationmark.triangle", description: Text(store.feedback ?? "请稍后重试。"))
                     Button("重试") { Task { await store.refresh() } }
+                        .buttonStyle(PlatformListRowButtonStyle())
                 case .loaded:
                     if store.items.isEmpty {
                         ContentUnavailableView(store.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "暂无群组" : "未找到群组",
@@ -124,13 +131,14 @@ struct GroupDirectoryView: View {
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             }.padding(.vertical, 6).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PlatformListRowButtonStyle())
                         .accessibilityIdentifier("im.groups.room.\(item.roomID.rawValue)")
                     }
                     if store.nextCursor != nil {
                         if store.isLoadingMore { ProgressView() }
                         else {
                             Button("加载更多群组") { Task { await store.loadMore() } }
+                                .buttonStyle(PlatformListRowButtonStyle())
                                 .accessibilityIdentifier("im.groups.more")
                         }
                     }
@@ -138,7 +146,6 @@ struct GroupDirectoryView: View {
                 }
             }
         }
-        .platformGroupedListStyle()
         .groupedPageSurface()
         .navigationTitle("我的群组")
         .platformInlineNavigationTitle()

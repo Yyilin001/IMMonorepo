@@ -269,12 +269,14 @@ struct UserProfileSheet: View {
         }
         .sheet(item: Binding(get: { nameEditor.map { NameEditorPresentation(store: $0) } }, set: { if $0 == nil { nameEditor = nil } })) { value in
             NameEditorView(store: value.store)
+                .platformSheetFrame(minWidth: 420, idealWidth: 460, minHeight: 280, idealHeight: 340)
         }
         .sheet(isPresented: Binding(get: { previewAvatar != nil }, set: { if !$0 { previewAvatar = nil } })) {
             if let previewAvatar {
                 ProfileAvatarLightboxView(image: previewAvatar) {
                     self.previewAvatar = nil
                 }
+                .platformSheetFrame(minWidth: 520, idealWidth: 640, minHeight: 480, idealHeight: 560)
             }
         }
         .task(id: key) {
@@ -798,6 +800,7 @@ private struct UserProfilePresentation: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(item: $target) { target in
             UserProfileSheet(key: target.key)
+                .platformSheetFrame(minWidth: 460, idealWidth: 500, minHeight: 520, idealHeight: 600)
         }
     }
 }
