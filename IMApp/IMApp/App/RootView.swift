@@ -153,6 +153,8 @@ struct RootView: View {
         } else if let scope = configuration.groupAvatarRecoveryTestScope {
             GroupAvatarRecoveryUITestView(scope: scope,
                 cleanup: configuration.groupAvatarRecoveryTestCleanup)
+        } else if let fixture = configuration.pullSearchFixture {
+            PullSearchUITestView(fixture: fixture)
         } else { signInContent }
         #else
         signInContent

@@ -6,6 +6,98 @@ final class IMAppLaunchUITests: XCTestCase {
     }
 
     @MainActor
+    func testPullToSearchInConversationsAndContacts() {
+        let app = XCUIApplication()
+        app.launchArguments = ["ui-testing-signed-out", "ui-testing-pull-search", "empty"]
+        app.launch()
+
+        verifyPullToSearch(in: app, prefix: "im.conversation")
+        app.tabBars.buttons["联系人"].tap()
+        verifyPullToSearch(in: app, prefix: "im.contacts")
+    }
+
+    @MainActor
+    func testPullSearchFindsRowsAfterScrollingBackToTop() {
+        let app = XCUIApplication()
+        app.launchArguments = ["ui-testing-signed-out", "ui-testing-pull-search", "populated"]
+        app.launch()
+
+        for prefix in ["im.conversation", "im.contacts"] {
+            if prefix == "im.contacts" { app.tabBars.buttons["联系人"].tap() }
+            let list = app.descendants(matching: .any).matching(identifier: "\(prefix).list").firstMatch
+            let field = app.searchFields["\(prefix).search"]
+            XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            let middle = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            middle.press(forDuration: 0.01, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: -160)),
+                         withVelocity: .slow, thenHoldForDuration: 0.2)
+            list.swipeDown(velocity: .fast)
+            XCTAssertFalse(field.exists, "滚回顶部不应打开搜索")
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
+            start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 220)),
+                        withVelocity: .slow, thenHoldForDuration: 0.1)
+            XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            field.typeText("123")
+            let rowPrefix = prefix == "im.contacts" ? "im.contacts.friend." : "im.conversation.search.room."
+            let match = app.descendants(matching: .any)[rowPrefix + "sample-123"]
+            XCTAssertTrue(match.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertFalse(app.descendants(matching: .any)[rowPrefix + "sample-100"].exists)
+            // 系统清除按钮只清空关键词，搜索框保持可输入，按搜索键后结果仍可点。
+            let clear = field.buttons.firstMatch
+            XCTAssertTrue(clear.wait(for: \.isHittable, toEqual: true, timeout: 3))
+            clear.tap()
+            XCTAssertTrue(match.waitForNonExistence(timeout: 3))
+            field.typeText("100\n")
+            let nextMatch = app.descendants(matching: .any)[rowPrefix + "sample-100"]
+            XCTAssertTrue(nextMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            app.buttons["\(prefix).search.cancel"].tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+            let first = prefix == "im.contacts" ? "im.contacts.requests" : "im.conversation.group.sample-100"
+            XCTAssertTrue(app.descendants(matching: .any)[first].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+    }
+
+    @MainActor
+    private func verifyPullToSearch(in app: XCUIApplication, prefix: String) {
+        let list = app.descendants(matching: .any).matching(identifier: "\(prefix).list").firstMatch
+        let field = app.searchFields["\(prefix).search"]
+        let cancel = app.buttons["\(prefix).search.cancel"]
+
+        func pull(_ distance: CGFloat) {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            let end = start.withOffset(CGVector(dx: 0, dy: distance))
+            start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+
+        XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(field.exists)
+        pull(36)
+        XCTAssertFalse(field.exists, "短距离下拉后应回到列表")
+
+        let fullPull = min(320, list.frame.height * 0.6)
+        pull(fullPull)
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "\(prefix).search"
+        image.lifetime = .keepAlways
+        add(image)
+
+        // 松手后应直接获得焦点，不再点击输入框。
+        field.typeText("123")
+        XCTAssertEqual(field.value as? String, "123")
+        cancel.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 5))
+
+        pull(fullPull)
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        field.typeText("4")
+        XCTAssertEqual(field.value as? String, "4", "取消后再次下拉应从空查询开始")
+        cancel.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
+    @MainActor
     func testPausedRevocationRecoveryRemainsAccessible() throws {
         let app = XCUIApplication()
         app.launchArguments = ["ui-testing-signed-out", "ui-testing-revocation-paused"]

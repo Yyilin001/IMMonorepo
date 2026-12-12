@@ -78,8 +78,6 @@ struct ConversationListView: View {
 
     var body: some View {
         let hasQuery = !trimmedConversationQuery.isEmpty
-        let isSearchPresented = searchPresentedBinding.wrappedValue
-        let isSearchActive = isSearchPresented || hasQuery
         Group {
             Group {
                 switch store.state {
@@ -91,18 +89,19 @@ struct ConversationListView: View {
                         Button("重试") { Task { await store.refresh() } }
                     }
                 case .loaded:
-                    VStack(spacing: 0) {
-                        InlineSearchBar(
-                            text: queryBinding,
-                            isActive: searchPresentedBinding,
-                            prompt: "搜索会话或聊天记录",
-                            identifier: "im.conversation.search"
-                        )
+                    PullToSearch(
+                        text: queryBinding,
+                        isPresented: searchPresentedBinding,
+                        prompt: "搜索会话或聊天记录",
+                        guidance: "输入昵称、群名称或聊天内容关键词",
+                        identifier: "im.conversation.search"
+                    ) { pull in
                         ConversationSnapshotList(store: store, query: "", navigation: rootNavigation)
                             .id(ObjectIdentifier(store))
-                            .opacity(isSearchActive ? 0 : 1)
-                            .allowsHitTesting(!isSearchActive)
-                            .accessibilityHidden(isSearchActive)
+                            .modifier(pull)
+                            .opacity(hasQuery ? 0 : 1)
+                            .allowsHitTesting(!hasQuery)
+                            .accessibilityHidden(hasQuery)
                             .overlay {
                                 if hasQuery {
                                     ConversationUnifiedSearchView(
@@ -110,14 +109,6 @@ struct ConversationListView: View {
                                         query: trimmedConversationQuery,
                                         navigation: rootNavigation
                                     )
-                                } else if isSearchPresented {
-                                    ContentUnavailableView(
-                                        "搜索会话或聊天记录",
-                                        systemImage: "magnifyingglass",
-                                        description: Text("输入昵称、群名称或聊天内容关键词")
-                                    )
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .pageSurface()
                                 }
                             }
                     }

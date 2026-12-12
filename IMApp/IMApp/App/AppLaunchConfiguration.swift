@@ -18,6 +18,8 @@ struct AppLaunchConfiguration {
     let mediaFileTestCleanup: Bool
     let groupAvatarRecoveryTestCleanup: Bool
     let showsPausedRevocation: Bool
+    enum PullSearchFixture: String { case empty, populated }
+    let pullSearchFixture: PullSearchFixture?
     #endif
 
     init(startupMode override: AppStore.StartupMode? = nil, arguments: [String] = ProcessInfo.processInfo.arguments) {
@@ -45,6 +47,8 @@ struct AppLaunchConfiguration {
             ? Self.launchArgumentValue(arguments, named: "ui-testing-media-scope").flatMap(UUID.init(uuidString:)) : nil
         revocationVisualAccessibility = startupMode == .uiTestingSignedOut && arguments.contains("ui-testing-revocation-accessibility")
         showsPausedRevocation = startupMode == .uiTestingSignedOut && arguments.contains("ui-testing-revocation-paused")
+        pullSearchFixture = startupMode == .uiTestingSignedOut
+            ? Self.launchArgumentValue(arguments, named: "ui-testing-pull-search").flatMap(PullSearchFixture.init(rawValue:)) : nil
         initialPasswordMode = arguments.contains("ui-testing-password-register") ? .register : .signIn
         initialLocalE2ETestAccountHandle = startupMode == .uiTestingLiveLocalAccount
             ? Self.launchArgumentValue(arguments, named: "ui-testing-account-handle")

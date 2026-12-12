@@ -1790,9 +1790,8 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
 
     @MainActor
     private func waitForConversationControls(in app: XCUIApplication) {
-        let control = app.textFields["im.conversation.search"]
-        let ready = expectation(for: NSPredicate { _, _ in control.exists && control.isHittable }, evaluatedWith: control)
-        wait(for: [ready], timeout: 30)
+        let list = app.descendants(matching: .any).matching(identifier: "im.conversation.list").firstMatch
+        XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 30))
     }
 
     @MainActor

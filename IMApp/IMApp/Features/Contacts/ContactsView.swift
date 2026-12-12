@@ -9,6 +9,7 @@ struct ContactsRootView: View {
     let rootNavigation: RootNavigationStore
     @State private var profilePageID = UUID()
     @State private var hoveredShortcut: ContactsRoute?
+    @State private var isSearchPresented = false
 
     var body: some View {
         Group {
@@ -24,13 +25,19 @@ struct ContactsRootView: View {
                     Button("重新加载") { Task { await store.refresh(revalidateProfiles: true) } }
                 }
             case .loaded:
-                VStack(spacing: 0) {
-                    InlineSearchBar(
-                        text: $store.searchQuery,
-                        prompt: "搜索好友",
-                        identifier: "im.contacts.search"
-                    )
-                    contactList
+                PullToSearch(
+                    text: $store.searchQuery,
+                    isPresented: $isSearchPresented,
+                    prompt: "搜索好友",
+                    guidance: "输入好友昵称或公开账号",
+                    identifier: "im.contacts.search"
+                ) { pull in
+                    if isSearchPresented && !searching {
+                        // 搜索引导页下方不挂载整个通讯录，避免辅助功能仍能选中隐藏行。
+                        Color.clear
+                    } else {
+                        contactList.modifier(pull)
+                    }
                 }
             }
         }

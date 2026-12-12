@@ -48,6 +48,7 @@ struct ConversationSnapshotList: View {
                     symbol: structure.isArchived ? "archivebox" : "bubble.left.and.bubble.right",
                     description: structure.isArchived ? "隐藏的聊天会显示在这里。" : "与朋友聊聊，或创建群聊开启新的讨论。"
                 )
+                .accessibilityIdentifier("im.conversation.list")
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 扁平内嵌常驻搜索栏：无悬浮阴影、无立体玻璃轮廓，与列表顶部自然衔接。
+/// 列表搜索由外部控制展示，聊天记录页也可以单独使用输入栏。
 struct InlineSearchBar: View {
     @Binding var text: String
     var isActive: Binding<Bool>? = nil
@@ -8,6 +8,7 @@ struct InlineSearchBar: View {
     var identifier: String? = nil
 
     @FocusState private var isFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsCancelButton: Bool {
         isFocused || isActive?.wrappedValue == true || !text.isEmpty
@@ -60,45 +61,42 @@ struct InlineSearchBar: View {
             }
 
             if showsCancelButton {
-                Button("取消") {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        text = ""
-                        isActive?.wrappedValue = false
-                        isFocused = false
-                    }
-                    KeyboardDismissal.dismiss()
+                Button(action: cancel) {
+                    Text("取消")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .font(.body)
                 .foregroundStyle(VisualStyle.accent)
+                .accessibilityIdentifier((identifier ?? "im.inline-search") + ".cancel")
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 10)
-        .animation(.easeInOut(duration: 0.2), value: showsCancelButton)
-        .onChange(of: isFocused) { _, focused in
-            if focused {
-                isActive?.wrappedValue = true
-            } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                isActive?.wrappedValue = false
-            }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showsCancelButton)
+        .onAppear {
+            if isActive?.wrappedValue == true && text.isEmpty { isFocused = true }
         }
-        #if os(macOS)
         .onKeyPress(.escape) {
             guard showsCancelButton else { return .ignored }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                text = ""
-                isActive?.wrappedValue = false
-                isFocused = false
-            }
+            cancel()
             return .handled
         }
+        #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: .imFocusInlineSearch)) { _ in
             isFocused = true
             isActive?.wrappedValue = true
         }
         #endif
+    }
+
+    private func cancel() {
+        isFocused = false
+        text = ""
+        isActive?.wrappedValue = false
+        KeyboardDismissal.dismiss()
     }
 }
