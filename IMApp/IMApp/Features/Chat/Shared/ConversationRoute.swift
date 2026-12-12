@@ -15,8 +15,9 @@ struct ConversationMessageSearchRoute: Hashable {
 
 /// Secondary routes pushed from an open conversation detail view.
 enum ConversationDetailDestination: Hashable {
-    case settings
-    case chatSearch
+    case settings(roomID: String)
+    case chatSearch(roomID: String)
+    case profile(ProfileViewLookupKey)
 }
 
 /// Local conversation identity remains distinct from a server room identifier.

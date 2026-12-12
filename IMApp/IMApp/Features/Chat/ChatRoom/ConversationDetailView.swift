@@ -35,13 +35,11 @@ struct ConversationDetailView: View {
     private enum PresentedSheet: Identifiable {
         case detail(PresentedDetailSheet)
         case groupCapability(GroupManagementStore.GroupCapabilityReconfirmation)
-        case userProfile(UserProfileTarget)
 
         var id: String {
             switch self {
             case .detail(let sheet): "detail-" + sheet.id
             case .groupCapability(let proposal): "group-capability-\(proposal.id)"
-            case .userProfile(let target): "profile-" + String(describing: target.id)
             }
         }
     }
@@ -50,7 +48,6 @@ struct ConversationDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var timelineIsPresented = false
     @State private var visibleMessage: VisibleConversationMessage?
-    @State private var userProfile: UserProfileTarget?
     @State private var peerActions: UserProfileActionStore?
     @Bindable var store: ConversationDetailStore
     @State private var presentedDetailSheet: PresentedDetailSheet?
@@ -67,13 +64,11 @@ struct ConversationDetailView: View {
     @State private var isDropTargeted = false
     #endif
     private let initiallyFocusedMessageID: String?
-    private let groupInvitationStore: GroupInvitationStore?
 
-    init(store: ConversationDetailStore, initiallyFocusedMessageID: String? = nil, groupInvitationStore: GroupInvitationStore? = nil) {
+    init(store: ConversationDetailStore, initiallyFocusedMessageID: String? = nil) {
         self.store = store
         self.initiallyFocusedMessageID = initiallyFocusedMessageID
         _focusedMessageID = State(initialValue: initiallyFocusedMessageID)
-        self.groupInvitationStore = groupInvitationStore
     }
 
     private enum PresentedConfirmation: Identifiable {
@@ -105,7 +100,6 @@ struct ConversationDetailView: View {
     private var presentedSheetBinding: Binding<PresentedSheet?> {
         Binding(
             get: {
-                if let userProfile { return .userProfile(userProfile) }
                 if let proposal = store.groupManagement.groupCapabilityReconfirmation { return .groupCapability(proposal) }
                 return presentedDetailSheet.map(PresentedSheet.detail)
             },
@@ -115,11 +109,8 @@ struct ConversationDetailView: View {
                     presentedDetailSheet = sheet
                 case .groupCapability:
                     break
-                case .userProfile(let target):
-                    userProfile = target
                 case nil:
                     presentedDetailSheet = nil
-                    userProfile = nil
                     store.groupManagement.groupCapabilityReconfirmation = nil
                 }
             }
@@ -144,7 +135,7 @@ struct ConversationDetailView: View {
                         HStack(spacing: 12) {
                             Text(peerActions.relationshipTitle).font(.footnote).foregroundStyle(.secondary)
                             Spacer()
-                            Button(peerActions.relationship == .stranger ? "添加好友" : "查看资料") { userProfile = .init(key: key) }
+                            Button(peerActions.relationship == .stranger ? "添加好友" : "查看资料") { userContext?.navigation.push(ConversationDetailDestination.profile(key)) }
                                 .font(.footnote.weight(.semibold))
                                 .accessibilityIdentifier("im.chat.relationship-action")
                         }.padding(.horizontal).padding(.vertical, 10)
@@ -290,20 +281,10 @@ struct ConversationDetailView: View {
         .navigationTitle(store.isGroupConversation ? store.title : "会话")
         #endif
         .platformInlineNavigationTitle()
-        .navigationDestination(for: ConversationDetailDestination.self) { destination in
-            switch destination {
-            case .settings:
-                ConversationSettingsView(store: store, groupInvitationStore: groupInvitationStore)
-            case .chatSearch:
-                ConversationChatSearchView(detailStore: store) { hit in
-                    focusMessageAndReturn(hit.messageID.rawValue)
-                }
-            }
-        }
         .toolbar {
             if let key = store.presentationKey {
                 ToolbarItem(placement: .principal) {
-                    Button { userProfile = .init(key: key) } label: {
+                    Button { userContext?.navigation.push(ConversationDetailDestination.profile(key)) } label: {
                         ProfilePresentationView(key: key, size: 32) { profile in
                             HStack(spacing: 8) {
                                 ProfileAvatar(user: profile, size: 32)
@@ -373,8 +354,6 @@ struct ConversationDetailView: View {
                         .groupedPageSurface()
                         .navigationTitle("确认群操作")
                     }
-                case .userProfile(let target):
-                    UserProfileSheet(key: target.key)
                 }
             }
             .platformSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 460, idealHeight: 560)
@@ -407,7 +386,12 @@ struct ConversationDetailView: View {
         .task(id: store.composer.pendingResourceSendPage) { await store.observeResourceSends() }
         .task(id: store.composer.observesUploads) { await store.composer.observeUploadProgress() }
         .task { await store.observeReadSync() }
-        .onAppear { timelineIsPresented = true }
+        .onAppear {
+            timelineIsPresented = true
+            if let target = userContext?.navigation.takeSearchResult(for: store.roomID) {
+                focusMessage(target)
+            }
+        }
         .task(id: readableMessage) {
             if let readableMessage {
                 await store.reportVisibleMessage(readableMessage)
@@ -467,12 +451,7 @@ struct ConversationDetailView: View {
         }
         .onChange(of: initiallyFocusedMessageID) { _, next in
             guard let next else { return }
-            if focusedMessageID == next {
-                focusedMessageID = nil
-                Task { @MainActor in focusedMessageID = next }
-            } else {
-                focusedMessageID = next
-            }
+            focusMessage(next)
         }
         #if os(macOS)
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
@@ -497,14 +476,13 @@ struct ConversationDetailView: View {
         #endif
     }
 
-    private func focusMessageAndReturn(_ messageID: String) {
-        if focusedMessageID == messageID {
+    private func focusMessage(_ id: String) {
+        if focusedMessageID == id {
             focusedMessageID = nil
-            Task { @MainActor in focusedMessageID = messageID }
+            Task { @MainActor in focusedMessageID = id }
         } else {
-            focusedMessageID = messageID
+            focusedMessageID = id
         }
-        userContext?.navigation.pop(2)
     }
 
     private func groupCapabilityTitle(_ action:GroupCapabilityAction) -> String {
@@ -550,7 +528,9 @@ struct ConversationDetailView: View {
     }
 
     private var conversationTimeline: some View {
-        ChatTimelineScroll(
+        // UIKit-hosted cells have their own SwiftUI environment.
+        let navigation = userContext?.navigation
+        return ChatTimelineScroll(
             snapshot: .init(timeline: store.timeline, pending: store.composer.pendingResourceSends,
                             revision: store.timelineRevision),
             roomID: store.roomID, visibleMessage: $visibleMessage,
@@ -603,6 +583,7 @@ struct ConversationDetailView: View {
                     ConversationMessageRow(
                         store: store,
                         message: message,
+                        showProfile: { navigation?.push(ConversationDetailDestination.profile($0)) },
                         beginEditing: { presentedDetailSheet = .edit(message) },
                         showReadReceipts: { presentedDetailSheet = .groupReadReceipts(message) },
                         beginForward: {
@@ -941,14 +922,14 @@ struct ConversationDetailView: View {
             ToolbarItem(placement: .platformTopBarTrailing) {
                 if let navigation = userContext?.navigation {
                     Button {
-                        navigation.push(ConversationDetailDestination.settings)
+                        navigation.showSettings(for: store)
                     } label: {
                         Image(systemName: "ellipsis")
                     }
                     .accessibilityLabel("会话设置")
                     .accessibilityIdentifier("im.conversation.detail.tools")
                 } else {
-                    NavigationLink(value: ConversationDetailDestination.settings) { Image(systemName: "ellipsis") }
+                    NavigationLink(value: ConversationDetailDestination.settings(roomID: store.roomID)) { Image(systemName: "ellipsis") }
                         .accessibilityLabel("会话设置")
                         .accessibilityIdentifier("im.conversation.detail.tools")
                 }

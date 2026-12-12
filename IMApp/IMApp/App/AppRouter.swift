@@ -289,6 +289,8 @@ final class RootNavigationStore {
     }
 
     func reset() {
+        searchResult = nil
+        openRooms.removeAllObjects()
         path = NavigationPath()
         compactMirror = []
         conversationSelection = nil
@@ -313,6 +315,30 @@ final class RootNavigationStore {
 
     func setFixtureRoom(_ roomID: String?) {
         fixtureRoomID = roomID
+    }
+
+    // Secondary pages reuse the visible room without retaining closed conversations.
+    @ObservationIgnored private let openRooms = NSMapTable<NSString, ConversationDetailStore>.strongToWeakObjects()
+    @ObservationIgnored private var searchResult: (roomID: String, messageID: String)?
+
+    func showSettings(for store: ConversationDetailStore) {
+        openRooms.setObject(store, forKey: store.roomID as NSString)
+        push(ConversationDetailDestination.settings(roomID: store.roomID))
+    }
+
+    func openRoom(_ roomID: String) -> ConversationDetailStore? {
+        openRooms.object(forKey: roomID as NSString)
+    }
+
+    func returnToMessage(_ messageID: String, in roomID: String) {
+        searchResult = (roomID, messageID)
+        pop(2)
+    }
+
+    func takeSearchResult(for roomID: String) -> String? {
+        guard searchResult?.roomID == roomID else { return nil }
+        defer { searchResult = nil }
+        return searchResult?.messageID
     }
 
     func push<Route: Hashable>(_ route: Route) {

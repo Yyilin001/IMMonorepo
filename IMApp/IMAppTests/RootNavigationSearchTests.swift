@@ -134,13 +134,17 @@ struct RootNavigationSearchTests {
     @Test("会话设置压栈聊天搜索后可一次性回退两层回到聊天室")
     func chatSearchPopTwoReturnsToConversation() {
         let navigation = RootNavigationStore()
-        navigation.push(ConversationRoute(roomID: .init(uuid: UUID())))
-        navigation.push(ConversationDetailDestination.settings)
-        navigation.push(ConversationDetailDestination.chatSearch)
+        let roomA = RoomID(uuid: UUID())
+        navigation.push(ConversationRoute(roomID: roomA))
+        navigation.push(ConversationDetailDestination.settings(roomID: roomA.rawValue))
+        navigation.push(ConversationDetailDestination.chatSearch(roomID: roomA.rawValue))
         #expect(navigation.path.count == 3)
 
-        navigation.pop(2)
+        navigation.returnToMessage("match", in: roomA.rawValue)
         #expect(navigation.path.count == 1)
+        #expect(navigation.takeSearchResult(for: "other") == nil)
+        #expect(navigation.takeSearchResult(for: roomA.rawValue) == "match")
+        #expect(navigation.takeSearchResult(for: roomA.rawValue) == nil)
     }
 
     @Test("分栏模式各 Tab 独立保留选中项与详情子栈，且支持单栏↔分栏切换同步")
@@ -155,8 +159,8 @@ struct RootNavigationSearchTests {
         #expect(navigation.highlightedConversationRoomID == roomA.rawValue)
         #expect(navigation.conversationDetailPath.count == 0)
 
-        navigation.push(ConversationDetailDestination.settings)
-        navigation.push(ConversationDetailDestination.chatSearch)
+        navigation.push(ConversationDetailDestination.settings(roomID: roomA.rawValue))
+        navigation.push(ConversationDetailDestination.chatSearch(roomID: roomA.rawValue))
         #expect(navigation.conversationDetailPath.count == 2)
         navigation.pop(2)
         #expect(navigation.conversationDetailPath.count == 0)
@@ -201,8 +205,8 @@ struct RootNavigationSearchTests {
 
         // 1. 外屏单栏深入：聊天室 -> 会话设置 -> 聊天记录搜索（深度 3）
         navigation.pushConversation(.init(roomID: roomA))
-        navigation.push(ConversationDetailDestination.settings)
-        navigation.push(ConversationDetailDestination.chatSearch)
+        navigation.push(ConversationDetailDestination.settings(roomID: roomA.rawValue))
+        navigation.push(ConversationDetailDestination.chatSearch(roomID: roomA.rawValue))
         #expect(navigation.path.count == 3)
 
         // 展开到内屏横屏分栏：左栏高亮 roomA，右栏详情子栈完整保留 2 层（设置 -> 聊天记录搜索）

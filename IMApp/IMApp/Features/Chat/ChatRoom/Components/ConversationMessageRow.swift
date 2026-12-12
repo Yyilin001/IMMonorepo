@@ -7,9 +7,9 @@ import AVKit
 import UniformTypeIdentifiers
 
 struct ConversationMessageRow: View {
-    @State private var userProfile: UserProfileTarget?
     @Bindable var store: ConversationDetailStore
     let message: ConversationMessageItem
+    let showProfile: (ProfileViewLookupKey) -> Void
     let beginEditing: () -> Void
     let showReadReceipts: () -> Void
     let beginForward: () -> Void
@@ -18,7 +18,7 @@ struct ConversationMessageRow: View {
         HStack(alignment: .top, spacing: 8) {
             if message.isOutgoing { Spacer(minLength: 44) }
             if !message.isOutgoing, let key = store.authorPresentationKey(for: message) {
-                Button { userProfile = .init(key: key) } label: {
+                Button { showProfile(key) } label: {
                     AuthorizedAvatarView(key: store.avatarKey(forAuthor: key), size: 40)
                         .frame(minWidth: 44, minHeight: 44)
                 }.buttonStyle(.plain)
@@ -28,14 +28,30 @@ struct ConversationMessageRow: View {
             }
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
                 if !message.isOutgoing, store.isGroupConversation, let key = store.authorPresentationKey(for: message) {
-                    AuthorizedProfileNameView(key: key)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .padding(.leading, 12)
+                    Button { showProfile(key) } label: {
+                        AuthorizedProfileNameView(key: key)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.leading, 12)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .allowsHitTesting(!store.isSelectingMessagesForForward)
+                    .accessibilityIdentifier("im.message.author-name.\(message.id)")
                 }
                 ConversationMessageBubble(store: store, message: message, beginEditing: beginEditing, showReadReceipts: showReadReceipts, beginForward: beginForward)
             }
             if message.isOutgoing {
-                OwnMessageAvatar(key: store.ownAvatarKey)
+                if let key = store.ownAvatarKey {
+                    Button { showProfile(key) } label: {
+                        OwnMessageAvatar(key: key)
+                    }
+                    .buttonStyle(.plain)
+                    .allowsHitTesting(!store.isSelectingMessagesForForward)
+                    .accessibilityLabel("查看我的资料")
+                    .accessibilityIdentifier("im.message.own-profile.\(message.id)")
+                } else {
+                    OwnMessageAvatar(key: nil)
+                }
             } else {
                 Spacer(minLength: 44)
             }
@@ -55,7 +71,6 @@ struct ConversationMessageRow: View {
         .onTapGesture {
             if store.isSelectingMessagesForForward { store.toggleForwardSelection(for: message) }
         }
-        .userProfileSheet(item: $userProfile)
         // VoiceOver message operations belong to the whole row, whose target
         // includes the complete bubble and surrounding touch area. Attaching
         // them to the bubble lets a one-character Text inherit actionable

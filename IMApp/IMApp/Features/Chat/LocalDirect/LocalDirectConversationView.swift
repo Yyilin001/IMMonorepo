@@ -103,22 +103,18 @@ final class LocalDirectConversationStore {
 struct LocalDirectConversationView: View {
     let store: LocalDirectConversationStore
     let conversations: ConversationListStore
-    let groupInvitations: GroupInvitationStore?
     @Environment(\.userInteractionContext) private var context
 
-    init(store: LocalDirectConversationStore, conversations: ConversationListStore,
-         groupInvitations: GroupInvitationStore?) {
+    init(store: LocalDirectConversationStore, conversations: ConversationListStore) {
         self.store = store
         self.conversations = conversations
-        self.groupInvitations = groupInvitations
     }
 
     var body: some View {
         @Bindable var store = store
         Group {
             if let detail = store.detail {
-                ConversationDetailView(store: detail,
-                    groupInvitationStore: groupInvitations)
+                ConversationDetailView(store: detail)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {

@@ -28,8 +28,7 @@ struct HostedConversationDetailView: View {
             if let store {
                 ConversationDetailView(
                     store: store,
-                    initiallyFocusedMessageID: route.messageID?.rawValue,
-                    groupInvitationStore: dependencies.groupInvitationStore)
+                    initiallyFocusedMessageID: route.messageID?.rawValue)
                     .id(store.roomID)
             } else {
                 ProgressView("正在加载消息…")
@@ -75,8 +74,7 @@ struct HostedLocalDirectConversationView: View {
             if let store {
                 LocalDirectConversationView(
                     store: store,
-                    conversations: dependencies.conversationStore,
-                    groupInvitations: dependencies.groupInvitationStore
+                    conversations: dependencies.conversationStore
                 )
                 .id(store.operationID)
             } else {
@@ -134,11 +132,49 @@ struct HostedConversationRoomMessageSearchView: View {
     }
 }
 
+/// Registered at the stack root, including while the chat itself is still loading.
+private struct ConversationSecondaryPage<Content: View>: View {
+    let dependencies: ConversationNavigationDependencies
+    let roomID: String
+    @ViewBuilder let page: (ConversationDetailStore, RootNavigationStore?) -> Content
+    @Environment(\.userInteractionContext) private var context
+    @State private var restoredStore: ConversationDetailStore?
+
+    var body: some View {
+        let navigation = dependencies.navigation ?? context?.navigation
+        Group {
+            if let store = navigation?.openRoom(roomID) ?? restoredStore {
+                page(store, navigation)
+            } else {
+                ProgressView().task {
+                    restoredStore = dependencies.conversationStore.detailStore(for: roomID)
+                }
+            }
+        }
+    }
+}
+
 private struct ConversationDestinations: ViewModifier {
     let dependencies: ConversationNavigationDependencies
 
     func body(content: Content) -> some View {
         content
+            .navigationDestination(for: ConversationDetailDestination.self) { destination in
+                switch destination {
+                case .profile(let key):
+                    UserProfileSheet(key: key, usesNavigationStack: false)
+                case .settings(let roomID):
+                    ConversationSecondaryPage(dependencies: dependencies, roomID: roomID) { store, _ in
+                        ConversationSettingsView(store: store, groupInvitationStore: dependencies.groupInvitationStore)
+                    }.id(destination)
+                case .chatSearch(let roomID):
+                    ConversationSecondaryPage(dependencies: dependencies, roomID: roomID) { store, navigation in
+                        ConversationChatSearchView(detailStore: store) { hit in
+                            navigation?.returnToMessage(hit.messageID.rawValue, in: roomID)
+                        }
+                    }.id(destination)
+                }
+            }
             .navigationDestination(for: ConversationRoute.self) { route in
                 HostedConversationDetailView(dependencies: dependencies, route: route)
             }

@@ -9,6 +9,47 @@ import UIKit
 
 @MainActor
 struct ConversationStoreTests {
+    @Test("聊天内容尚未挂载时，根导航栈也能直接解析设置和资料页面")
+    func chatDestinationsRegisteredBeforeRoomLoads() async throws {
+        let navigation = RootNavigationStore()
+        let list = makeConversationListStore(dataSource: ConversationDataSourceFake(summaries: [], messages: []),
+                                             userID: UserID(uuid: UUID()).rawValue)
+        let room = list.detailStore(for: RoomID(uuid: UUID()).rawValue)
+        let host = UIHostingController(rootView: NavigationStack(path: navigation.pathBinding) {
+            Text("Root").conversationDestinations(.init(conversationStore: list, groupInvitationStore: nil, navigation: navigation))
+        })
+        let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func stack(_ controller: UIViewController) -> UINavigationController? {
+            if let nav = controller as? UINavigationController { return nav }
+            for child in controller.children {
+                if let nav = stack(child) { return nav }
+            }
+            return nil
+        }
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        let nav = try #require(stack(host))
+        func check(_ title: String, depth: Int) async throws {
+            for _ in 0..<40 {
+                if nav.topViewController?.navigationItem.title == title, nav.transitionCoordinator == nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(nav.topViewController?.navigationItem.title == title)
+            #expect(nav.viewControllers.count == depth)
+            #expect(host.presentedViewController == nil)
+        }
+        navigation.showSettings(for: room)
+        #expect(navigation.openRoom(room.roomID) === room)
+        try await check("会话设置", depth: 2)
+        navigation.push(ConversationDetailDestination.profile(.init(userID: UserID(uuid: UUID()), context: .directConversation)))
+        try await check("用户资料", depth: 3)
+        navigation.popLast()
+        try await check("会话设置", depth: 2)
+    }
+
     @Test func confirmedOutgoingImageRendersPendingPixelsBeforeDownload() throws {
         let store = ConversationDetailStore(environment: .init(userID: UserID(uuid: UUID()).rawValue,
             projections: .init(dataSource: ConversationDataSourceFake(summaries: [], messages: []))),

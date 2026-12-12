@@ -9,7 +9,6 @@ struct ConversationSettingsView: View {
     var groupInvitationStore: GroupInvitationStore? = nil
     @Environment(\.userInteractionContext) private var context
     @State private var avatarPageID = UUID()
-    @State private var profile: UserProfileTarget?
     @State private var presentedSheet: PresentedSheet?
     @State private var isUpdating = false
     @State private var lastItem: ConversationListItem?
@@ -41,7 +40,7 @@ struct ConversationSettingsView: View {
                 Section("聊天内容") {
                     if let navigation = context?.navigation {
                         Button {
-                            navigation.push(ConversationDetailDestination.chatSearch)
+                            navigation.push(ConversationDetailDestination.chatSearch(roomID: store.roomID))
                         } label: {
                             HStack {
                                 rowLabel("搜索聊天记录", symbol: "magnifyingglass", color: .indigo)
@@ -55,7 +54,7 @@ struct ConversationSettingsView: View {
                         .buttonStyle(PlatformListRowButtonStyle())
                         .accessibilityIdentifier("im.message.search.current-room")
                     } else {
-                        NavigationLink(value: ConversationDetailDestination.chatSearch) {
+                        NavigationLink(value: ConversationDetailDestination.chatSearch(roomID: store.roomID)) {
                             rowLabel("搜索聊天记录", symbol: "magnifyingglass", color: .indigo)
                         }
                         .accessibilityIdentifier("im.message.search.current-room")
@@ -107,7 +106,6 @@ struct ConversationSettingsView: View {
         .navigationTitle(store.isGroupConversation ? "群聊设置" : "会话设置")
         .platformInlineNavigationTitle()
         .accessibilityIdentifier("im.chat-settings")
-        .userProfileSheet(item: $profile)
         .sheet(item: $presentedSheet) { sheet in
             Group {
                 switch sheet {
@@ -136,7 +134,7 @@ struct ConversationSettingsView: View {
     @ViewBuilder private var identitySection: some View {
         if let peerKey = store.presentationKey {
             Section {
-                Button { profile = .init(key: peerKey) } label: {
+                Button { context?.navigation.push(ConversationDetailDestination.profile(peerKey)) } label: {
                     ProfilePresentationView(key: peerKey, size: 52) { profile in
                         HStack(spacing: 12) {
                             ProfileAvatar(user: profile, size: 52)
