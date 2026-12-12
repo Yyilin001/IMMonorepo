@@ -51,14 +51,84 @@ struct AvatarPlaceholder: View {
 
 struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
     func makeBody(configuration: Configuration) -> some View {
+        let minHeight: CGFloat = 50
+        let cornerRadius: CGFloat = 16
         configuration.label
             .font(.body.weight(.semibold))
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(isEnabled ? VisualStyle.outgoing : Color.secondary.opacity(0.35),
-                        in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .background(
+                isEnabled
+                    ? VisualStyle.outgoing.opacity(isHovering ? 0.90 : 1.0)
+                    : Color.secondary.opacity(0.35),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .opacity(configuration.isPressed ? 0.8 : 1)
+            .onHover { isHovering = $0 }
+    }
+}
+
+/// 跨平台列表/表单整行按钮样式：消除 macOS 默认的灰色立体 Push Button 边框，
+/// 保持与 iOS 及 macOS 系统设置一致的齐边行布局与柔和反馈。
+struct PlatformListRowButtonStyle: ButtonStyle {
+    @State private var isHovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .opacity(configuration.isPressed ? 0.68 : (isHovering ? 0.84 : 1.0))
+            .onHover { isHovering = $0 }
+            #else
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            #endif
+    }
+}
+
+/// 列表/表单内危险操作整行按钮（如退出登录、退出设备）：与 iOS 一致的无边框红色整行样式。
+struct PlatformDestructiveRowButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isEnabled ? Color.red : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .opacity(configuration.isPressed ? 0.68 : (isHovering && isEnabled ? 0.82 : 1.0))
+            .onHover { isHovering = $0 }
+            #else
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            #endif
+    }
+}
+
+/// 桌面端友好图标按钮样式：无系统方框边框，悬停时呈现轻柔圆形高亮。
+struct PlatformIconButtonStyle: ButtonStyle {
+    var size: CGFloat = 34
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: size, height: size)
+            .background(
+                Circle()
+                    .fill(
+                        configuration.isPressed
+                            ? Color.primary.opacity(0.14)
+                            : (isHovering && isEnabled ? Color.primary.opacity(0.08) : Color.clear)
+                    )
+            )
+            .contentShape(Circle())
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { isHovering = $0 }
     }
 }
 
@@ -75,6 +145,7 @@ private struct GroupedPageSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
             .platformGroupedListStyle()
+            .platformGroupedFormStyle()
             .scrollContentBackground(.hidden)
             .background(PlatformSystemColors.systemGroupedBackground)
             .tint(VisualStyle.accent)
@@ -83,9 +154,17 @@ private struct GroupedPageSurface: ViewModifier {
 
 private struct InputSurface: ViewModifier {
     func body(content: Content) -> some View {
-        content.padding(16).frame(minHeight: 54)
-            .background(VisualStyle.surface, in: RoundedRectangle(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(VisualStyle.separator) }
+        content
+            #if os(macOS)
+            .textFieldStyle(.plain)
+            #endif
+            .padding(14)
+            .frame(minHeight: 50)
+            .background(VisualStyle.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(VisualStyle.separator)
+            }
     }
 }
 

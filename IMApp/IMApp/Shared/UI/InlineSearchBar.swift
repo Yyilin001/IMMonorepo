@@ -17,7 +17,7 @@ struct InlineSearchBar: View {
         #if canImport(UIKit)
         Color(uiColor: .secondarySystemFill)
         #else
-        Color.primary.opacity(0.07)
+        PlatformSystemColors.adaptiveRGB(light: 0xE8E8ED, dark: 0x2C2C2E)
         #endif
     }
 
@@ -85,5 +85,20 @@ struct InlineSearchBar: View {
                 isActive?.wrappedValue = false
             }
         }
+        #if os(macOS)
+        .onKeyPress(.escape) {
+            guard showsCancelButton else { return .ignored }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                text = ""
+                isActive?.wrappedValue = false
+                isFocused = false
+            }
+            return .handled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .imFocusInlineSearch)) { _ in
+            isFocused = true
+            isActive?.wrappedValue = true
+        }
+        #endif
     }
 }

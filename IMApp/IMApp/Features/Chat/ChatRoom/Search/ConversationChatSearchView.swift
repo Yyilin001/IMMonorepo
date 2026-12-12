@@ -1175,7 +1175,7 @@ private struct ChatSearchSenderPickerSheet: View {
 
     var body: some View {
         NavigationStack(path: $pickerPath) {
-            List {
+            PlatformGroupedList {
                 Section {
                     Button {
                         onSelect(nil)
@@ -1190,6 +1190,7 @@ private struct ChatSearchSenderPickerSheet: View {
                             }
                         }
                     }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .accessibilityIdentifier("im.message.search.sender-picker.all")
                 }
 
@@ -1258,6 +1259,7 @@ private struct ChatSearchSenderPickerSheet: View {
                                 }
                             }
                         }
+                        .buttonStyle(PlatformListRowButtonStyle())
                         .accessibilityIdentifier("im.message.search.sender-picker.\(userID.rawValue)")
                     }
                 }
@@ -1265,6 +1267,7 @@ private struct ChatSearchSenderPickerSheet: View {
                     Button("加载更多成员") {
                         Task { await detailStore.groupManagement.loadGroupMembers(reset: false) }
                     }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .disabled(detailStore.groupManagement.isLoadingGroupMembers)
                 }
             }
@@ -1289,6 +1292,7 @@ private struct ChatSearchSenderPickerSheet: View {
                         }
                     }
                 }
+                .buttonStyle(PlatformListRowButtonStyle())
                 .accessibilityIdentifier("im.message.search.sender-picker.self")
             }
             if let peerKey = detailStore.presentationKey {
@@ -1310,6 +1314,7 @@ private struct ChatSearchSenderPickerSheet: View {
                         }
                     }
                 }
+                .buttonStyle(PlatformListRowButtonStyle())
                 .accessibilityIdentifier("im.message.search.sender-picker.peer")
             }
         }

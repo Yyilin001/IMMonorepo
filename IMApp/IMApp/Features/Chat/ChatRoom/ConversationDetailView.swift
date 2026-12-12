@@ -5,6 +5,9 @@ import Observation
 import SwiftUI
 import AVKit
 import UniformTypeIdentifiers
+#if canImport(AppKit)
+import AppKit
+#endif
 
 struct ConversationDetailView: View {
     @State private var groupCapabilityPath = NavigationPath()
@@ -60,6 +63,9 @@ struct ConversationDetailView: View {
     @State private var showsMentionInput = false
     @State private var followsOwnSend = false
     @State private var latestScrollRequest = 0
+    #if os(macOS)
+    @State private var isDropTargeted = false
+    #endif
     private let initiallyFocusedMessageID: String?
     private let groupInvitationStore: GroupInvitationStore?
 
@@ -278,7 +284,11 @@ struct ConversationDetailView: View {
             }
         }
         .pageSurface()
+        #if os(macOS)
+        .navigationTitle(store.presentationKey != nil || store.isGroupConversation ? "" : "会话")
+        #else
         .navigationTitle(store.isGroupConversation ? store.title : "会话")
+        #endif
         .platformInlineNavigationTitle()
         .navigationDestination(for: ConversationDetailDestination.self) { destination in
             switch destination {
@@ -322,45 +332,52 @@ struct ConversationDetailView: View {
         .platformInlineNavigationTitle()
         .toolbar { conversationToolbar }
         .sheet(item: presentedSheetBinding) { presented in
-            switch presented {
-            case .detail(let sheet):
-                switch sheet {
-                case .groupReadReceipts(let message):
-                    GroupReadReceiptsSheet(store: store.groupReadReceipts, message: message)
-                case .edit(let message):
-                    MessageEditSheet(store: store, message: message)
-                case .forward:
-                    ForwardMessagesSheet(store: store)
-                case .groupAnnouncement:
-                    GroupAnnouncementSheet(store: store.groupManagement)
-                }
-            case .groupCapability(let proposal):
-                NavigationStack(path: $groupCapabilityPath) {
-                    Form {
-                        Section("重新确认群操作") {
-                            Text(groupCapabilityTitle(proposal.action))
-                            switch proposal.action {
-                            case .pin(_,let desired,_): Text(desired ? "将这条消息置顶" : "取消这条消息的置顶")
-                            case .announcement(let body,_): Text(body)
-                            case .rolePermissions(let role,let permissions,_):
-                                Text(role == .admin ? "角色：管理员" : "角色：普通成员")
-                                Text(permissions.isEmpty ? "不授予上述群权限" : permissions.map(\.title).sorted().joined(separator:"、"))
-                            case .transferOwnership(let target,_):
-                                Text("转让群主后，你将成为普通成员。接任成员：")
-                                if let key = store.groupManagement.groupPresentationKey(for: target) { AuthorizedProfileNameView(key: key) }
-                            case .dissolve: Text("所有成员都将退出群聊，解散后无法恢复。")
-                            case .memberRole(_,let role,_): Text(role == .admin ? "将原目标成员设为管理员" : "将原目标成员设为普通成员")
+            Group {
+                switch presented {
+                case .detail(let sheet):
+                    switch sheet {
+                    case .groupReadReceipts(let message):
+                        GroupReadReceiptsSheet(store: store.groupReadReceipts, message: message)
+                    case .edit(let message):
+                        MessageEditSheet(store: store, message: message)
+                    case .forward:
+                        ForwardMessagesSheet(store: store)
+                    case .groupAnnouncement:
+                        GroupAnnouncementSheet(store: store.groupManagement)
+                    }
+                case .groupCapability(let proposal):
+                    NavigationStack(path: $groupCapabilityPath) {
+                        Form {
+                            Section("重新确认群操作") {
+                                Text(groupCapabilityTitle(proposal.action))
+                                switch proposal.action {
+                                case .pin(_,let desired,_): Text(desired ? "将这条消息置顶" : "取消这条消息的置顶")
+                                case .announcement(let body,_): Text(body)
+                                case .rolePermissions(let role,let permissions,_):
+                                    Text(role == .admin ? "角色：管理员" : "角色：普通成员")
+                                    Text(permissions.isEmpty ? "不授予上述群权限" : permissions.map(\.title).sorted().joined(separator:"、"))
+                                case .transferOwnership(let target,_):
+                                    Text("转让群主后，你将成为普通成员。接任成员：")
+                                    if let key = store.groupManagement.groupPresentationKey(for: target) { AuthorizedProfileNameView(key: key) }
+                                case .dissolve: Text("所有成员都将退出群聊，解散后无法恢复。")
+                                case .memberRole(_,let role,_): Text(role == .admin ? "将原目标成员设为管理员" : "将原目标成员设为普通成员")
+                                }
+                                Text("请确认操作内容，提交后将在后台处理。")
+                                    .font(.footnote).foregroundStyle(.secondary)
                             }
-                            Text("请确认操作内容，提交后将在后台处理。")
-                                .font(.footnote).foregroundStyle(.secondary)
+                            Button("确认提交") { Task { await store.groupManagement.confirmGroupCapability(proposal) } }
+                                .buttonStyle(PrimaryButtonStyle())
+                            Button("返回",role:.cancel) { store.groupManagement.groupCapabilityReconfirmation=nil }
+                                .buttonStyle(PlatformListRowButtonStyle())
                         }
-                        Button("确认提交") { Task { await store.groupManagement.confirmGroupCapability(proposal) } }
-                        Button("返回",role:.cancel) { store.groupManagement.groupCapabilityReconfirmation=nil }
-                    }.navigationTitle("确认群操作")
+                        .groupedPageSurface()
+                        .navigationTitle("确认群操作")
+                    }
+                case .userProfile(let target):
+                    UserProfileSheet(key: target.key)
                 }
-            case .userProfile(let target):
-                UserProfileSheet(key: target.key)
             }
+            .platformSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 460, idealHeight: 560)
         }
         .task(id: store.presentationKey) {
             guard let key = store.presentationKey else { return }
@@ -457,6 +474,27 @@ struct ConversationDetailView: View {
                 focusedMessageID = next
             }
         }
+        #if os(macOS)
+        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
+            handleMacAttachmentDrop(providers)
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        Label("松开以添加为消息附件", systemImage: "arrow.down.doc.fill")
+                            .font(.headline)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .padding(16)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
     }
 
     private func focusMessageAndReturn(_ messageID: String) {
@@ -733,6 +771,8 @@ struct ConversationDetailView: View {
                         .lineLimit(1)
                     Spacer()
                     Button("取消") { composer.cancelReply() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                         .accessibilityIdentifier("im.message.reply.cancel")
                 }
                 .font(.subheadline)
@@ -749,10 +789,19 @@ struct ConversationDetailView: View {
                     text: $composer.draft,
                     placeholder: "发送消息…",
                     accessibilityLabel: "消息内容",
-                    accessibilityHint: "输入要发送的消息"
+                    accessibilityHint: "输入要发送的消息",
+                    onSubmit: {
+                        if canSendDraft { sendFromComposer() }
+                    }
                 )
                 .disabled(composer.canSendInDirectConversation == false || store.directAccountKind == .system)
                 .onChange(of: composer.draft) { _, draft in store.liveActivity.updateTyping(for: draft) }
+                #if os(macOS)
+                .onKeyPress(characters: CharacterSet(charactersIn: "vV")) { press in
+                    guard press.modifiers.contains(.command) else { return .ignored }
+                    return handleMacClipboardImagePaste() ? .handled : .ignored
+                }
+                #endif
                 .accessibilityIdentifier("im.message.draft")
             }
         }
@@ -780,6 +829,74 @@ struct ConversationDetailView: View {
         }
         .frame(width: 44, height: 44)
     }
+
+    #if os(macOS)
+    private func handleMacAttachmentDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !isImportingPhotos, store.composer.canAddAttachment, store.directAccountKind != .system else { return false }
+        let items = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        guard !items.isEmpty else { return false }
+        isImportingPhotos = true
+        Task { @MainActor [composer = store.composer] in
+            defer { isImportingPhotos = false }
+            // 草稿一次只接收一个导入任务，按拖入顺序逐个完成暂存。
+            for provider in items {
+                guard !Task.isCancelled, composer.canAddAttachment else { break }
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    let data: Data? = await withCheckedContinuation { continuation in
+                        _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                            continuation.resume(returning: data)
+                        }
+                    }
+                    guard let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else { continue }
+                    await composer.stageAttachment(from: url)
+                } else {
+                    let image: PhotoLibraryImage? = await withCheckedContinuation { continuation in
+                        _ = provider.loadTransferable(type: PhotoLibraryImage.self) { result in
+                            continuation.resume(returning: try? result.get())
+                        }
+                    }
+                    if let image { await composer.stageAttachment(photo: image.content) }
+                }
+            }
+        }
+        return true
+    }
+
+    private func handleMacClipboardImagePaste() -> Bool {
+        guard !isImportingPhotos, store.composer.canAddAttachment, store.directAccountKind != .system else { return false }
+        let pasteboard = NSPasteboard.general
+        // 若剪贴板含纯文本，交给系统输入框执行常规文本粘贴，不拦截。
+        if let text = pasteboard.string(forType: .string), !text.isEmpty {
+            return false
+        }
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let first = urls.first {
+            Task { @MainActor in
+                await store.composer.stageAttachment(from: first)
+            }
+            return true
+        }
+        if let image = NSImage(pasteboard: pasteboard),
+           let normalized = Self.normalizeMacPastedImage(image) {
+            Task { @MainActor in
+                await store.composer.stageAttachment(photo: normalized)
+            }
+            return true
+        }
+        return false
+    }
+
+    private static func normalizeMacPastedImage(_ image: NSImage) -> NormalizedPhoto? {
+        guard let cgImage = image.cgImageCompat,
+              let data = image.jpegDataCompat(compressionQuality: 0.86),
+              !data.isEmpty else { return nil }
+        let dims = try? LocalResourceImageDimensions(width: cgImage.width, height: cgImage.height)
+        return NormalizedPhoto(data: data, format: .jpeg, imageDimensions: dims)
+    }
+    #endif
 
     private func stageSelectedMedia(_ media: PhotoLibraryMediaItem) async {
         switch media {

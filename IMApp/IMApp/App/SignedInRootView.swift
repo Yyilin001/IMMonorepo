@@ -212,25 +212,29 @@ struct SignedInRootView: View {
         #if DEBUG
         .sheet(isPresented: $isShowingSimulatorSheet) {
                 ConversationSimulationSheet(simulator: conversationSimulator, store: conversationStore)
+                    .platformSheetFrame(minWidth: 440, idealWidth: 480, minHeight: 420, idealHeight: 500)
             }
         #endif
             .sheet(item: presentedSheetBinding) { sheet in
-                switch sheet {
-                case .joinGroup:
-                    if let groupInvitationStore { GroupJoinSheet(store: groupInvitationStore) }
-                case .publicIdentity:
-                    if let publicIdentitySettingsStore {
-                        NavigationStack(path: $publicIdentityPath) {
-                            PublicIdentitySettingsView(store: publicIdentitySettingsStore)
-                                .toolbar {
-                                    ToolbarItem(placement: .confirmationAction) {
-                                        Button("完成") { isPresentingPublicIdentity = false }
-                                            .accessibilityIdentifier("im.identity.done")
+                Group {
+                    switch sheet {
+                    case .joinGroup:
+                        if let groupInvitationStore { GroupJoinSheet(store: groupInvitationStore) }
+                    case .publicIdentity:
+                        if let publicIdentitySettingsStore {
+                            NavigationStack(path: $publicIdentityPath) {
+                                PublicIdentitySettingsView(store: publicIdentitySettingsStore)
+                                    .toolbar {
+                                        ToolbarItem(placement: .confirmationAction) {
+                                            Button("完成") { isPresentingPublicIdentity = false }
+                                                .accessibilityIdentifier("im.identity.done")
+                                        }
                                     }
-                                }
+                            }
                         }
                     }
                 }
+                .platformSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 460, idealHeight: 560)
             }
             .task { await publicIdentitySettingsStore?.load() }
             .task(id: ObjectIdentifier(contactsStore)) { await contactsStore.observeProjectionChanges() }
@@ -424,6 +428,14 @@ struct SignedInRootView: View {
         }
     }
 
+    private var connectionStatusNavigationTitle: String? {
+        #if os(macOS)
+        nil
+        #else
+        conversationStore.isShowingArchived ? "隐藏的聊天" : "消息"
+        #endif
+    }
+
     @ToolbarContentBuilder
     private var primaryToolbarContent: some ToolbarContent {
         #if DEBUG
@@ -443,7 +455,7 @@ struct SignedInRootView: View {
                         accountWorkPaused: appStore.accountWorkPaused,
                         isResumingAccountWork: appStore.isResumingAccountWork
                     ),
-                    navigationTitle: conversationStore.isShowingArchived ? "隐藏的聊天" : "消息",
+                    navigationTitle: connectionStatusNavigationTitle,
                     onResume: { Task { await appStore.resumeAccountWork() } }
                 )
             }

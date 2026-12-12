@@ -131,7 +131,6 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(24)
                 } else {
-                    #if os(iOS)
                     NativeChatTimelineView(
                         rowIDs: model.rowIDs,
                         roomID: roomID,
@@ -150,26 +149,13 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
                         header: header,
                         row: row
                     )
+                    #if os(iOS)
                     .ignoresSafeArea(.container, edges: .vertical)
-                    .accessibilityIdentifier("im.message.list")
                     #else
-                    NativeChatTimelineView(
-                        rowIDs: model.rowIDs,
-                        model: model,
-                        historical: historical,
-                        focusedMessageID: $focusedMessageID,
-                        ownSendScrollRequest: ownSendScrollRequest,
-                        latestRequest: latestRequest,
-                        canLoadOlder: canLoadOlder,
-                        canLoadNewer: canLoadNewer,
-                        historyRequest: $historyRequest,
-                        newerHistoryRequest: $newerHistoryRequest,
-                        header: header,
-                        row: row
-                    )
+                    .ignoresSafeArea(.container, edges: .bottom)
                     .floatingComposerScrollEdge()
-                    .accessibilityIdentifier("im.message.list")
                     #endif
+                    .accessibilityIdentifier("im.message.list")
                 }
             } else {
                 Color.clear
@@ -701,7 +687,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
 
 #elseif canImport(AppKit)
 
-private final class HostingTableCellView<Content: View>: NSTableCellView {
+private final class TimelineHostingTableCellView<Content: View>: NSTableCellView {
     private var hostingView: NSHostingView<Content>?
 
     func configure(rootView: Content) {
@@ -724,6 +710,9 @@ private final class HostingTableCellView<Content: View>: NSTableCellView {
 
 private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresentable {
     let rowIDs: [String]
+    let roomID: String
+    let revision: UInt64
+    @Binding var visibleMessage: VisibleConversationMessage?
     let model: MessageTimelinePresentation
     let historical: Bool
     @Binding var focusedMessageID: String?
@@ -733,6 +722,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
     let canLoadNewer: Bool
     @Binding var historyRequest: Int
     @Binding var newerHistoryRequest: Int
+    let composerHeight: CGFloat
     let header: Header
     let row: (MessageTimelineRow) -> Row
 
@@ -746,14 +736,19 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: composerHeight, right: 0)
+        scrollView.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: composerHeight, right: 0)
 
         let tableView = NSTableView()
         tableView.headerView = nil
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
         tableView.intercellSpacing = .zero
+        tableView.rowHeight = 68
         tableView.usesAutomaticRowHeights = true
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.postsFrameChangedNotifications = true
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("timeline"))
         column.resizingMask = .autoresizingMask
@@ -764,12 +759,18 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
 
         scrollView.documentView = tableView
         scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
 
         context.coordinator.attach(scrollView: scrollView, tableView: tableView)
         return scrollView
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
+        if abs(nsView.contentInsets.bottom - composerHeight) > 0.5 {
+            nsView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: composerHeight, right: 0)
+            nsView.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: composerHeight, right: 0)
+            context.coordinator.handleLayoutMetricsChanged()
+        }
         context.coordinator.update(parent: self)
     }
 
@@ -789,13 +790,18 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
         private var displayedRowIDs: [String] = []
         private var hasCompletedInitialScroll = false
         private var followsTail = true
+        private var isLiveScrolling = false
         private var suppressScrollCallbacks = false
+        private var isAdjustingLayout = false
+        private var lastObservedOriginY: CGFloat = 0
         private var lastLatestRequest = 0
         private var lastOwnSendScrollRequest = 0
         private var lastFocusedRowID: String?
         private var didTriggerNearTop = false
         private var didTriggerNearBottom = false
-        private var boundsObserver: NSObjectProtocol?
+        private var observers: [NSObjectProtocol] = []
+        private var deferredBottomTask: Task<Void, Never>?
+        private var visibilityUpdate: Task<Void, Never>?
 
         init(parent: NativeChatTimelineView) {
             self.parent = parent
@@ -807,32 +813,109 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
         func attach(scrollView: NSScrollView, tableView: NSTableView) {
             self.scrollView = scrollView
             self.tableView = tableView
-            boundsObserver = NotificationCenter.default.addObserver(
+            let nc = NotificationCenter.default
+
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didEndSheetNotification] {
+                observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.scheduleVisibilityUpdate() }
+                })
+            }
+
+            observers.append(nc.addObserver(
                 forName: NSView.boundsDidChangeNotification,
                 object: scrollView.contentView,
                 queue: .main
             ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.handleScrollBoundsChanged()
-                }
-            }
+                Task { @MainActor in self?.handleScrollBoundsChanged() }
+            })
+
+            observers.append(nc.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.handleLayoutMetricsChanged() }
+            })
+
+            observers.append(nc.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: tableView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.handleLayoutMetricsChanged() }
+            })
+
+            observers.append(nc.addObserver(
+                forName: NSScrollView.willStartLiveScrollNotification,
+                object: scrollView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.handleLiveScrollStarted() }
+            })
+
+            observers.append(nc.addObserver(
+                forName: NSScrollView.didEndLiveScrollNotification,
+                object: scrollView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.handleLiveScrollEnded() }
+            })
         }
 
         func detach() {
-            if let boundsObserver {
-                NotificationCenter.default.removeObserver(boundsObserver)
-                self.boundsObserver = nil
+            deferredBottomTask?.cancel()
+            deferredBottomTask = nil
+            visibilityUpdate?.cancel()
+            visibilityUpdate = nil
+            let nc = NotificationCenter.default
+            for observer in observers {
+                nc.removeObserver(observer)
             }
+            observers.removeAll()
             tableView?.dataSource = nil
             tableView?.delegate = nil
             tableView = nil
             scrollView = nil
         }
 
+        // 布局和锚点恢复后再取可见行，跳过表头、输入栏遮挡的行和待发送消息。
+        private func scheduleVisibilityUpdate() {
+            guard visibilityUpdate == nil, tableView != nil else { return }
+            visibilityUpdate = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.visibilityUpdate = nil
+                let visible = self.lastVisibleMessage()
+                if self.parent.visibleMessage != visible { self.parent.visibleMessage = visible }
+            }
+        }
+
+        private func lastVisibleMessage() -> VisibleConversationMessage? {
+            guard hasCompletedInitialScroll, let scrollView, let tableView,
+                  let window = tableView.window, window.isKeyWindow, window.attachedSheet == nil else { return nil }
+            let clip = scrollView.contentView
+            var bounds = clip.bounds
+            bounds.origin.y += scrollView.contentInsets.top
+            bounds.size.height -= scrollView.contentInsets.top + scrollView.contentInsets.bottom
+            guard bounds.size.height > 0 else { return nil }
+            let viewport = tableView.convert(bounds, from: clip).intersection(tableView.visibleRect)
+            guard !viewport.isEmpty, let rows = Range(tableView.rows(in: viewport)) else { return nil }
+            for row in rows.reversed() where row > 0 {
+                let index = row - 1
+                let rect = tableView.rect(ofRow: row)
+                guard rect.height > 0, rect.intersection(viewport).height >= min(24, rect.height),
+                      displayedRowIDs.indices.contains(index), parent.model.rows.indices.contains(index),
+                      parent.model.rows[index].id == displayedRowIDs[index],
+                      case .committed(.message(let message, _)) = parent.model.rows[index] else { continue }
+                return .init(roomID: parent.roomID, timelineRevision: parent.revision, messageID: message.id)
+            }
+            return nil
+        }
+
         func update(parent: NativeChatTimelineView) {
             self.parent = parent
             guard let scrollView, let tableView else { return }
 
+            defer { scheduleVisibilityUpdate() }
             let nextRowIDs = parent.rowIDs
             let structuralUpdate = ChatTimelineStructuralUpdate.classify(
                 previous: displayedRowIDs,
@@ -847,11 +930,13 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
                 lastLatestRequest = parent.latestRequest
                 followsTail = true
                 scrollToBottom(scrollView: scrollView, tableView: tableView)
+                scheduleDeferredBottomAlignment()
             } else if parent.ownSendScrollRequest != lastOwnSendScrollRequest {
                 lastOwnSendScrollRequest = parent.ownSendScrollRequest
                 if !parent.historical {
                     followsTail = true
                     scrollToBottom(scrollView: scrollView, tableView: tableView)
+                    scheduleDeferredBottomAlignment()
                 }
             }
 
@@ -861,9 +946,77 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
             {
                 lastFocusedRowID = targetRowID
                 followsTail = false
-                tableView.scrollRowToVisible(idx + 1)
+                scrollToMessage(at: idx, scrollView: scrollView, tableView: tableView)
             } else if parent.focusedMessageID == nil {
                 lastFocusedRowID = nil
+            }
+        }
+
+        private func handleLiveScrollStarted() {
+            isLiveScrolling = true
+            followsTail = false
+            deferredBottomTask?.cancel()
+            deferredBottomTask = nil
+            if parent.focusedMessageID != nil {
+                parent.focusedMessageID = nil
+            }
+        }
+
+        private func handleLiveScrollEnded() {
+            isLiveScrolling = false
+            guard let scrollView, let tableView, hasCompletedInitialScroll else { return }
+            scheduleVisibilityUpdate()
+            followsTail = distanceFromBottom(scrollView: scrollView, tableView: tableView) <= 20 && !parent.historical
+        }
+
+        func handleLayoutMetricsChanged() {
+            guard !suppressScrollCallbacks, !isAdjustingLayout,
+                  let scrollView, let tableView,
+                  scrollView.contentView.bounds.height > 1,
+                  !displayedRowIDs.isEmpty else { return }
+
+            isAdjustingLayout = true
+            defer {
+                isAdjustingLayout = false
+                scheduleVisibilityUpdate()
+            }
+
+            if !hasCompletedInitialScroll {
+                hasCompletedInitialScroll = true
+                if let targetRowID = resolvedFocusRowID(for: parent.focusedMessageID, in: parent.model.rows),
+                   let idx = displayedRowIDs.firstIndex(of: targetRowID)
+                {
+                    lastFocusedRowID = targetRowID
+                    followsTail = false
+                    scrollToMessage(at: idx, scrollView: scrollView, tableView: tableView)
+                } else if !parent.historical {
+                    followsTail = true
+                    scrollToBottom(scrollView: scrollView, tableView: tableView)
+                    scheduleDeferredBottomAlignment()
+                }
+            } else if followsTail && !isLiveScrolling && !parent.historical && parent.focusedMessageID == nil,
+                      distanceFromBottom(scrollView: scrollView, tableView: tableView) > 1
+            {
+                scrollToBottom(scrollView: scrollView, tableView: tableView)
+            }
+        }
+
+        /// `NSTableView.usesAutomaticRowHeights` 搭配 `NSHostingView` 会在首次滚动后异步完成末尾行高测量；
+        /// 在非用户滚动且仍锁定尾部时，于下一布局轮次再补对齐一次，确保彻底落到底部。
+        private func scheduleDeferredBottomAlignment() {
+            deferredBottomTask?.cancel()
+            deferredBottomTask = Task { @MainActor [weak self] in
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(40))
+                guard !Task.isCancelled, let self,
+                      self.followsTail, !self.isLiveScrolling,
+                      !self.parent.historical, self.parent.focusedMessageID == nil,
+                      let scrollView = self.scrollView, let tableView = self.tableView,
+                      scrollView.contentView.bounds.height > 1 else { return }
+                if self.distanceFromBottom(scrollView: scrollView, tableView: tableView) > 1 {
+                    self.scrollToBottom(scrollView: scrollView, tableView: tableView)
+                }
+                self.scheduleVisibilityUpdate()
             }
         }
 
@@ -882,18 +1035,32 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
                 withoutScrollCallbacks {
                     tableView.reloadData()
                 }
-                if !displayedRowIDs.isEmpty {
+                if !displayedRowIDs.isEmpty && scrollView.contentView.bounds.height > 1 {
                     hasCompletedInitialScroll = true
-                    scrollToBottom(scrollView: scrollView, tableView: tableView)
+                    if let targetRowID = resolvedFocusRowID(for: parent.focusedMessageID, in: parent.model.rows),
+                       let idx = displayedRowIDs.firstIndex(of: targetRowID)
+                    {
+                        lastFocusedRowID = targetRowID
+                        followsTail = false
+                        scrollToMessage(at: idx, scrollView: scrollView, tableView: tableView)
+                    } else if !parent.historical {
+                        followsTail = true
+                        scrollToBottom(scrollView: scrollView, tableView: tableView)
+                        scheduleDeferredBottomAlignment()
+                    }
                 }
 
             case .appendBottom(let oldCount, let newCount):
                 let wasNearBottom = distanceFromBottom(scrollView: scrollView, tableView: tableView) <= 80
                 displayedRowIDs = nextRowIDs
                 let range = IndexSet(integersIn: (oldCount + 1)..<(newCount + 1))
-                tableView.insertRows(at: range, withAnimation: [])
-                if (wasNearBottom || followsTail) && !parent.historical {
+                withoutScrollCallbacks {
+                    tableView.insertRows(at: range, withAnimation: [])
+                }
+                if (wasNearBottom || followsTail) && !isLiveScrolling && !parent.historical {
+                    followsTail = true
                     scrollToBottom(scrollView: scrollView, tableView: tableView)
+                    scheduleDeferredBottomAlignment()
                 }
 
             case .prependTop:
@@ -907,8 +1074,13 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
                     tableView.layoutSubtreeIfNeeded()
                     let deltaHeight = tableView.frame.height - oldHeight
                     if deltaHeight > 0 {
-                        clipView.scroll(to: NSPoint(x: 0, y: oldOffsetY + deltaHeight))
+                        let targetY = min(
+                            max(-scrollView.contentInsets.top, oldOffsetY + deltaHeight),
+                            maxScrollOriginY(scrollView: scrollView, tableView: tableView)
+                        )
+                        clipView.scroll(to: NSPoint(x: 0, y: targetY))
                         scrollView.reflectScrolledClipView(clipView)
+                        lastObservedOriginY = clipView.bounds.origin.y
                     }
                 }
 
@@ -929,10 +1101,12 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
                     tableView.layoutSubtreeIfNeeded()
                     if let anchorID, let newIdx = displayedRowIDs.firstIndex(of: anchorID) {
                         let targetY = tableView.rect(ofRow: newIdx + 1).minY - anchorOffsetFromTop
-                        let maxY = max(0, tableView.frame.height - clipView.bounds.height)
-                        let clampedY = min(max(0, targetY), maxY)
+                        let minY = -scrollView.contentInsets.top
+                        let maxY = maxScrollOriginY(scrollView: scrollView, tableView: tableView)
+                        let clampedY = min(max(minY, targetY), maxY)
                         clipView.scroll(to: NSPoint(x: 0, y: clampedY))
                         scrollView.reflectScrolledClipView(clipView)
+                        lastObservedOriginY = clipView.bounds.origin.y
                     }
                 }
             }
@@ -944,9 +1118,34 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
             block()
         }
 
+        private func maxScrollOriginY(scrollView: NSScrollView, tableView: NSTableView) -> CGFloat {
+            let insets = scrollView.contentInsets
+            let visibleHeight = scrollView.contentView.bounds.height - insets.bottom
+            return max(-insets.top, tableView.frame.height - visibleHeight)
+        }
+
         private func distanceFromBottom(scrollView: NSScrollView, tableView: NSTableView) -> CGFloat {
-            let clipBounds = scrollView.contentView.bounds
-            return max(0, tableView.frame.height - (clipBounds.origin.y + clipBounds.height))
+            let maxY = maxScrollOriginY(scrollView: scrollView, tableView: tableView)
+            return max(0, maxY - scrollView.contentView.bounds.origin.y)
+        }
+
+        private func scrollToMessage(at itemIndex: Int, scrollView: NSScrollView, tableView: NSTableView) {
+            let targetRow = itemIndex + 1
+            guard targetRow < tableView.numberOfRows else { return }
+            withoutScrollCallbacks {
+                tableView.layoutSubtreeIfNeeded()
+                tableView.scrollRowToVisible(targetRow)
+                tableView.layoutSubtreeIfNeeded()
+                let rowRect = tableView.rect(ofRow: targetRow)
+                let clipView = scrollView.contentView
+                let visibleHeight = clipView.bounds.height - scrollView.contentInsets.bottom
+                let centeredY = rowRect.midY - visibleHeight * 0.5
+                let minY = -scrollView.contentInsets.top
+                let maxY = maxScrollOriginY(scrollView: scrollView, tableView: tableView)
+                clipView.scroll(to: NSPoint(x: 0, y: min(max(minY, centeredY), maxY)))
+                scrollView.reflectScrolledClipView(clipView)
+                lastObservedOriginY = clipView.bounds.origin.y
+            }
         }
 
         private func scrollToBottom(scrollView: NSScrollView, tableView: NSTableView) {
@@ -956,23 +1155,41 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
                 tableView.scrollRowToVisible(displayedRowIDs.count)
                 tableView.layoutSubtreeIfNeeded()
                 let clipView = scrollView.contentView
-                let maxY = max(0, tableView.frame.height - clipView.bounds.height)
+                let maxY = maxScrollOriginY(scrollView: scrollView, tableView: tableView)
                 clipView.scroll(to: NSPoint(x: 0, y: maxY))
                 scrollView.reflectScrolledClipView(clipView)
+                lastObservedOriginY = clipView.bounds.origin.y
             }
         }
 
         private func handleScrollBoundsChanged() {
             guard !suppressScrollCallbacks, hasCompletedInitialScroll,
                   let scrollView, let tableView else { return }
-            let visibleHeight = scrollView.contentView.bounds.height
-            guard visibleHeight > 0, tableView.frame.height > visibleHeight else { return }
+            scheduleVisibilityUpdate()
+            let visibleHeight = scrollView.contentView.bounds.height - scrollView.contentInsets.bottom
+            guard visibleHeight > 0 else { return }
+
+            let currentY = scrollView.contentView.bounds.origin.y
+            let scrolledUpward = currentY < lastObservedOriginY - 1
+            let scrolledDownward = currentY > lastObservedOriginY + 1
+            lastObservedOriginY = currentY
 
             let distBottom = distanceFromBottom(scrollView: scrollView, tableView: tableView)
-            let distTop = scrollView.contentView.bounds.origin.y
-            followsTail = distBottom <= 20 && !parent.historical
+            let distTop = currentY + scrollView.contentInsets.top
 
+            // 仅在用户主动滚动（触控板/鼠标滚轮/滚动条拖动）时更新 followsTail，
+            // 避免自动行高异步测量把表格撑高时误把 followsTail 置为 false。
+            if isLiveScrolling || scrolledUpward || scrolledDownward {
+                followsTail = distBottom <= 20 && !parent.historical
+                if scrolledUpward, parent.focusedMessageID != nil {
+                    parent.focusedMessageID = nil
+                }
+            }
+
+            guard tableView.frame.height > visibleHeight else { return }
+            guard isLiveScrolling || scrolledUpward || scrolledDownward else { return }
             let threshold = max(600, visibleHeight * 1.5)
+
             let nearTop = distTop <= threshold
             if nearTop && !didTriggerNearTop && parent.canLoadOlder {
                 didTriggerNearTop = true
@@ -998,9 +1215,9 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             if row == 0 {
-                let cell = (tableView.makeView(withIdentifier: Self.headerCellID, owner: self) as? HostingTableCellView<Header>)
+                let cell = (tableView.makeView(withIdentifier: Self.headerCellID, owner: self) as? TimelineHostingTableCellView<Header>)
                     ?? {
-                        let created = HostingTableCellView<Header>()
+                        let created = TimelineHostingTableCellView<Header>()
                         created.identifier = Self.headerCellID
                         return created
                     }()
@@ -1010,9 +1227,9 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
 
             let rowID = displayedRowIDs[row - 1]
             let content = ChatObservedTimelineCell(rowID: rowID, model: parent.model, row: parent.row)
-            let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? HostingTableCellView<ChatObservedTimelineCell<Row>>)
+            let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? TimelineHostingTableCellView<ChatObservedTimelineCell<Row>>)
                 ?? {
-                    let created = HostingTableCellView<ChatObservedTimelineCell<Row>>()
+                    let created = TimelineHostingTableCellView<ChatObservedTimelineCell<Row>>()
                     created.identifier = Self.rowCellID
                     return created
                 }()

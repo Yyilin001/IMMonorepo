@@ -100,6 +100,7 @@ struct AccountSecurityView: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 if action == .change {
                     Button("设置离线恢复码") { action = .recoveryCode }
+                        .buttonStyle(.bordered)
                         .accessibilityIdentifier("im.security.setup-recovery-code")
                 }
             }
@@ -141,7 +142,9 @@ struct AccountSecurityView: View {
                         Button("生成恢复码") {
                             do { code = try PasswordLifecycleClient.generateRecoveryCode() }
                             catch { resolvedStore().state = .failed("无法生成恢复码，请稍后重试。") }
-                        }.accessibilityIdentifier("im.security.generate-code")
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("im.security.generate-code")
                     } else {
                         Text(code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .privacySensitive()
@@ -163,6 +166,7 @@ struct AccountSecurityView: View {
                         operation = nil
                     }
                 }
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(!canSubmit)
                 .accessibilityIdentifier("im.security.submit")
                 switch currentState {

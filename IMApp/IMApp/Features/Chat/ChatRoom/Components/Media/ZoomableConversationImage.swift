@@ -87,11 +87,17 @@ private struct ConversationOriginalImageView: View {
     @State private var original: PlatformImage?
     @State private var failed = false
     @State private var retry = 0
+    #if os(macOS)
+    private let retryAlignment = Alignment.top // 底部留给缩放和导出工具栏。
+    #else
+    private let retryAlignment = Alignment.bottom
+    #endif
+
     var body: some View {
         DuoTabletopMediaContainer {
             if let image = original ?? preview {
                 ConversationImageZoomView(image: image)
-                    .overlay(alignment: .bottom) {
+                    .overlay(alignment: retryAlignment) {
                         if failed { Button("重试加载原图") { retry += 1 }.padding().tint(.white) }
                     }
             } else if failed {

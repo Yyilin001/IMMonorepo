@@ -120,18 +120,17 @@ struct SettingsLabel: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack {
-            Label {
-                Text(title).foregroundStyle(Color.primary)
-            } icon: {
-                Image(systemName: symbol)
-                    .symbolRenderingMode(.monochrome)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(tint)
-                    .frame(width: 30, height: 30)
-                    .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.10),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.monochrome)
+                .font(.body.weight(.medium))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.10),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .accessibilityHidden(true)
+            Text(title)
+                .foregroundStyle(Color.primary)
             Spacer()
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -183,11 +182,11 @@ struct AccountHomeView: View {
 
     var body: some View {
         Group {
-            List {
+            PlatformGroupedList {
                 Section {
                     if canOpenPublicIdentity {
                         Button(action: openPublicIdentity) { profileHeader }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PlatformListRowButtonStyle())
                             .accessibilityIdentifier("im.identity.open")
                     } else {
                         profileHeader
@@ -197,6 +196,7 @@ struct AccountHomeView: View {
                     Button(action: openFavorites) {
                         SettingsLabel(title: "收藏", symbol: "star", tint: VisualStyle.AccountIcon.favorites)
                     }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .listRowBackground(selectedRoute == .favorites ? VisualStyle.accent.opacity(0.14) : nil)
                     .accessibilityIdentifier("im.message.favorites")
                 }
@@ -204,12 +204,14 @@ struct AccountHomeView: View {
                     Button(action: openPrivacy) {
                         SettingsLabel(title: "消息与隐私", symbol: "hand.raised", tint: VisualStyle.AccountIcon.privacy)
                     }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .listRowBackground(selectedRoute == .privacy ? VisualStyle.accent.opacity(0.14) : nil)
                     .accessibilityIdentifier("im.privacy.open")
                     if canOpenDevices {
                         Button(action: openDevices) {
                             SettingsLabel(title: "登录设备", symbol: "iphone", tint: VisualStyle.AccountIcon.devices)
                         }
+                        .buttonStyle(PlatformListRowButtonStyle())
                         .listRowBackground(selectedRoute == .deviceSessions ? VisualStyle.accent.opacity(0.14) : nil)
                         .accessibilityIdentifier("im.device-sessions.open")
                     }
@@ -217,6 +219,7 @@ struct AccountHomeView: View {
                         Button(action: openSecurity) {
                             SettingsLabel(title: "账号安全", symbol: "lock", tint: VisualStyle.AccountIcon.security)
                         }
+                        .buttonStyle(PlatformListRowButtonStyle())
                         .listRowBackground(selectedRoute == .accountSecurity ? VisualStyle.accent.opacity(0.14) : nil)
                         .accessibilityIdentifier("im.security.open")
                     }
@@ -225,11 +228,11 @@ struct AccountHomeView: View {
                     Button(action: openSettings) {
                         SettingsLabel(title: "设置", symbol: "gearshape", tint: VisualStyle.AccountIcon.settings)
                     }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .listRowBackground(selectedRoute == .settings ? VisualStyle.accent.opacity(0.14) : nil)
                     .accessibilityIdentifier("im.settings.open")
                 }
             }
-            .platformGroupedListStyle()
             #if os(iOS)
             .listRowSpacing(0)
             .listSectionSpacing(22)

@@ -20,7 +20,7 @@ struct AccountSettingsView: View {
     }
 
     var body: some View {
-        List {
+        PlatformGroupedList {
             if let appVersionText {
                 Section("关于") {
                     LabeledContent("版本", value: appVersionText)
@@ -35,9 +35,11 @@ struct AccountSettingsView: View {
                                 .controlSize(.small)
                         }
                         Text(isSigningOut ? "正在退出登录…" : "退出登录")
+                            .font(.body.weight(.medium))
                     }
                     .frame(maxWidth: .infinity, minHeight: 28)
                 }
+                .buttonStyle(PlatformDestructiveRowButtonStyle())
                 .disabled(isSigningOut)
                 .accessibilityIdentifier("im.sign-out")
             }

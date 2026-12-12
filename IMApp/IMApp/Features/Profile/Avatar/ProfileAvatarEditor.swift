@@ -88,18 +88,24 @@ struct ProfileAvatarEditor: View {
     }
     var body: some View {
         NavigationStack(path: $path) {
-            List {
+            PlatformGroupedList {
                 Section {
                     ProfileAvatarThumbnail(store: store, size: 144)
                         .frame(maxWidth: .infinity).padding(.vertical, 24)
                 }.listRowBackground(Color.clear)
                 Section {
-                    Button("从相册选择", systemImage: "photo.on.rectangle") { modal = .library }
-                        .accessibilityIdentifier("im.profile.avatar.library")
+                    Button { modal = .library } label: {
+                        Label("从相册选择", systemImage: "photo.on.rectangle")
+                    }
+                    .buttonStyle(PlatformListRowButtonStyle())
+                    .accessibilityIdentifier("im.profile.avatar.library")
                     #if canImport(UIKit)
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button("拍照", systemImage: "camera") { requestCamera() }
-                            .accessibilityIdentifier("im.profile.avatar.camera")
+                        Button { requestCamera() } label: {
+                            Label("拍照", systemImage: "camera")
+                        }
+                        .buttonStyle(PlatformListRowButtonStyle())
+                        .accessibilityIdentifier("im.profile.avatar.camera")
                     }
                     #endif
                 }.disabled(isImporting || !store.canEdit)

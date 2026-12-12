@@ -1,6 +1,8 @@
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 @available(iOS 18, macOS 15, *)
@@ -47,6 +49,7 @@ struct MessageComposerBar<Content: View>: View {
     let sendIdentifier: String
     let onSend: () -> Void
     private let content: Content
+    @State private var isHoveringSend = false
 
     init(sendState: SendState, sendIdentifier: String, onSend: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.sendState = sendState
@@ -56,32 +59,39 @@ struct MessageComposerBar<Content: View>: View {
     }
 
     var body: some View {
-        let controls = HStack(alignment: .bottom, spacing: 0) {
+        let buttonDiameter: CGFloat = 34
+        let hitSize: CGFloat = 44
+        let cornerRadius: CGFloat = 28
+        let iconSize: CGFloat = 18
+        let controls = HStack(alignment: .bottom, spacing: 2) {
             content
             Button(action: onSend) {
                 ZStack {
                     Circle()
-                        .fill(Color(red: 0.17, green: 0.37, blue: 0.96))
-                        .frame(width: 34, height: 34)
+                        .fill(Color(red: 0.17, green: 0.37, blue: 0.96)
+                            .opacity(isHoveringSend && sendState == .ready ? 0.88 : 1.0))
+                        .frame(width: buttonDiameter, height: buttonDiameter)
                     if sendState == .saving {
                         ProgressView().controlSize(.small).tint(.white)
                     } else {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: iconSize, weight: .semibold))
                             .foregroundStyle(.white)
                     }
                 }
-                .opacity(sendState == .unavailable ? 0.45 : 1)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .opacity(sendState == .unavailable ? 0.40 : 1)
+                .frame(width: hitSize, height: hitSize)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .onHover { isHoveringSend = $0 }
             .disabled(sendState != .ready)
+            .help("发送（Return；Shift+Return 换行）")
             .accessibilityLabel(sendState == .saving ? "正在保存消息" : "发送")
             .accessibilityIdentifier(sendIdentifier)
         }
         .padding(4)
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26, macOS 26, *) {
             controls.glassEffect(.regular, in: shape)
         } else {
@@ -96,9 +106,10 @@ struct ComposerTextInput: View {
     let placeholder: String
     let accessibilityLabel: String
     let accessibilityHint: String
+    var onSubmit: (() -> Void)? = nil
 
     var body: some View {
-        TextField(placeholder, text: $text, axis: .vertical)
+        let field = TextField(placeholder, text: $text, axis: .vertical)
             .textFieldStyle(.plain)
             .scrollContentBackground(.hidden)
             .font(.body)
@@ -108,6 +119,27 @@ struct ComposerTextInput: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityHint(accessibilityHint)
+
+        #if os(macOS)
+        if let onSubmit {
+            field.onKeyPress(keys: [.return]) { press in
+                // 尊重中文/日文等 IME 组字态：存在未确认候选词时不拦截回车键。
+                if let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+                   textView.hasMarkedText() {
+                    return .ignored
+                }
+                if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                    return .ignored
+                }
+                onSubmit()
+                return .handled
+            }
+        } else {
+            field
+        }
+        #else
+        field
+        #endif
     }
 }
 
@@ -189,6 +221,7 @@ struct ComposerOptionsButton: View {
     enum Action { case photos, camera, file, mentions }
     let display: Display
     let onSelect: (Action) -> Void
+    @State private var isHovering = false
 
     var body: some View {
         Menu {
@@ -203,16 +236,28 @@ struct ComposerOptionsButton: View {
                     .accessibilityIdentifier("im.message.mentions.toggle")
             }
         } label: {
-            if display.isImporting {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.primary)
+            Group {
+                if display.isImporting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.primary)
+                }
             }
+            .frame(width: 44, height: 44)
+            .background(
+                Circle()
+                    .fill(isHovering ? Color.primary.opacity(0.08) : Color.clear)
+                    .frame(width: 34, height: 34)
+            )
+            .contentShape(Circle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovering = $0 }
+        .help("添加附件或提及成员")
         .accessibilityIdentifier("im.message.composer.options")
         .accessibilityLabel("消息附件与提及")
     }

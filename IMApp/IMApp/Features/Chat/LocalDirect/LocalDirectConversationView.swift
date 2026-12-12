@@ -152,8 +152,17 @@ struct LocalDirectConversationView: View {
                             sendIdentifier: "im.local-direct.send",
                             onSend: { Task { await store.send() } }
                         ) {
-                            ComposerTextInput(text: $store.draft, placeholder: "发送消息…",
-                                accessibilityLabel: "消息内容", accessibilityHint: "连接前发送的消息会保存在本机")
+                            ComposerTextInput(
+                                text: $store.draft,
+                                placeholder: "发送消息…",
+                                accessibilityLabel: "消息内容",
+                                accessibilityHint: "连接前发送的消息会保存在本机",
+                                onSubmit: {
+                                    guard !store.isSaving,
+                                          !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                                    Task { await store.send() }
+                                }
+                            )
                                 .padding(.leading, 10)
                                 .accessibilityIdentifier("im.local-direct.draft")
                         }

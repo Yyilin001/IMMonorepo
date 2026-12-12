@@ -20,6 +20,7 @@ struct ConnectionStatusButton: View {
     var navigationTitle: String? = nil
     let onResume: () -> Void
     @State private var showsDetails = false
+    @State private var isHovering = false
 
     var body: some View {
         Button { showsDetails = true } label: {
@@ -31,10 +32,20 @@ struct ConnectionStatusButton: View {
                     Text(navigationTitle).font(.headline).foregroundStyle(.primary)
                 }
             }
+            #if os(macOS)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule().fill(isHovering ? Color.primary.opacity(0.07) : Color.clear)
+            )
+            .contentShape(Capsule())
+            #else
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
+            #endif
         }
         .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
         .accessibilityLabel("连接与同步状态")
         .accessibilityValue(presentation.title)
         .accessibilityHint("查看当前状态和详细说明")
@@ -79,6 +90,7 @@ struct ConnectionStatusButton: View {
                 }
             }
             .presentationDetents([.medium, .large])
+            .platformSheetFrame(minWidth: 400, idealWidth: 440, minHeight: 340, idealHeight: 400)
         }
     }
 }

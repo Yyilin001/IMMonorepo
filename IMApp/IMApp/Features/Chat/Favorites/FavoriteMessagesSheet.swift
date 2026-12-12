@@ -13,10 +13,11 @@ struct FavoriteMessagesSheet: View {
     @State private var selected: UUID?
 
     private var favoritesList: some View {
-        List {
+        PlatformGroupedList {
             if let feedback = store.favoritesFeedback {
                 Text(feedback).foregroundStyle(.secondary)
                 Button("重试") { Task { await store.loadFavorites() } }
+                    .buttonStyle(PlatformListRowButtonStyle())
             }
             if store.favoriteMessages.isEmpty && store.favoritesFeedback == nil {
                 if store.isLoadingFavorites { ProgressView("正在读取收藏…") }
@@ -33,21 +34,29 @@ struct FavoriteMessagesSheet: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(item.snapshot.sourceName).font(.caption).foregroundStyle(.secondary)
                         Text(item.snapshot.text.isEmpty ? item.snapshot.attachments.map(\.name).joined(separator: "、") : item.snapshot.text)
+                            .foregroundStyle(.primary)
                             .lineLimit(2)
                         FavoriteStatus(item: item)
                     }
+                    .padding(.vertical, 4)
                 }
+                .buttonStyle(PlatformListRowButtonStyle())
                 .accessibilityHint("查看收藏快照")
                 .accessibilityIdentifier("im.message.favorite.item.\(item.snapshot.id.uuidString)")
+                .contextMenu {
+                    Button("删除", role: .destructive) { Task { await store.deleteFavorite(item.snapshot.id) } }
+                }
                 .swipeActions {
                     Button("删除", role: .destructive) { Task { await store.deleteFavorite(item.snapshot.id) } }
                 }
             }
             if store.favoritesNextCursor != nil {
                 Button("加载更多收藏") { Task { await store.loadMoreFavorites() } }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .disabled(store.isLoadingFavorites)
             }
         }
+        .groupedPageSurface()
         .accessibilityIdentifier("im.message.favorites.list")
         .navigationTitle("收藏")
         .platformInlineNavigationTitle()
@@ -124,7 +133,7 @@ private struct FavoriteDetail: View {
     @State private var confirmDelete = false
 
     var body: some View {
-        List {
+        PlatformGroupedList {
             Section {
                 Text(item.snapshot.senderName).font(.headline)
                 Text(item.snapshot.sourceName)
@@ -142,6 +151,7 @@ private struct FavoriteDetail: View {
                         Button { opening = attachment } label: {
                             Label(attachment.name, systemImage: "paperclip")
                         }
+                        .buttonStyle(PlatformListRowButtonStyle())
                         .disabled(item.state != .saved || opening != nil)
                     }
                     if opening != nil { ProgressView("读取附件…") }
@@ -149,8 +159,12 @@ private struct FavoriteDetail: View {
                 }
             }
             if let feedback = model.feedback { Text(feedback).foregroundStyle(.secondary) }
-            Button("删除这份收藏", role: .destructive) { confirmDelete = true }
+            Section {
+                Button("删除这份收藏", role: .destructive) { confirmDelete = true }
+                    .buttonStyle(PlatformDestructiveRowButtonStyle())
+            }
         }
+        .groupedPageSurface()
         .navigationTitle("收藏详情")
         .confirmationDialog("删除这份收藏？", isPresented: $confirmDelete) {
             Button("删除", role: .destructive) { Task {

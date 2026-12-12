@@ -8,6 +8,7 @@ struct ContactsRootView: View {
     @Bindable var store: ContactsStore
     let rootNavigation: RootNavigationStore
     @State private var profilePageID = UUID()
+    @State private var hoveredShortcut: ContactsRoute?
 
     var body: some View {
         Group {
@@ -112,7 +113,7 @@ struct ContactsRootView: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .listRowBackground(isSelected ? VisualStyle.accent.opacity(0.14) : nil)
                     .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .listRowSeparatorTint(VisualStyle.separator)
@@ -150,6 +151,7 @@ struct ContactsRootView: View {
     private func shortcut(_ title: String, symbol: String, tint: Color,
                           route: ContactsRoute, count: Int = 0) -> some View {
         let isSelected = rootNavigation.highlightedContactsRoute == route
+        let isHovered = hoveredShortcut == route
         return Button { rootNavigation.push(route) } label: {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
@@ -169,7 +171,9 @@ struct ContactsRootView: View {
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
             .background(
-                isSelected ? VisualStyle.accent.opacity(0.14) : PlatformSystemColors.secondarySystemBackground,
+                isSelected
+                    ? VisualStyle.accent.opacity(0.14)
+                    : (isHovered ? Color.primary.opacity(0.08) : PlatformSystemColors.secondarySystemBackground),
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .overlay {
@@ -181,6 +185,13 @@ struct ContactsRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoveredShortcut = route
+            } else if hoveredShortcut == route {
+                hoveredShortcut = nil
+            }
+        }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityValue(count > 0 ? "\(count) 个待处理申请" : "")
     }

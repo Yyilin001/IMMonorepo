@@ -15,7 +15,7 @@ struct FriendPickerView: View {
     var body: some View {
         NavigationStack(path: $friendPickerPath) {
             let candidates = store.friends(matching: query).filter { !excludedUserIDs.contains($0.id) }
-            List {
+            PlatformGroupedList {
                 if candidates.isEmpty { Text("没有可选择的好友").foregroundStyle(.secondary) }
                 ForEach(candidates) { friend in
                     Button {
@@ -28,7 +28,7 @@ struct FriendPickerView: View {
                             Spacer()
                             Image(systemName: selected.contains(friend.id) ? "checkmark.circle.fill" : "circle")
                         }
-                    }.buttonStyle(.plain).disabled(friend.handle == nil)
+                    }.buttonStyle(PlatformListRowButtonStyle()).disabled(friend.handle == nil)
                         .accessibilityIdentifier("im.friend-picker.\(friend.id)")
                 }
             }

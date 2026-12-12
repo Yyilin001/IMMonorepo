@@ -258,7 +258,7 @@ struct DeviceSessionsView: View {
     @State private var actionTask: Task<Void, Never>?
 
     var body: some View {
-        List {
+        PlatformGroupedList {
             if exitConfirmation != .hidden, let retryExitConfirmation {
                 Section {
                     DeviceRevocationStatusView(state: exitConfirmation, retry: retryExitConfirmation)
@@ -289,7 +289,10 @@ struct DeviceSessionsView: View {
                             }
                         } else {
                             Text(record.needsAttention ? "核对已暂停，结果仍未知" : "正在核对原请求").foregroundStyle(.secondary)
-                            if record.needsAttention { Button("继续核对") { actionTask = Task { await store.resumeRevocation(record.id) } } }
+                            if record.needsAttention {
+                                Button("继续核对") { actionTask = Task { await store.resumeRevocation(record.id) } }
+                                    .buttonStyle(PlatformListRowButtonStyle())
+                            }
                         }
                     }
                 }
@@ -298,6 +301,7 @@ struct DeviceSessionsView: View {
                 Section { Text(feedback).foregroundStyle(.secondary).onAppear { announceAccessibilityAnnouncement(feedback) } }
             }
         }
+        .groupedPageSurface()
         .navigationTitle("登录设备")
         .platformInlineNavigationTitle()
         .toolbar {
@@ -313,7 +317,7 @@ struct DeviceSessionsView: View {
         .sheet(isPresented: Binding(get: { pendingCommand != nil }, set: { if !$0 { pendingCommand = nil } })) {
             if let command = pendingCommand {
                 NavigationStack(path: $deviceSessionsPath) {
-                    List {
+                    PlatformGroupedList {
                         Section {
                             Text("仅退出下面已观察的 \(command.targetDeviceIDs.count) 台设备。后来登录的设备不会被加入此请求。")
                         }
@@ -330,12 +334,15 @@ struct DeviceSessionsView: View {
                                 pendingCommand = nil
                                 actionTask = Task { await store.confirm(command) }
                             }
+                            .buttonStyle(PlatformDestructiveRowButtonStyle())
                         }
                     }
+                    .groupedPageSurface()
                     .navigationTitle("确认退出范围")
                     .platformInlineNavigationTitle()
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { pendingCommand = nil } } }
                 }
+                .platformSheetFrame(minWidth: 420, idealWidth: 460, minHeight: 360, idealHeight: 440)
             }
         }
         .onDisappear { actionTask?.cancel() }
@@ -360,6 +367,7 @@ struct DeviceSessionsView: View {
                 ForEach(others) { session in
                     sessionRow(session)
                     Button("退出此设备", role: .destructive) { pendingCommand = store.proposal(selection: .device(session.deviceID)) }
+                        .buttonStyle(PlatformDestructiveRowButtonStyle())
                         .disabled(store.isMutating || !store.canManageSessions)
                         .accessibilityIdentifier("im.device-sessions.revoke.\(session.deviceID.rawValue)")
                 }
@@ -370,10 +378,12 @@ struct DeviceSessionsView: View {
                     } label: {
                         if store.isLoadingMore { ProgressView() } else { Text("加载更多设备") }
                     }
+                    .buttonStyle(PlatformListRowButtonStyle())
                     .disabled(store.isLoadingMore || store.isMutating)
                     .accessibilityIdentifier("im.device-sessions.load-more")
                 }
                 Button("退出其他所有设备", role: .destructive) { pendingCommand = store.proposal(selection: .allObservedOthers) }
+                    .buttonStyle(PlatformDestructiveRowButtonStyle())
                     .disabled(store.isMutating || !store.canManageSessions)
                     .accessibilityIdentifier("im.device-sessions.revoke-others")
             }

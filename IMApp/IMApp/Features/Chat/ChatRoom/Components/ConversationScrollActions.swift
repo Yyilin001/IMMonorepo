@@ -104,7 +104,26 @@ struct ConversationRowSwipe: ViewModifier {
 /// A tap recognizer fails when a horizontal drag takes ownership of the row.
 struct ConversationRowButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.onTapGesture { configuration.trigger() }
+        ConversationRowButtonBody(configuration: configuration)
+    }
+}
+
+private struct ConversationRowButtonBody: View {
+    let configuration: PrimitiveButtonStyleConfiguration
+    @State private var isHovering = false
+
+    var body: some View {
+        configuration.label
+            #if os(macOS)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isHovering ? Color.primary.opacity(0.05) : Color.clear)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+            )
+            .onHover { isHovering = $0 }
+            #endif
+            .onTapGesture { configuration.trigger() }
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { configuration.trigger() }
     }

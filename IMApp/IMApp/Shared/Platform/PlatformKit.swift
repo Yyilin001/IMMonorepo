@@ -79,7 +79,7 @@ enum PlatformSystemColors {
         #if canImport(UIKit)
         Color(uiColor: .systemBackground)
         #elseif canImport(AppKit)
-        Color(nsColor: .windowBackgroundColor)
+        adaptiveRGB(light: 0xFFFFFF, dark: 0x1C1C1E)
         #endif
     }
 
@@ -87,7 +87,7 @@ enum PlatformSystemColors {
         #if canImport(UIKit)
         Color(uiColor: .secondarySystemBackground)
         #elseif canImport(AppKit)
-        Color(nsColor: .controlBackgroundColor)
+        adaptiveRGB(light: 0xF2F2F7, dark: 0x2C2C2E)
         #endif
     }
 
@@ -95,7 +95,7 @@ enum PlatformSystemColors {
         #if canImport(UIKit)
         Color(uiColor: .secondarySystemGroupedBackground)
         #elseif canImport(AppKit)
-        Color(nsColor: .controlBackgroundColor)
+        adaptiveRGB(light: 0xFFFFFF, dark: 0x2C2C2E)
         #endif
     }
 
@@ -103,7 +103,7 @@ enum PlatformSystemColors {
         #if canImport(UIKit)
         Color(uiColor: .systemGroupedBackground)
         #elseif canImport(AppKit)
-        Color(nsColor: .underPageBackgroundColor)
+        adaptiveRGB(light: 0xF2F2F7, dark: 0x1C1C1E)
         #endif
     }
 
@@ -157,6 +157,27 @@ extension ToolbarItemPlacement {
     }
 }
 
+/// 跨平台分组卡片列表：
+/// - iOS 上渲染原生 `List(.insetGrouped)`，完整保留滑动操作与行距能力；
+/// - macOS 上渲染原生 `Form(.grouped)`，呈现出与系统设置 App 和 iOS 一致的圆角白卡片分组效果。
+struct PlatformGroupedList<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        #if os(macOS)
+        Form { content }
+            .formStyle(.grouped)
+        #else
+        List { content }
+            .listStyle(.insetGrouped)
+        #endif
+    }
+}
+
 extension View {
     @ViewBuilder func platformInlineNavigationTitle() -> some View {
         #if os(iOS)
@@ -179,6 +200,27 @@ extension View {
         listStyle(.insetGrouped)
         #else
         listStyle(.inset)
+        #endif
+    }
+
+    @ViewBuilder func platformGroupedFormStyle() -> some View {
+        #if os(macOS)
+        formStyle(.grouped)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func platformSheetFrame(
+        minWidth: CGFloat = 440,
+        idealWidth: CGFloat = 500,
+        minHeight: CGFloat = 440,
+        idealHeight: CGFloat = 540
+    ) -> some View {
+        #if os(macOS)
+        frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
+        #else
+        self
         #endif
     }
 
