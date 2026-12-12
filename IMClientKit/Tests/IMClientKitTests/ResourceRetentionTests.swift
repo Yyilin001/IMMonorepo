@@ -204,6 +204,8 @@ struct ResourceRetentionTests {
         let cache = try await first.downloadCache(using: network)
         _ = try await cache.download(.init(mediaID: media), message: aMessage)
         let bFile = try await cache.download(.init(mediaID: media), message: bMessage)
+        // Both rooms independently identify these same complete bytes.
+        #expect(await resolver.calls == 1)
         try await first.setRetained(true, variant: aKey)
         try await first.setRetained(false, variant: aKey)
         let journal = await f.store.resourceFileJournal()
@@ -231,7 +233,7 @@ struct ResourceRetentionTests {
         #expect(try restoredJournal.record(newID)?.retention == .retained)
         #expect(try await center.variants(for: aKey.resource).first?.isRetained == false)
         let transfers = await bytes.calls, authorizations = await resolver.calls
-        #expect(transfers == 2 && authorizations == 3)
+        #expect(transfers == 2 && authorizations == 2)
         let actual = try await restored.borrowFile()
         #expect(try Data(contentsOf: actual.fileURL) == RetentionBytes.payload)
         let protectedURL = actual.fileURL

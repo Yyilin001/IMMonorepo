@@ -122,7 +122,7 @@ extension ResourceDownloadCache {
             message: message, generation: generation, staging: staging, target: target)
         do {
             try requirePlaybackAccess(mediaID: media.mediaID, message: message, generation: generation, expiresAt: target.expiresAt)
-            try registerPlayback(id: id, mediaID: media.mediaID) { [weak session] in
+            try registerPlayback(id: id, mediaID: media.mediaID, message: message) { [weak session] in
                 Task { await session?.close() }
             }
             return session

@@ -5,6 +5,7 @@ import IMCore
 @testable import IMClientNetwork
 @testable import IMClientApple
 import Testing
+import Synchronization
 
 @Suite("Resource file ownership and recovery")
 struct ResourceFileStoreTests {
@@ -163,6 +164,39 @@ struct ResourceFileStoreTests {
         let recovered = try await store.borrow(fresh)
         #expect(try Data(contentsOf: recovered.fileURL) == Data("resource fixture".utf8))
         await recovered.release()
+        await store.close(); try await f.remove()
+    }
+
+    @Test func warmPublicationReadsReuseDirectorySetupAndRejectAReplacedDirectory() async throws {
+        final class ProtectionCounter: ResourceFileProtectionWriting {
+            let applied = Mutex(0)
+            func apply(_ protection: ResourceFileProtection, to file: URL) throws {
+                try SystemResourceFileProtectionWriter().apply(protection, to: file)
+                applied.withLock { $0 += 1 }
+            }
+        }
+        let f = try await Fixture(), protection = ProtectionCounter()
+        let store = try ResourceFileStore(root: f.root, journal: f.journal, protection: protection)
+        let id = try await store.publishCopy(of: f.source, byteCount: 16, checksum: f.checksum, retention: .cache)
+        let count = protection.applied.withLock { $0 }
+        #expect(count > 0)
+        let file = try await store.verifiedFile(id: id, checksum: f.checksum, bytes: 16)
+        for _ in 0..<3 {
+            let borrowed = try await store.borrowVerified(id: id, checksum: f.checksum, bytes: 16)
+            #expect(borrowed.fileURL == file)
+            await borrowed.release()
+        }
+        #expect(protection.applied.withLock { $0 } == count)
+        let directory = file.deletingLastPathComponent()
+        let moved = f.directory.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: directory, to: moved)
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: moved)
+        await #expect(throws: ResourceStorageError.unsafeFile) { try await store.borrow(id) }
+        try FileManager.default.removeItem(at: directory)
+        try FileManager.default.moveItem(at: moved, to: directory)
+        try Data([1, 2, 3]).write(to: file, options: .atomic)
+        await #expect(throws: ResourceStorageError.integrityMismatch) { try await store.borrowVerified(id: id, checksum: f.checksum, bytes: 16) }
+        #expect(try f.journal.record(id)?.state == .invalid)
         await store.close(); try await f.remove()
     }
 

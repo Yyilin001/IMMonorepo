@@ -75,17 +75,28 @@ struct ResourceDownloadCacheTests {
         }
         let renewed = try await first.borrowFile()
         await renewed.release()
-        #expect(await resolver.favoriteCalls == [favorite, other, favorite])
+        #expect(await resolver.favoriteCalls == [favorite, other])
         try await f.store.enqueueFavoriteDelete(favorite)
         await #expect(throws: ResourceStorageError.unavailable) { try await first.borrowFile() }
         await #expect(throws: ResourceStorageError.unavailable) { try await cache.downloadFavorite(media, favoriteID: favorite) }
         let lease = try await second.borrowFile()
         #expect(try Data(contentsOf: lease.fileURL) == CacheBytes.payload)
         await lease.release()
-        #expect(await resolver.favoriteCalls == [favorite, other, favorite, other])
+        #expect(await resolver.favoriteCalls == [favorite, other])
         #expect(await resolver.calls == 0)
         #expect(await bytes.calls == 1)
         await center.close()
+        await resolver.deny(media.mediaID)
+        let restarted = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cold = try await restarted.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
+        let offline = try await cold.downloadFavorite(media, favoriteID: other)
+        let read = try await offline.borrowFile()
+        #expect(try Data(contentsOf: read.fileURL) == CacheBytes.payload)
+        await read.release()
+        await #expect(throws: ResourceStorageError.unavailable) { try await cold.downloadFavorite(media, favoriteID: favorite) }
+        #expect(await resolver.favoriteCalls == [favorite, other])
+        #expect(await bytes.calls == 1)
+        await restarted.close()
         try await f.remove()
     }
 
@@ -107,7 +118,7 @@ struct ResourceDownloadCacheTests {
         try await f.remove()
     }
 
-    @Test func originalLookupIsLocalFirstAndAuthorizationIsScopedToMessageAndGeneration() async throws {
+    @Test func originalLookupIsLocalFirstAndRechecksTheExactMessageAfterGenerationChanges() async throws {
         let f = try Fixture(), resolver = PreviewCacheResolver(), bytes = CacheBytes()
         let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
         let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
@@ -135,8 +146,9 @@ struct ResourceDownloadCacheTests {
         try await f.store.databasePool.write { db in
             try db.execute(sql: "UPDATE resource_access_generation SET token=randomblob(16) WHERE singleton=1")
         }
-        #expect(try await cache.originalAvailability(media, message: message) == .needsAuthorization)
-        await #expect(throws: URLError.self) { try await cache.cachedFile(media, message: message) }
+        #expect(try await cache.originalAvailability(media, message: message) == .authorized)
+        #expect(try await cache.cachedFile(media, message: message) != nil)
+        #expect(await resolver.originalCalls == 2)
         try await cache.discard(media.mediaID)
         #expect(try await cache.originalAvailability(media, message: message) == .missing)
         await center.close()
@@ -225,14 +237,111 @@ struct ResourceDownloadCacheTests {
         try await f.store.databasePool.write { db in
             try db.execute(sql: "UPDATE resource_access_generation SET token=randomblob(16) WHERE singleton=1")
         }
-        #expect(try await cache.cachedImagePreview(media, message: location, size: .large) == nil)
-        await #expect(throws: (any Error).self) { try await cache.imagePreview(media, message: location, size: .large) }
+        #expect(try await cache.cachedImagePreview(media, message: location, size: .large) != nil)
+        _ = try await cache.imagePreview(media, message: location, size: .large)
+        #expect(await resolver.previewCalls == 2)
         try await cache.discard(media.mediaID)
         await #expect(throws: (any Error).self) { try await cache.imagePreview(media, message: location, size: .large) }
         await #expect(throws: ResourceStorageError.unavailable) { try await reopened.borrowFile() }
         await center.close()
         await #expect(throws: CancellationError.self) { try await cache.imagePreview(media, message: location, size: .large) }
         try await f.remove()
+    }
+
+    @Test func coldPreviewReadsVerifiedBytesOfflineAndStopsOnExplicitRevocation() async throws {
+        let f = try Fixture(), media = MediaReference(mediaID: .init(uuid: UUID()))
+        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        try await f.index(media, message: location, contentType: "image/png")
+        let resolver = PreviewCacheResolver(), bytes = PreviewCacheBytes()
+        let network = ClientMediaDownloadService(targetResolver: resolver, byteTransfer: bytes)
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cache = try await center.downloadCache(using: network)
+        #expect(try await cache.localImagePreview(media, message: location, size: .large) == nil)
+        #expect(await resolver.previewCalls == 0)
+        let original = try await cache.imagePreview(media, message: location, size: .large)
+        await center.close()
+        await resolver.goOffline()
+        let restarted = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cold = try await restarted.downloadCache(using: network)
+        #expect(try await cold.cachedImagePreview(media, message: location, size: .large) == nil)
+        #expect(try await cold.borrowLocalImagePreview(media, message: location, size: .thumbnail, acceptAlternateSize: false) == nil)
+        let hit = try #require(try await cold.borrowLocalImagePreview(media, message: location, size: .thumbnail))
+        #expect(hit.size == .large)
+        #expect(hit.file.fileURL == hit.lease.fileURL)
+        #expect(try Data(contentsOf: hit.lease.fileURL) == PreviewCacheBytes.payload)
+        #expect(try await restarted.planCleanup().fileIDs.isEmpty)
+        #expect(try await cold.cachedImagePreview(media, message: location, size: .large)?.fileURL == hit.file.fileURL)
+        await hit.lease.release()
+        #expect(try await restarted.planCleanup().fileIDs.count == 1)
+        let file = try await cold.imagePreview(media, message: location, size: .large)
+        #expect(file.fileURL == original.fileURL)
+        let lease = try await file.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == PreviewCacheBytes.payload)
+        await lease.release()
+        let fallback = try #require(try await cold.localImagePreview(media, message: location, size: .thumbnail))
+        #expect(fallback.fileURL == file.fileURL)
+        #expect(try await cold.cachedImagePreview(media, message: location, size: .thumbnail) == nil)
+        let other = MediaMessageLocation(roomID: location.roomID, messageID: .init(uuid: UUID()))
+        #expect(try await cold.localImagePreview(media, message: other, size: .large) == nil)
+        #expect(try await cold.borrowLocalImagePreview(media, message: other, size: .thumbnail) == nil)
+        #expect(try await cold.localFile(media, message: location) == nil)
+        try await f.store.revokeResourceReference(.message(location, ordinal: 0), businessRevision: 2)
+        await #expect(throws: ResourceStorageError.unavailable) { try await hit.file.borrowFile() }
+        await #expect(throws: ResourceStorageError.unavailable) { try await cold.borrowLocalImagePreview(media, message: location, size: .thumbnail) }
+        await #expect(throws: ResourceStorageError.unavailable) { try await file.borrowFile() }
+        await #expect(throws: ResourceStorageError.unavailable) { try await cold.cachedImagePreview(media, message: location, size: .large) }
+        await #expect(throws: ResourceStorageError.unavailable) { try await cold.imagePreview(media, message: location, size: .large) }
+        #expect(await resolver.previewCalls == 1)
+        #expect(await resolver.originalCalls == 0)
+        #expect(await bytes.calls == 1)
+        await restarted.close()
+        await #expect(throws: CancellationError.self) { try await cold.borrowLocalImagePreview(media, message: location, size: .large) }
+        try await f.remove()
+    }
+
+    @Test func corruptPreviewIsNotReusedAndCanBeDownloadedAgain() async throws {
+        let f = try Fixture(), media = MediaReference(mediaID: .init(uuid: UUID()))
+        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        try await f.index(media, message: location, contentType: "image/png")
+        let resolver = PreviewCacheResolver(), bytes = PreviewCacheBytes()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
+        let file = try await cache.imagePreview(media, message: location, size: .large)
+        try Data([9, 9]).write(to: file.fileURL, options: .atomic)
+        #expect(try await cache.borrowLocalImagePreview(media, message: location, size: .large) == nil)
+        #expect(try await cache.cachedImagePreview(media, message: location, size: .large) == nil)
+        #expect(await resolver.previewCalls == 1)
+        let repaired = try await cache.imagePreview(media, message: location, size: .large)
+        let lease = try await repaired.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == PreviewCacheBytes.payload)
+        await lease.release()
+        #expect(await resolver.previewCalls == 2)
+        #expect(await bytes.calls == 2)
+        await center.close(); try await f.remove()
+    }
+
+    @Test func withdrawingOneMessageDoesNotEvictAnotherVisibleCopyOrItsPreview() async throws {
+        let f = try Fixture(), media = MediaReference(mediaID: .init(uuid: UUID()))
+        let first = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        let other = MediaMessageLocation(roomID: first.roomID, messageID: .init(uuid: UUID()))
+        for location in [first, other] { try await f.index(media, message: location, contentType: "image/png") }
+        let resolver = PreviewCacheResolver(), bytes = PreviewCacheBytes()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
+        let initial = try await cache.imagePreview(media, message: first, size: .thumbnail)
+        await resolver.goOffline()
+        let shared = try await cache.imagePreview(media, message: other, size: .large, acceptAlternateSize: true)
+        try await f.store.revokeResourceReference(.message(first, ordinal: 0), businessRevision: 2)
+        await cache.invalidateMessage(first, mediaID: media.mediaID)
+        await #expect(throws: ResourceStorageError.unavailable) { try await initial.borrowFile() }
+        await #expect(throws: ResourceStorageError.unavailable) { try await cache.localImagePreview(media, message: first, size: .thumbnail) }
+        let lease = try await shared.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == PreviewCacheBytes.payload)
+        await lease.release()
+        #expect(try await cache.localImagePreview(media, message: other, size: .large) != nil)
+        #expect(await resolver.previewCalls == 1)
+        #expect(await bytes.calls == 1)
+        await center.close(); try await f.remove()
     }
 
     @Test func cachedHandlesReopenWithoutDownloadingAndStillHonorRevocation() async throws {
@@ -252,17 +361,27 @@ struct ResourceDownloadCacheTests {
         let database = try GRDBLocalSyncStore(databaseURL: f.directory.appendingPathComponent("IM.sqlite"), installationBinding: binding, userID: f.scope.accountID)
         let restored = try await ResourceCenter.make(scope: f.scope, store: database)
         let restoredCache = try await restored.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
+        await resolver.deny(media.mediaID)
+        #expect(try await restoredCache.originalAvailability(media, message: location) == .authorized)
+        let local = try #require(try await restoredCache.borrowLocalFile(media, message: location))
+        #expect(local.file.fileURL == local.lease.fileURL)
+        #expect(try Data(contentsOf: local.lease.fileURL) == CacheBytes.payload)
+        await local.lease.release()
+        _ = try await restoredCache.download(media, message: location)
+        #expect(try await restoredCache.localFile(media, message: location) != nil)
         let file = try #require(try await restoredCache.cachedFile(media, message: location))
         let lease = try await file.borrowFile()
         #expect(try Data(contentsOf: lease.fileURL) == CacheBytes.payload)
         await lease.release()
         #expect(await bytes.calls == 1)
+        #expect(await resolver.calls == 1)
         #expect(try await database.managedResourceTransfers(.init()).entries.map(\.id) == jobs)
         try await database.databasePool.write { db in
             try db.execute(sql: "INSERT INTO message_tombstones(message_id,source_event_id,room_id,message_revision) VALUES(?,?,?,2)",
                 arguments: [location.messageID.rawValue, UUID().uuidString, location.roomID.rawValue])
         }
         await #expect(throws: ResourceStorageError.unavailable) { try await restoredCache.cachedFile(media, message: location) }
+        await #expect(throws: ResourceStorageError.unavailable) { try await restoredCache.borrowLocalFile(media, message: location) }
         await #expect(throws: ResourceStorageError.unavailable) { try await file.borrowFile() }
         #expect(await bytes.calls == 1)
         await restored.close(); try await database.close(); try await f.remove()
@@ -431,7 +550,8 @@ struct ResourceDownloadCacheTests {
         let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
         _ = try await cache.download(media, message: message)
         #expect(await bytes.calls == 0)
-        #expect(await resolver.calls > 0)
+        #expect(await resolver.calls == 0)
+        #expect(try journal.variant(.init(resource: key))?.fileID == file)
         #expect(try await f.store.managedResourceTransfers(.init()).entries.map(\.id) == [.download(id)])
         await center.close(); try await f.remove()
     }
@@ -582,7 +702,7 @@ struct ResourceDownloadCacheTests {
         await center.close(); try await f.remove()
     }
 
-    @Test func cachedOnlyReadAuthorizesProtectsCleanupAndNeverDownloadsOnMissOrVersionChange() async throws {
+    @Test func cachedReadUsesPublishedBytesUntilRevokedAndProtectsCleanup() async throws {
         let f = try Fixture(), resolver = CacheResolver(), bytes = CacheBytes()
         let media = MediaReference(mediaID: .init(uuid: UUID()))
         let message = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
@@ -599,19 +719,23 @@ struct ResourceDownloadCacheTests {
         #expect(try Data(contentsOf: borrowed.fileURL) == CacheBytes.payload)
         #expect(try await center.planCleanup().fileIDs.isEmpty)
         await resolver.changeVersion()
-        // A fresh generation requires a new source grant, even with a live lease.
+        // An unrelated change must not force a round trip or alter immutable local bytes.
         try await f.store.databasePool.write { db in
             try db.execute(sql: "UPDATE resource_access_generation SET token=randomblob(16) WHERE singleton=1")
         }
-        await #expect(throws: ResourceStorageError.integrityMismatch) { try await cache.borrowCached(media, message: message) }
-        #expect(await bytes.calls == 1)
         await resolver.deny(media.mediaID)
-        await #expect(throws: ClientMediaTransferError.serverStatus(403)) { try await cache.borrowCached(media, message: message) }
+        let reopened = try #require(try await cache.borrowCached(media, message: message))
+        #expect(try Data(contentsOf: reopened.fileURL) == CacheBytes.payload)
+        await reopened.release()
+        try await f.store.revokeResourceReference(.message(message, ordinal: 0), businessRevision: 2)
+        await #expect(throws: ResourceStorageError.unavailable) { try await cache.borrowCached(media, message: message) }
+        #expect(await resolver.calls == 1)
+        #expect(await bytes.calls == 1)
         await borrowed.release()
         let plan = try await center.planCleanup()
         #expect(plan.fileIDs.count == 1)
         _ = try await center.commitCleanup(plan)
-        #expect(try await f.store.resourceDirectory().entries.first?.localState == .needsDownload)
+        #expect(try await f.store.resourceDirectory().entries.isEmpty)
         await center.close(); try await f.remove()
     }
 
@@ -1432,8 +1556,12 @@ struct ResourceDownloadCacheTests {
         let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
         let roomA = RoomID(uuid: UUID()), roomB = RoomID(uuid: UUID())
         let mediaA = MediaReference(mediaID: .init(uuid: UUID())), mediaB = MediaReference(mediaID: .init(uuid: UUID()))
-        let first = try await cache.download(mediaA, message: .init(roomID: roomA, messageID: .init(uuid: UUID())))
-        let second = try await cache.download(mediaB, message: .init(roomID: roomB, messageID: .init(uuid: UUID())))
+        let messageA = MediaMessageLocation(roomID: roomA, messageID: .init(uuid: UUID()))
+        let messageB = MediaMessageLocation(roomID: roomB, messageID: .init(uuid: UUID()))
+        try await f.index(mediaA, message: messageA)
+        try await f.index(mediaB, message: messageB)
+        let first = try await cache.download(mediaA, message: messageA)
+        let second = try await cache.download(mediaB, message: messageB)
         #expect(first.fileURL == second.fileURL)
         try await f.store.databasePool.write { db in
             try db.execute(sql: "INSERT INTO room_membership_states(room_id,membership_revision,source_event_id,is_member) VALUES(?,1,?,0)", arguments: [roomA.rawValue,UUID().uuidString])

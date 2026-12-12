@@ -100,6 +100,23 @@ public actor ResourceFileStore {
         }
     }
     private var verifiedPublications: [LocalResourceFileID: VerifiedPublication] = [:]
+    // Reuse directory setup only while the validated directory is still at
+    // the same canonical location. Caches can be evicted between reads.
+    private struct DirectoryIdentity: Equatable {
+        let device: UInt64
+        let inode: UInt64
+        init?(_ url: URL) {
+            var info = stat()
+            guard url.withUnsafeFileSystemRepresentation({ path in
+                guard let path else { return false }
+                return lstat(path, &info) == 0
+            }), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+                url.resolvingSymlinksInPath().path == url.path else { return nil }
+            device = UInt64(truncatingIfNeeded: info.st_dev)
+            inode = UInt64(info.st_ino)
+        }
+    }
+    private var publishedDirectories: [ResourceFileStorage: DirectoryIdentity] = [:]
     private var leases: [UUID: LocalResourceFileID] = [:]
     private var presentationAliases: [UUID: URL] = [:]
     private var cleanupPlans: [UUID: ResourceCleanupPlan] = [:]
@@ -363,9 +380,8 @@ public actor ResourceFileStore {
     /// Module-only: access authorization must be acquired by ResourceCenter
     /// before it invokes this byte-lifetime operation.
     func borrow(_ id: LocalResourceFileID, now: Date = Date()) throws -> ResourceFileLease {
-        try prepare()
+        let record = try publishedRecord(id)
         guard leases.count < 64 else { throw ResourceStorageError.capacityExceeded }
-        guard let record = try journal.record(id), record.state == .published else { throw ResourceStorageError.unavailable }
         return try acquireLease(record, now: now)
     }
 
@@ -731,18 +747,35 @@ public actor ResourceFileStore {
         }
     }
 
-    func verifiedFile(id: LocalResourceFileID, checksum: ResourceChecksum, bytes: Int64) throws -> URL {
+    /// Ordinary reads need only the current published file, not a sweep of
+    /// every staging directory, export alias and placement in the account.
+    private func publishedRecord(_ id: LocalResourceFileID) throws -> ResourceFileRecord {
+        guard !closing else { throw ResourceStorageError.closed }
+        try Task.checkCancellation()
+        if !recovered { try prepare() }
+        guard let row = try journal.record(id), row.state == .published else { throw ResourceStorageError.unavailable }
+        let desired: ResourceFileStorage = row.retention == .cache ? .cache : .persistent
+        if desired == row.storage, let prepared = publishedDirectories[row.storage],
+           DirectoryIdentity(storageRoot(row.storage).appendingPathComponent("files")) == prepared {
+            return row
+        }
+        // Rebuild removed paths and finish pending moves before choosing a URL.
         try prepare()
-        guard let row = try journal.record(id), row.state == .published, row.checksum == checksum, row.byteCount == bytes else { throw ResourceStorageError.unavailable }
+        guard let refreshed = try journal.record(id), refreshed.state == .published else { throw ResourceStorageError.unavailable }
+        return refreshed
+    }
+
+    func verifiedFile(id: LocalResourceFileID, checksum: ResourceChecksum, bytes: Int64) throws -> URL {
+        let row = try publishedRecord(id)
+        guard row.checksum == checksum, row.byteCount == bytes else { throw ResourceStorageError.unavailable }
         try verifyPublished(row)
         return fileURL(id, storage: row.storage)
     }
 
     func borrowVerified(id: LocalResourceFileID, checksum: ResourceChecksum, bytes: Int64) throws -> ResourceFileLease {
-        try prepare()
+        let row = try publishedRecord(id)
         guard leases.count < 64 else { throw ResourceStorageError.capacityExceeded }
-        guard let row = try journal.record(id), row.state == .published, row.checksum == checksum,
-              row.byteCount == bytes else { throw ResourceStorageError.unavailable }
+        guard row.checksum == checksum, row.byteCount == bytes else { throw ResourceStorageError.unavailable }
         return try acquireLease(row, now: Date())
     }
 
@@ -814,10 +847,12 @@ public actor ResourceFileStore {
         let file = leases.removeValue(forKey: id)
         if let file, !leases.values.contains(file) {
             do {
-                if try journal.record(file)?.state == .retiring {
+                switch try journal.lastLeaseAction(file) {
+                case .retire:
                     try removeAllPlacements(file); try journal.finishDeletion(file)
-                } else {
+                case .reconcile:
                     try reconcilePlacements()
+                case .none: break
                 }
             } catch { recovered = false }
         }
@@ -907,6 +942,9 @@ public actor ResourceFileStore {
         }
         if !recovered { try recover(); recovered = true }
         try reconcilePlacements()
+        for storage in ResourceFileStorage.allCases {
+            publishedDirectories[storage] = DirectoryIdentity(storageRoot(storage).appendingPathComponent("files"))
+        }
     }
 
     private func recover() throws {
@@ -1110,15 +1148,22 @@ public actor ResourceFileStore {
 
     private func verify(_ file: URL, bytes: Int64, checksum: ResourceChecksum) throws {
         try Self.requireRegularFile(file)
-        guard try ResourceFileDigest.sha256(fileURL: file, expectedByteCount: bytes) == checksum.value else {
+        do {
+            guard try ResourceFileDigest.sha256(fileURL: file, expectedByteCount: bytes) == checksum.value else {
+                throw ResourceStorageError.integrityMismatch
+            }
+        } catch ClientMediaTransferError.byteCountMismatch {
             throw ResourceStorageError.integrityMismatch
         }
     }
 
     private func verifyPublished(_ record: ResourceFileRecord) throws {
         let file = fileURL(record.id, storage: record.storage)
-        try restoreFromPresentationAlias(record, to: file)
-        let before = VerifiedPublication(file, record: record)
+        var before = VerifiedPublication(file, record: record)
+        if before == nil, !presentationAliases.isEmpty {
+            try restoreFromPresentationAlias(record, to: file)
+            before = VerifiedPublication(file, record: record)
+        }
         if let before, verifiedPublications[record.id] == before { return }
         verifiedPublications[record.id] = nil
         do {
@@ -1148,6 +1193,10 @@ public actor ResourceFileStore {
     private func restoreFromPresentationAlias(_ record: ResourceFileRecord, to file: URL) throws {
         guard !FileManager.default.fileExists(atPath: file.path),
               let alias = presentationAliases.first(where: { leases[$0.key] == record.id })?.value else { return }
+        // A normal read only checked the storage directory. Validate this
+        // exceptional source independently before recreating the hard link.
+        let directory = alias.deletingLastPathComponent()
+        guard directory.resolvingSymlinksInPath().path == directory.path else { throw ResourceStorageError.unsafeFile }
         try verify(alias, bytes: record.byteCount, checksum: record.checksum)
         try FileManager.default.linkItem(at: alias, to: file)
     }

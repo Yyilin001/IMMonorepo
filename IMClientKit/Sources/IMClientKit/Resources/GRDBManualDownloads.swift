@@ -50,17 +50,45 @@ extension ResourceFileJournal {
     }
 
     static func messageMayResolve(_ message: MediaMessageLocation, mediaID: MediaID, db: Database) throws -> Bool {
-        guard try !GRDBLocalSyncStore.resourceRoomIsDenied(message.roomID, db: db),
-              try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM message_tombstones WHERE room_id=? AND message_id=?)", arguments: [message.roomID.rawValue,message.messageID.rawValue]) != true else { return false }
-        if let row = try Row.fetchOne(db, sql: "SELECT is_withdrawn,media_ids FROM message_projections WHERE room_id=? AND message_id=?", arguments: [message.roomID.rawValue,message.messageID.rawValue]) {
-            guard row["is_withdrawn"] as Bool == false,
-                  try GRDBLocalSyncStore.decodeMedia(row["media_ids"]).contains(where: { $0.mediaID == mediaID }) else { return false }
+        try messageAccess(message, mediaID: mediaID, db: db) != .denied
+    }
+
+    enum MessageAccess { case denied, unresolved, visible }
+
+    /// Unknown sources can still be resolved online. Only the exact visible
+    /// reference or live message can independently open already published bytes.
+    static func messageAccess(_ message: MediaMessageLocation, mediaID: MediaID, db: Database) throws -> MessageAccess {
+        // A constant left row preserves the distinction between an unknown
+        // source and an explicit denial, even when no directory entry exists.
+        let statement = try db.cachedStatement(sql: """
+            SELECT m.room_id,m.is_withdrawn,slot.key AS projected_ordinal,
+                EXISTS(SELECT 1 FROM message_tombstones WHERE message_id=:message) AS removed,
+                e.state,r.ordinal,r.media_id,
+                CASE WHEN r.media_id=:media THEN (\(GRDBLocalSyncStore.visibleResourceMessageReferenceSQL)) ELSE 0 END AS visible
+            FROM (SELECT 1)
+            LEFT JOIN message_projections m ON m.message_id=:message
+            LEFT JOIN json_each(m.media_ids) slot ON slot.value=:media
+            LEFT JOIN resource_entries e ON e.home_kind='room' AND e.home_id=:room AND e.media_id=:media
+            LEFT JOIN resource_references r ON r.context_kind='message' AND r.context_id=:message
+                AND r.home_id=:room AND (r.media_id=:media OR r.ordinal=slot.key OR r.media_id IS NULL)
+            """)
+        let room = message.roomID.rawValue
+        let references = try Row.fetchAll(statement, arguments: ["room": room, "message": message.messageID.rawValue, "media": mediaID.rawValue])
+        guard let row = references.first, row["removed"] as Bool == false,
+              row["state"] as String? == nil || row["state"] as String == ResourceState.ready.rawValue else { return .denied }
+        let projected: Int? = row["projected_ordinal"]
+        if let currentRoom: String = row["room_id"] {
+            guard currentRoom == room, row["is_withdrawn"] as Bool == false, projected != nil else { return .denied }
         }
-        let args: StatementArguments = [message.roomID.rawValue,message.messageID.rawValue,mediaID.rawValue]
-        let base = " FROM resource_references r WHERE r.context_kind='message' AND r.home_kind='room' AND r.home_id=? AND r.context_id=? AND r.media_id=?"
-        let known = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1" + base + ")", arguments: args) ?? false
-        if !known { return true }
-        return try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1" + base + " AND " + GRDBLocalSyncStore.visibleResourceMessageReferenceSQL + ")", arguments: args) ?? false
+        let matching = references.filter { $0["media_id"] as String? == mediaID.rawValue }
+        if !matching.isEmpty { return matching.contains { $0["visible"] as Bool } ? .visible : .denied }
+        // Snapshot activation can make a message visible before its bounded
+        // indexing job runs. A replaced or explicitly revoked ordinal wins.
+        guard try !GRDBLocalSyncStore.resourceRoomIsDenied(message.roomID, db: db) else { return .denied }
+        if let projected {
+            return references.contains { $0["ordinal"] as Int? == projected } ? .denied : .visible
+        }
+        return row["ordinal"] as Int? == nil ? .unresolved : .denied
     }
 
     func completeResolvedMessageDemand(mediaID: MediaID, message: MediaMessageLocation?, fileID: LocalResourceFileID, owner: UUID, now: Date = Date()) throws {

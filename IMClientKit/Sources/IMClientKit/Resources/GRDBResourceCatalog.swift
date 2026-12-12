@@ -74,7 +74,26 @@ public struct ResourceFileJournal: Sendable {
 
     func record(_ id: LocalResourceFileID) throws -> ResourceFileRecord? {
         try databasePool.read { db in
-            try Row.fetchOne(db, sql: Self.fileSelectSQL + " WHERE file_id=?", arguments: [id.value.uuidString]).map(Self.decode)
+            let statement = try db.cachedStatement(sql: Self.fileSelectSQL + " WHERE file_id=?")
+            return try Row.fetchOne(statement, arguments: [id.value.uuidString]).map(Self.decode)
+        }
+    }
+
+    enum LastLeaseAction { case none, retire, reconcile }
+
+    /// A plain read normally has no pending work. Check this file by primary
+    /// key before considering a full placement sweep.
+    func lastLeaseAction(_ id: LocalResourceFileID) throws -> LastLeaseAction {
+        try databasePool.read { db in
+            let statement = try db.cachedStatement(sql: """
+                SELECT f.state, ((f.retention='cache') <> (f.storage='cache')
+                    OR EXISTS(SELECT 1 FROM resource_file_operations o
+                        WHERE o.file_id=f.file_id AND o.kind='relocate')) AS needs_placement
+                FROM resource_files f WHERE f.file_id=?
+                """)
+            guard let row = try Row.fetchOne(statement, arguments: [id.value.uuidString]) else { return .none }
+            if row["state"] as String == ResourceFileState.retiring.rawValue { return .retire }
+            return row["needs_placement"] as Bool ? .reconcile : .none
         }
     }
 
@@ -211,6 +230,80 @@ public struct ResourceFileJournal: Sendable {
         roomID.map { "message:\($0.rawValue):\(mediaID.rawValue)" } ?? "message:\(mediaID.rawValue)"
     }
 
+    static func previewFamily(mediaID: MediaID, roomID: RoomID, size: MediaImagePreviewSize) -> String {
+        "preview:\(roomID.rawValue):\(mediaID.rawValue):\(size.rawValue)"
+    }
+
+    static func favoriteFamily(mediaID: MediaID, favoriteID: UUID) -> String {
+        "favorite:\(favoriteID.uuidString):\(mediaID.rawValue)"
+    }
+
+    /// On a cold start inspect both preview sizes under one source check.
+    /// The returned generation belongs to that same SQLite snapshot.
+    func localPreview(mediaID: MediaID, message: MediaMessageLocation, preferred: MediaImagePreviewSize,
+                      alternate: MediaImagePreviewSize?) throws -> (file: ResourceFileRecord, size: MediaImagePreviewSize, generation: Data)? {
+        try databasePool.read { db in
+            switch try Self.messageAccess(message, mediaID: mediaID, db: db) {
+            case .denied: throw ResourceStorageError.unavailable
+            case .unresolved: return nil
+            case .visible: break
+            }
+            let statement = try db.cachedStatement(sql: Self.fileSelectSQL + """
+
+                JOIN resource_cached_versions c ON c.file_id=f.file_id
+                WHERE c.media_id=? AND c.family=? AND f.state='published'
+                    AND EXISTS(SELECT 1 FROM resource_variants v WHERE v.home_kind='room' AND v.home_id=?
+                        AND v.media_id=c.media_id AND v.variant_kind='derived' AND v.file_id=f.file_id
+                        AND v.checksum=f.checksum AND v.byte_count=f.byte_count)
+                LIMIT 1
+                """)
+            for case let size? in [preferred, alternate] {
+                let family = Self.previewFamily(mediaID: mediaID, roomID: message.roomID, size: size)
+                if let row = try Row.fetchOne(statement, arguments: [mediaID.rawValue, family, message.roomID.rawValue]) {
+                    return try (Self.decode(row), size, Self.accessGeneration(db))
+                }
+            }
+            return nil
+        }
+    }
+
+    /// The family identifies a rendition, never the message entitled to show it.
+    /// Check the exact source and published file in the same database snapshot.
+    func localMessageFile(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize? = nil) throws -> ResourceFileRecord? {
+        if let size { return try localPreview(mediaID: mediaID, message: message, preferred: size, alternate: nil)?.file }
+        return try databasePool.read { db in
+            switch try Self.messageAccess(message, mediaID: mediaID, db: db) {
+            case .denied: throw ResourceStorageError.unavailable
+            case .unresolved: return nil
+            case .visible: break
+            }
+            // Immutable original metadata also identifies bytes published by a
+            // local upload or another source, even before a download job binds.
+            let statement = try db.cachedStatement(sql: Self.fileSelectSQL + """
+
+                JOIN resource_variants v ON v.checksum=f.checksum AND v.byte_count=f.byte_count
+                WHERE v.home_kind='room' AND v.home_id=? AND v.media_id=?
+                    AND v.variant_kind='original' AND v.variant_id='' AND v.version=1 AND f.state='published'
+                ORDER BY f.file_id LIMIT 1
+                """)
+            return try Row.fetchOne(statement, arguments: [message.roomID.rawValue, mediaID.rawValue]).map(Self.decode)
+        }
+    }
+
+    func localFavoriteFile(mediaID: MediaID, favoriteID: UUID) throws -> ResourceFileRecord? {
+        let family = Self.favoriteFamily(mediaID: mediaID, favoriteID: favoriteID)
+        return try databasePool.read { db in
+            let statement = try db.cachedStatement(sql: Self.fileSelectSQL + """
+
+                JOIN resource_cached_versions c ON c.file_id=f.file_id
+                WHERE c.media_id=? AND c.family=? AND f.state='published' LIMIT 1
+                """)
+            let file = try Row.fetchOne(statement, arguments: [mediaID.rawValue, family]).map(Self.decode)
+            try Self.requireFavoriteAccess(favoriteID, mediaID: mediaID, bytes: file?.byteCount, db: db)
+            return file
+        }
+    }
+
     static func publishedMessageOriginal(mediaID: MediaID, message: MediaMessageLocation, db: Database) throws -> ResourceFileRecord? {
         let family = messageDownloadFamily(mediaID: mediaID, roomID: message.roomID)
         // A transfer can finish after publishing bytes but before binding them to the cache family.
@@ -275,32 +368,43 @@ public struct ResourceFileJournal: Sendable {
     }
 
     func currentAccessGeneration() throws -> Data {
-        try databasePool.read { db in
-            guard let token = try Data.fetchOne(db, sql: "SELECT token FROM resource_access_generation WHERE singleton=1"), token.count == 16 else { throw ResourceStorageError.invalidRecord }
-            return token
-        }
+        try databasePool.read { try Self.accessGeneration($0) }
+    }
+
+    private static func accessGeneration(_ db: Database) throws -> Data {
+        let statement = try db.cachedStatement(sql: "SELECT token FROM resource_access_generation WHERE singleton=1")
+        guard let token = try Data.fetchOne(statement), token.count == 16 else { throw ResourceStorageError.invalidRecord }
+        return token
     }
 
     func requireFavoriteAccess(_ id: UUID, mediaID: MediaID, bytes: Int64? = nil) throws {
-        try databasePool.read { db in
-            guard let favorite = try GRDBLocalSyncStore.favorite(id: id, db: db),
-                  favorite.state == .saved, favorite.snapshot.id == id,
-                  favorite.snapshot.attachments.contains(where: {
-                      $0.mediaID == mediaID && (bytes == nil || $0.byteCount == bytes)
-                  }) else { throw ResourceStorageError.unavailable }
-        }
+        try databasePool.read { try Self.requireFavoriteAccess(id, mediaID: mediaID, bytes: bytes, db: $0) }
     }
 
-    func requireMessageAccess(_ message: MediaMessageLocation?, mediaID: MediaID) throws {
-        guard let message else { return }
+    private static func requireFavoriteAccess(_ id: UUID, mediaID: MediaID, bytes: Int64?, db: Database) throws {
+        guard let favorite = try GRDBLocalSyncStore.favorite(id: id, db: db),
+              favorite.state == .saved, favorite.snapshot.id == id,
+              favorite.snapshot.attachments.contains(where: {
+                  $0.mediaID == mediaID && (bytes == nil || $0.byteCount == bytes)
+              }) else { throw ResourceStorageError.unavailable }
+        // A saved snapshot is independent of room membership and message
+        // visibility, but cannot restore media explicitly rejected in its home.
+        let rejected = try db.cachedStatement(sql: """
+            SELECT EXISTS(SELECT 1 FROM resource_entries
+                WHERE home_kind='room' AND home_id=? AND media_id=? AND state='rejected')
+            """)
+        guard try Bool.fetchOne(rejected, arguments: [favorite.snapshot.source.roomID.rawValue,mediaID.rawValue]) == false
+        else { throw ResourceStorageError.unavailable }
+    }
+
+    func requireMessageAccess(_ message: MediaMessageLocation?, mediaID: MediaID, requireVisible: Bool = false) throws {
+        guard let message else {
+            if requireVisible { throw ResourceStorageError.unavailable }
+            return
+        }
         try databasePool.read { db in
-            guard try !GRDBLocalSyncStore.resourceRoomIsDenied(message.roomID, db: db),
-                  try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM message_tombstones WHERE room_id=? AND message_id=?)",
-                    arguments: [message.roomID.rawValue,message.messageID.rawValue]) != true else { throw ResourceStorageError.unavailable }
-            if let row = try Row.fetchOne(db, sql: "SELECT is_withdrawn,media_ids FROM message_projections WHERE room_id=? AND message_id=?", arguments: [message.roomID.rawValue,message.messageID.rawValue]) {
-                guard row["is_withdrawn"] as Bool == false,
-                      try GRDBLocalSyncStore.decodeMedia(row["media_ids"]).contains(where: { $0.mediaID == mediaID }) else { throw ResourceStorageError.unavailable }
-            }
+            let access = try Self.messageAccess(message, mediaID: mediaID, db: db)
+            guard access != .denied, !requireVisible || access == .visible else { throw ResourceStorageError.unavailable }
         }
     }
 
