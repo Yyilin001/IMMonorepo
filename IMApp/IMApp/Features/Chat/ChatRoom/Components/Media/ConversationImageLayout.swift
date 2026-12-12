@@ -4,19 +4,20 @@ import SwiftUI
 
 struct ConversationImageLayout: Layout {
     static let defaultWidth: CGFloat = 220
+    static let defaultMaxHeight: CGFloat = 320
     static let minHeight: CGFloat = 80
 
     let dimensions: LocalResourceImageDimensions?
-    var maxHeight: CGFloat = 320
+    var maxHeight: CGFloat = defaultMaxHeight
 
     static func size(
         dimensions: LocalResourceImageDimensions?,
         availableWidth: CGFloat = defaultWidth,
-        maxHeight: CGFloat = 320
+        maxHeight: CGFloat = defaultMaxHeight
     ) -> CGSize {
         let width = min(defaultWidth, availableWidth.isFinite ? max(1, availableWidth) : defaultWidth)
         let ratio = dimensions.map { CGFloat($0.width) / CGFloat($0.height) } ?? (4.0 / 3.0)
-        let clampedMaxHeight = maxHeight.isFinite ? max(1, maxHeight) : 320
+        let clampedMaxHeight = maxHeight.isFinite ? max(1, maxHeight) : defaultMaxHeight
         let naturalHeight = width / max(0.01, ratio)
         let floorHeight = min(minHeight, clampedMaxHeight)
         let height = min(clampedMaxHeight, max(floorHeight, naturalHeight))

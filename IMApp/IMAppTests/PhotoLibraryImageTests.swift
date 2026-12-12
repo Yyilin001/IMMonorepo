@@ -168,6 +168,96 @@ struct PhotoLibraryImageTests {
         #expect(abs(placeholderSize.height - expected.height) <= 1)
     }
 
+    @MainActor @Test("键盘弹出缩短视口时图片行高度保持完整且底部不被输入栏遮挡剪切")
+    func timelineImageRowKeepsFullHeightAndBottomClearsComposerWhenViewportShrinks() async throws {
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+
+        let dimensions = try LocalResourceImageDimensions(width: 1000, height: 2000)
+        let message = ConversationMessageItem(
+            id: "img-msg-1",
+            roomSequence: 1,
+            revision: 1,
+            text: "",
+            createdAt: Date(timeIntervalSince1970: 1_000),
+            isOutgoing: true,
+            isWithdrawn: false
+        )
+        let snapshot = MessageTimelinePresentation.Snapshot(
+            timeline: [.message(message, timelineSequence: 1)],
+            pending: [],
+            revision: 1
+        )
+        let host = UIHostingController(rootView: ChatTimelineScroll(
+            snapshot: snapshot,
+            roomID: "room-img",
+            visibleMessage: .constant(nil),
+            historical: false,
+            focusedMessageID: .constant(nil),
+            followsOwnSend: .constant(false),
+            latestRequest: 0,
+            canLoadOlder: false,
+            loadOlder: {},
+            header: { EmptyView() },
+            row: { _ in
+                VStack(alignment: .trailing, spacing: 5) {
+                    ConversationImageLayout(dimensions: dimensions) {
+                        Color.blue
+                    }
+                    Text("02:20").font(.caption2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            },
+            composer: {
+                Color.clear.frame(height: 64)
+            }
+        ))
+
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        func findCollection(in view: UIView) -> UICollectionView? {
+            if let collection = view as? UICollectionView, collection.accessibilityIdentifier == "im.message.list" { return collection }
+            for child in view.subviews { if let match = findCollection(in: child) { return match } }
+            return nil
+        }
+
+        var collectionView: UICollectionView?
+        for _ in 0..<100 {
+            host.view.layoutIfNeeded()
+            if let found = findCollection(in: host.view),
+               found.cellForItem(at: IndexPath(item: 0, section: 1)) != nil {
+                collectionView = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let cv = try #require(collectionView)
+        let cellBefore = try #require(cv.cellForItem(at: IndexPath(item: 0, section: 1)))
+        let heightBefore = cellBefore.frame.height
+        #expect(heightBefore >= 320)
+
+        // 模拟键盘弹出导致容器可见高度缩小到 300pt（小于 320pt 图片高度 + 64pt 输入栏）
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        host.view.setNeedsLayout()
+        for _ in 0..<40 {
+            host.view.layoutIfNeeded()
+            cv.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let cellAfter = try #require(cv.cellForItem(at: IndexPath(item: 0, section: 1)))
+        let visibleBottomInContent = cv.contentOffset.y + cv.bounds.height - cv.adjustedContentInset.bottom
+        #expect(abs(cellAfter.frame.height - heightBefore) <= 1)
+        #expect(cellAfter.frame.maxY <= visibleBottomInContent + 1.5)
+    }
+
     @MainActor @Test func preparingAttachmentKeepsPlaceholderAcrossProcessingUpdates() throws {
         let id = UUID()
         let date = Date()

@@ -11,7 +11,7 @@ struct InlineSearchBar: View {
     @State private var isEditing = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             SystemListSearchBar(
                 text: $text,
                 prompt: prompt,
@@ -24,18 +24,32 @@ struct InlineSearchBar: View {
                     text = ""
                     isActive?.wrappedValue = false
                 } label: {
-                    Text("取消")
-                        .fixedSize()
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .modifier(SearchDismissCircleBackground())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("取消搜索")
                 .accessibilityIdentifier(identifier + ".cancel")
             }
         }
         .padding(.leading, 8)
-        .padding(.trailing, 12)
+        .padding(.trailing, 8)
+    }
+}
+
+private struct SearchDismissCircleBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content.background(.secondary.opacity(0.14), in: Circle())
+        }
     }
 }
 #endif

@@ -423,7 +423,7 @@ private struct PendingImagePreview: View {
         VStack(spacing: 6) {
             ConversationImageLayout(
                 dimensions: image.dimensions,
-                maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
+                maxHeight: ConversationImageLayout.defaultMaxHeight
             ) {
                 ZStack {
                     if let thumbnail = model.thumbnail {

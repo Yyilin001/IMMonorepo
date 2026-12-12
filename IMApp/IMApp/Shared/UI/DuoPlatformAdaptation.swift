@@ -115,12 +115,22 @@ struct DuoSystemVerticalBarScope<Content: View>: View {
     }
 }
 
-/// 监听当前窗口实际尺寸（替代 `UIScreen.main`），兼容 iOS 17+ 与 macOS 15+。
+/// 监听当前窗口实际物理尺寸（替代 `UIScreen.main`）。
+///
+/// iOS 上直接读取所属 `UIWindow.bounds.size`，彻底免疫软件键盘弹出导致的内容区高度收缩；
+/// macOS 上使用窗口根视图 `onGeometryChange`。
 private struct WindowSizeObserverModifier: ViewModifier {
     let onChange: (CGSize) -> Void
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, macOS 15.0, *) {
+        #if os(iOS)
+        content.background(
+            UIWindowBoundsObserver(onChange: onChange)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
+        #else
+        if #available(macOS 15.0, *) {
             content.onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { _, newSize in
@@ -135,8 +145,66 @@ private struct WindowSizeObserverModifier: ViewModifier {
                 }
             }
         }
+        #endif
     }
 }
+
+#if os(iOS)
+private struct UIWindowBoundsObserver: UIViewRepresentable {
+    let onChange: (CGSize) -> Void
+
+    func makeUIView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        uiView.onChange = onChange
+        uiView.reportWindowBoundsIfNeeded()
+    }
+
+    final class ObserverView: UIView {
+        var onChange: ((CGSize) -> Void)?
+        private var lastReportedSize: CGSize = .zero
+        private var boundsObservation: NSKeyValueObservation?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            boundsObservation?.invalidate()
+            boundsObservation = nil
+            if let window {
+                boundsObservation = window.observe(\.bounds, options: [.initial, .new]) { [weak self] win, _ in
+                    let size = win.bounds.size
+                    Task { @MainActor [weak self] in
+                        self?.report(size)
+                    }
+                }
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportWindowBoundsIfNeeded()
+        }
+
+        func reportWindowBoundsIfNeeded() {
+            guard let size = window?.bounds.size, size.width > 0, size.height > 0 else { return }
+            report(size)
+        }
+
+        private func report(_ size: CGSize) {
+            guard size.width > 0, size.height > 0 else { return }
+            guard abs(size.width - lastReportedSize.width) > 0.5
+                    || abs(size.height - lastReportedSize.height) > 0.5 else { return }
+            lastReportedSize = size
+            onChange?(size)
+        }
+    }
+}
+#endif
 
 /// 面向半折叠（桌立/悬停态）的上下分区媒体容器：
 /// - 普通全屏态：直接全画幅展示主媒体内容；

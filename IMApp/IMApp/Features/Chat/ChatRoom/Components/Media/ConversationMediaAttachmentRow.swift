@@ -432,7 +432,7 @@ private struct ConversationMediaAttachmentRowContent: View {
         return VStack(alignment: .leading, spacing: 6) {
             ConversationImageLayout(
                 dimensions: imageDimensions,
-                maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
+                maxHeight: ConversationImageLayout.defaultMaxHeight
             ) {
                 if case .downloaded(let file) = mediaNode.previewState {
                     LocalMediaImagePreview(downloaded: file, accessibilityLabel: kindLabel,
@@ -819,7 +819,7 @@ private struct VideoAttachmentBubble: View {
         bubbleActionContainer {
             ConversationImageLayout(
                 dimensions: dimensions,
-                maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
+                maxHeight: ConversationImageLayout.defaultMaxHeight
             ) {
                 ZStack {
                     if let poster = activePoster {

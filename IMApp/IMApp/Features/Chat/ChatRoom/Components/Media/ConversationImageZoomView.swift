@@ -66,6 +66,12 @@ struct ConversationImageZoomView: UIViewRepresentable {
             showsHorizontalScrollIndicator = false
             showsVerticalScrollIndicator = false
             contentInsetAdjustmentBehavior = .never
+            if #available(iOS 26.0, *) {
+                topEdgeEffect.isHidden = true
+                bottomEdgeEffect.isHidden = true
+                leftEdgeEffect.isHidden = true
+                rightEdgeEffect.isHidden = true
+            }
             imageView.contentMode = .scaleAspectFit
             imageView.isAccessibilityElement = true
             imageView.accessibilityLabel = "图片"

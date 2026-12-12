@@ -72,8 +72,7 @@ struct ZoomableConversationImage: View {
     }
 
     private func viewer(preview: PlatformImage?, close: @escaping @MainActor () -> Void) -> some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        NavigationStack {
             ConversationOriginalImageView(
                 preview: preview,
                 originalSize: originalSize,
@@ -84,30 +83,104 @@ struct ZoomableConversationImage: View {
                 loadNativeOriginal: loadNativeOriginal,
                 onClose: close
             )
+            .background(.black)
+            .navigationTitle("图片")
+            #if os(iOS)
             .ignoresSafeArea()
-        }
-        .overlay(alignment: .topTrailing) {
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.black.opacity(0.45), in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+            .platformInlineNavigationTitle()
+            .duoDisableVerticalBar()
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .background(TransparentNavigationBarConfigurator().allowsHitTesting(false))
+            #endif
+            .modifier(TransparentViewerToolbarBackground())
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭", systemImage: "xmark", action: close)
+                        .accessibilityIdentifier("im.message.image.close")
+                }
             }
-            .buttonStyle(.plain)
-            .padding(.top, 8)
-            .padding(.trailing, 12)
-            .accessibilityLabel("关闭")
-            .accessibilityIdentifier("im.message.image.close")
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct TransparentViewerToolbarBackground: ViewModifier {
+    func body(content: Content) -> some View {
         #if os(iOS)
-        .duoDisableVerticalBar()
+        Group {
+            if #available(iOS 26.0, *) {
+                content
+                    .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+                    .scrollEdgeEffectHidden(true, for: .all)
+            } else if #available(iOS 18.0, *) {
+                content
+                    .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            } else {
+                content
+                    .toolbarBackground(.hidden, for: .navigationBar)
+            }
+        }
+        #elseif os(macOS)
+        Group {
+            if #available(macOS 26.0, *) {
+                content
+                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                    .scrollEdgeEffectHidden(true, for: .all)
+            } else if #available(macOS 15.0, *) {
+                content
+                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            } else {
+                content
+                    .toolbarBackground(.hidden, for: .windowToolbar)
+            }
+        }
+        #else
+        content
         #endif
     }
 }
+
+#if os(iOS)
+import UIKit
+
+/// 确保全屏图片查看器所在的 `UINavigationBar` 始终使用完全透明背景，
+/// 避免滚动视图触发默认半透明底色或底部分隔线，同时完整保留原生工具栏按钮样式。
+private struct TransparentNavigationBarConfigurator: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.applyTransparentNavigationBar()
+    }
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            applyTransparentNavigationBar()
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            applyTransparentNavigationBar()
+        }
+
+        func applyTransparentNavigationBar() {
+            guard let navBar = navigationController?.navigationBar else { return }
+            let appearance = UINavigationBarAppearance()
+            appearance.configureWithTransparentBackground()
+            appearance.backgroundColor = .clear
+            appearance.backgroundEffect = nil
+            appearance.shadowColor = .clear
+            appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+            navBar.standardAppearance = appearance
+            navBar.scrollEdgeAppearance = appearance
+            navBar.compactAppearance = appearance
+            navBar.compactScrollEdgeAppearance = appearance
+            navBar.isTranslucent = true
+            navBar.setBackgroundImage(UIImage(), for: .default)
+            navBar.shadowImage = UIImage()
+        }
+    }
+}
+#endif
 
 /// Open immediately with the thumbnail. Original transfer belongs to this
 /// presentation's task and never changes the chat row's dimensions or pixels.

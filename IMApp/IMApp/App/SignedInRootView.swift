@@ -125,24 +125,11 @@ struct SignedInRootView: View {
                     .accessibilityIdentifier("im.group-join.open")
                 }
             }
-            Section {
-                if conversationStore.hasMessageSearcher {
-                    Button("搜索消息", systemImage: "magnifyingglass") {
-                        rootNavigation.request(.search)
-                    }
-                    .accessibilityIdentifier("im.message.search")
-                }
-                Button(conversationStore.isShowingArchived ? "返回消息列表" : "隐藏的聊天",
-                       systemImage: conversationStore.isShowingArchived ? "tray" : "eye.slash") {
-                    Task { await conversationStore.toggleArchivedConversations() }
-                }
-                .accessibilityIdentifier("im.conversation.archive-toggle")
-            }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("会话工具")
-        .accessibilityHint("发起聊天、查找消息或切换聊天列表")
+        .accessibilityHint("发起聊天")
         .accessibilityIdentifier("im.conversation.tools")
     }
 
