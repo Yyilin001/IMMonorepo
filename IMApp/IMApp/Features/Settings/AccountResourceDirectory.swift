@@ -227,7 +227,7 @@ struct AccountResourceDetail: View {
                     }
                     Button("清理本机副本", role: .destructive) { command = .cleanup }
                 } footer: {
-                    Text("保留的文件不会被自动清理。打开与分享时仍需验证访问权限。")
+                    Text("保留的文件不会被自动清理。打开与分享时优先使用本机文件，已撤回或下架的资源无法使用。")
                 }
                 .disabled(stale || command != nil)
                 if preferredSource == nil {
@@ -264,7 +264,8 @@ struct AccountResourceDetail: View {
         .sheet(isPresented: $streaming) {
             if let source, let descriptor = detail?.descriptor {
                 LocalMediaPlayerSheet(downloaded: nil, kind: descriptor.kind, contentType: descriptor.contentType,
-                    accessibilityIdentifier: "im.resources.detail.player", onUnavailable: { streaming = false },
+                    accessibilityIdentifier: "im.resources.detail.player", onUnavailable: { _ in streaming = false },
+                    localFile: { try await library.downloader.localFile(.init(mediaID: key.mediaID), message: source.location) },
                     stream: { try await library.downloader.playback(.init(mediaID: key.mediaID), message: source.location) },
                     onDownload: { command = .download })
             }
@@ -369,10 +370,11 @@ struct AccountResourceDetail: View {
     }
 
     private func loadPreview() async {
-        guard let source, let kind = detail?.descriptor.kind, [.video, .image, .animatedImage].contains(kind),
+        guard let source, let descriptor = detail?.descriptor, [.video, .image, .animatedImage].contains(descriptor.kind),
               let thumbnailCache else { return }
         do {
-            let file = try await library.downloader.imagePreview(.init(mediaID: key.mediaID), message: source.location, size: .large)
+            let file = try await library.downloader.displayImage(.init(mediaID: key.mediaID), message: source.location, size: .large,
+                kind: descriptor.kind, byteCount: descriptor.byteCount)
             let lease = try await file.borrowFile()
             let image = await thumbnailCache.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 1280)
             await lease.release()

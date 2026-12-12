@@ -133,10 +133,10 @@ struct ConversationStoreTests {
         let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: [message]),
             sender: nil, userID: "current-user", roomID: "room-a", mediaDownloader: reader, mediaThumbnails: thumbnails)
         await store.refresh()
-        let searchImage = await store.loadSearchMediaThumbnail(mediaID: media.mediaID, messageID: try .init(message.id))
+        let searchImage = await store.loadSearchMediaThumbnail(presentation: message.mediaPresentations[0], messageID: try .init(message.id))
         #expect(searchImage === pixel.image)
         await store.loadImagePreview(media, from: message)
-        #expect(await reader.requestedSizes == [.thumbnail, .large])
+        #expect(await reader.requestedSizes == [.thumbnail, .thumbnail])
         let dimensions = try #require(store.previewDimensions(for: media.mediaID))
         #expect(dimensions.height == dimensions.width * 2)
         #expect(await reader.requests().isEmpty)
@@ -195,6 +195,126 @@ struct ConversationStoreTests {
         try await files.close()
     }
 
+    private func indexLocalImage(_ media: MediaReference, at location: MediaMessageLocation,
+                                 store: GRDBLocalSyncStore, original: Bool) async throws {
+        let checksum = original ? "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a"
+                                : String(repeating: "c", count: 64)
+        let descriptor = try ResourceDescriptor(key: .init(home: .room(location.roomID), mediaID: media.mediaID),
+            revision: 1, displayName: .init("photo.png"), contentType: "image/png", byteCount: 4,
+            checksum: .init(value: checksum), state: .ready)
+        try await store.indexResource(descriptor, reference: .message(location, ordinal: 0), businessRevision: 1)
+    }
+
+    @Test("重启后首屏异步复用本机预览或小图原件，撤回时不会发布迟到的图片",
+          arguments: ["large", "thumbnail", "original", "withdrawn"])
+    func initialLocalImageAfterRestart(source: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "cold-image-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        let resolver = PreviewWindowResolver()
+        let service = ClientMediaDownloadService(targetResolver: resolver,
+            byteTransfer: ResourceMediaSeedBytes(Data([1, 2, 3, 4])))
+        let first = try await makeResourceMediaTestDownloader(downloader: service, directory: root)
+        try await indexLocalImage(media, at: location, store: first.store, original: source == "original")
+        if source == "original" {
+            _ = try await first.download(media, message: location)
+        } else {
+            _ = try await first.downloader.imagePreview(media, message: location, size: source == "thumbnail" ? .thumbnail : .large)
+        }
+        try await first.close()
+
+        let reopened = try await makeResourceMediaTestDownloader(downloader: service, directory: root)
+        let message = ConversationMessageItem(id: location.messageID.rawValue, revision: 1, text: "", media: [media],
+            mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image, contentType: "image/png", byteCount: 4)],
+            createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        let data = ConversationDataSourceFake(summaries: [], messages: [message])
+        let decoded = FirstPreviewDecodeCount(), release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let image = SendableImage(image: UIImage())
+        let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
+            #expect(size == 320)
+            await decoded.record()
+            for await _ in release.stream { break }
+            return image
+        }
+        let store = makeConversationDetailStore(dataSource: data, sender: nil, userID: "current-user",
+            roomID: location.roomID.rawValue, mediaDownloader: reopened.downloader, mediaThumbnails: thumbnails)
+        await store.refresh()
+        #expect(store.state == .loaded)
+        #expect(store.messages == [message])
+        #expect(store.initialImagePreviews.isEmpty)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await decoded.value == 0 { try #require(ContinuousClock.now < deadline); await Task.yield() }
+        let row = Task { await store.loadImagePreview(media, from: message) }
+        if source == "withdrawn" {
+            await data.replaceMessages([.init(id: message.id, revision: 2, text: "", createdAt: .now,
+                                              isOutgoing: false, isWithdrawn: true)])
+            await store.refresh()
+        }
+        release.continuation.finish()
+        await row.value
+        if source == "withdrawn" {
+            #expect(store.initialImagePreviews.isEmpty)
+            #expect(store.imagePreviewStates.isEmpty)
+        } else {
+            #expect(store.initialImagePreviews[media.mediaID]?.image === image.image)
+            guard case .downloaded = store.imagePreviewStates[media.mediaID] else {
+                Issue.record("未恢复首屏图片")
+                return
+            }
+            if source == "original" {
+                #expect(store.mediaDownloadState(for: media) == store.imagePreviewStates[media.mediaID])
+                let fromSearch = await store.loadSearchMediaThumbnail(presentation: message.mediaPresentations[0],
+                    messageID: location.messageID)
+                #expect(fromSearch === image.image)
+            }
+        }
+        #expect(await decoded.value == 1)
+        #expect(await resolver.previewCalls == (source == "original" ? 0 : 1))
+        #expect(await resolver.originalCalls == (source == "original" ? 1 : 0))
+        await thumbnails.close()
+        try await reopened.close()
+    }
+
+    @Test("聊天气泡只请求 320，点开后再取大预览，重开大图不重复下载")
+    func bubbleRequestsLargeRenditionOnlyInViewer() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "bubble-viewer-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resolver = PreviewWindowResolver()
+        let files = try await makeResourceMediaTestDownloader(downloader: .init(targetResolver: resolver,
+            byteTransfer: MediaByteTransferFake(downloadedData: Data([1, 2, 3, 4]))), directory: root)
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        try await indexLocalImage(media, at: location, store: files.store, original: false)
+        let message = ConversationMessageItem(id: location.messageID.rawValue, revision: 1, text: "", media: [media],
+            mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image, contentType: "image/png", byteCount: 4)],
+            createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        let small = SendableImage(image: UIImage()), large = SendableImage(image: UIImage())
+        let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
+            #expect(size == 320 || size == 1280)
+            return size == 320 ? small : large
+        }
+        let source = ConversationDataSourceFake(summaries: [], messages: [message])
+        let store = makeConversationDetailStore(dataSource: source, sender: nil, userID: "user",
+            roomID: location.roomID.rawValue, mediaDownloader: files.downloader, mediaThumbnails: thumbnails)
+        await store.refresh()
+        await store.loadImagePreview(media, from: message)
+        #expect(await resolver.sizes == [.thumbnail])
+        #expect(store.initialImagePreviews[media.mediaID]?.image === small.image)
+        for _ in 0..<2 {
+            #expect(await store.expandedImage(media, from: message) === large.image)
+            #expect(store.initialImagePreviews[media.mediaID]?.image === small.image)
+        }
+        #expect(await resolver.sizes == [.thumbnail, .large])
+        #expect(await resolver.originalCalls == 0)
+        await source.replaceMessages([])
+        await store.refresh()
+        #expect(await store.expandedImage(media, from: message) == nil)
+        await thumbnails.close()
+        try await files.close()
+    }
+
     @Test func fourImagePagesReleaseCacheGrantsAndCanBeReopened() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "preview-window-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -209,8 +329,12 @@ struct ConversationStoreTests {
                 text: "", media: [media], mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image,
                     contentType: "image/jpeg", byteCount: 4)], createdAt: .now, isOutgoing: false, isWithdrawn: false)
         }
+        let room = RoomID(uuid: UUID())
+        let latest = try #require(rows.last)
+        let media = try #require(latest.media.first)
+        try await indexLocalImage(media, at: .init(roomID: room, messageID: MessageID(latest.id)), store: files.store, original: false)
         let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: rows),
-            sender: nil, userID: "current-user", roomID: UUID().uuidString.lowercased(),
+            sender: nil, userID: "current-user", roomID: room.rawValue,
             mediaDownloader: files.downloader, mediaThumbnails: thumbnails)
         await store.refresh()
         for page in 1...4 {
@@ -226,15 +350,13 @@ struct ConversationStoreTests {
             }
             #expect(store.imagePreviewStates.count <= 32)
         }
-        let latest = try #require(rows.last)
-        let media = try #require(latest.media.first)
         #expect(store.imagePreviewStates[media.mediaID] == nil)
         await store.loadImagePreview(media, from: latest)
         let node = store.mediaStateNode(for: media.mediaID)
         store.releaseRowFiles(for: media.mediaID)
         #expect(store.imagePreviewStates[media.mediaID] == nil)
         guard case .downloaded = node.previewState else { Issue.record("Reopened visible row lost its own grant"); return }
-        #expect(await resolver.previewCalls == 321)
+        #expect(await resolver.previewCalls == 320)
         #expect(await resolver.originalCalls == 0)
         await thumbnails.close()
         try await files.close()
@@ -256,7 +378,7 @@ struct ConversationStoreTests {
             await decodeCount.record(); return pixel
         }
         let lease = try await file.borrowFile()
-        _ = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 1280)
+        _ = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 320)
         await lease.release()
         let reader = ConversationMediaDownloaderFake(result: .failure, cachedPreview: file)
         let message = ConversationMessageItem(id: UUID().uuidString, revision: 1, text: "", media: [media],
@@ -316,8 +438,8 @@ struct ConversationStoreTests {
         #expect(store.messageActionFeedback == nil)
     }
 
-    @Test("已过期的本机原件只在用户操作后验证，滑过消息不触发授权或正文下载")
-    func passiveExpiredOriginalNeedsExplicitAuthorization() async throws {
+    @Test("本机原件的消息来源尚未确认时，滑过消息不触发授权或正文下载")
+    func passiveUnconfirmedOriginalNeedsExplicitAuthorization() async throws {
         let reference = MediaReference(mediaID: .init(uuid: UUID()))
         let message = ConversationMessageItem(id: UUID().uuidString, revision: 1, text: "cached photo",
             media: [reference], mediaPresentations: [try testPresentation(for: reference)], createdAt: .now,
@@ -337,6 +459,53 @@ struct ConversationStoreTests {
         #expect(await reader.requests() == [reference])
         #expect(node.downloadState == .downloaded(file))
         #expect(!node.needsAuthorization)
+    }
+
+    @Test("视频转场中收到拒绝时仅关闭对应附件的查看器")
+    func deniedPlaybackDuringZoomClosesOnlyItsCover() async throws {
+        guard #available(iOS 18, *) else { return }
+        let reader = ConversationMediaDownloaderFake(result: .failure)
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let video = try MediaPresentation(mediaID: media.mediaID, kind: .video, contentType: "video/mp4", byteCount: 512)
+        let message = ConversationMessageItem(id: "message-a", revision: 1, text: "", media: [media],
+            mediaPresentations: [video], createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: [message]),
+            sender: nil, userID: "current-user", roomID: "room-a", mediaDownloader: reader)
+        await store.refresh()
+        await reader.denyAccess()
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; previous?.makeKey() }
+        let owner = UIViewController()
+        let poster = UIView(frame: CGRect(x: 50, y: 160, width: 160, height: 100))
+        owner.view.addSubview(poster)
+        window.rootViewController = owner
+        window.makeKeyAndVisible()
+        let presenter = MessageZoomPresenter()
+        presenter.owner = owner
+        presenter.source = { _ in poster }
+        let other = UUID()
+        var invalidatedOther = false
+        store.beginMediaCover(id: other, mediaID: .init(uuid: UUID())) { invalidatedOther = true }
+        defer { store.setMediaPresented(false, id: other) }
+        let key = MessageZoomID(roomID: "room-a", rowID: "message-message-a", mediaID: media.mediaID)
+        presenter.present(key, store: store) { close in
+            LocalMediaPlayerSheet(downloaded: nil, kind: .video, contentType: video.contentType,
+                accessibilityIdentifier: "test.video", onUnavailable: store.mediaFileUnavailable,
+                stream: { try await store.openPlayback(media, from: message) }, onClose: close)
+        }
+        #expect(store.coveringMedia.count == 2)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while owner.presentedViewController != nil || store.coveringMedia.count > 1 {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(store.mediaDownloadState(for: media) == .failed)
+        #expect(!invalidatedOther)
+        #expect(store.coveringMedia == [other])
     }
 
     @Test("多个查看器逐一退出后才恢复已读上报")
@@ -1061,11 +1230,11 @@ struct ConversationStoreTests {
         #expect(store.messageActionFeedback == ResourceFailure.message(ConversationMediaDownloadFailure.failed))
     }
 
-    @Test func refreshedRedactionDiscardsEveryCachedAttachmentFromTheFormerMessage() async throws {
+    @Test func refreshedRedactionInvalidatesEveryAttachmentFromTheFormerMessage() async throws {
         let firstReference = MediaReference(mediaID: try .init("00000000-0000-0000-0000-000000000513"))
         let secondReference = MediaReference(mediaID: try .init("00000000-0000-0000-0000-000000000514"))
         let visible = ConversationMessageItem(
-            id: "message-later-redacted",
+            id: UUID().uuidString,
             revision: 1,
             text: "带有两个附件的消息",
             media: [firstReference, secondReference],
@@ -1088,7 +1257,7 @@ struct ConversationStoreTests {
             dataSource: source,
             sender: nil,
             userID: "current-user",
-            roomID: "room-a",
+            roomID: UUID().uuidString,
             mediaDownloader: downloader
         )
 
@@ -4420,6 +4589,11 @@ private actor ConversationMediaDownloaderFake: ConversationMediaDownloading {
     private var denied = false
     func denyAccess() { denied = true }
 
+    func playback(_ media: MediaReference, message: MediaMessageLocation) throws -> ResourcePlaybackSession? {
+        if denied { throw ClientMediaTransferError.authorizationDenied }
+        return nil
+    }
+
     func download(_ media: MediaReference, message: MediaMessageLocation?) throws -> DownloadedConversationMedia {
         lastMessageLocation = message
         requestsValue.append(media)
@@ -4442,7 +4616,7 @@ private actor ConversationMediaCacheDiscardingFake: ConversationMediaDownloading
         throw ConversationMediaDownloadFailure.failed
     }
 
-    func discard(_ media: MediaReference) {
+    func invalidate(_ media: MediaReference, from message: MediaMessageLocation) {
         discarded.append(media)
     }
 
@@ -4450,7 +4624,8 @@ private actor ConversationMediaCacheDiscardingFake: ConversationMediaDownloading
 }
 
 private actor PreviewWindowResolver: ClientMediaDownloadTargetResolver {
-    private(set) var previewCalls = 0
+    private(set) var sizes: [MediaImagePreviewSize] = []
+    var previewCalls: Int { sizes.count }
     private(set) var originalCalls = 0
 
     func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) throws -> ClientMediaTransferTarget {
@@ -4459,7 +4634,7 @@ private actor PreviewWindowResolver: ClientMediaDownloadTargetResolver {
     }
 
     func resolveImagePreviewTarget(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) throws -> ClientMediaTransferTarget {
-        previewCalls += 1
+        sizes.append(size)
         let variant = try ResourceVariantDescriptor(
             key: .init(resource: .init(home: .room(message.roomID), mediaID: mediaID),
                        rendition: .derived(id: .init(uuid: try #require(mediaID.uuidValue)), version: .init(1))),

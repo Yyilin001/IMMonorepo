@@ -11,6 +11,7 @@ struct LocalMediaImagePreview: View {
     let initialImage: PlatformImage?
     let onUnavailable: @MainActor () -> Void
     let maximumPixelSize: Int
+    let loadExpanded: (@MainActor () async -> PlatformImage?)?
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
     let loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
     @Environment(\.mediaThumbnailCache) private var thumbnailCache
@@ -18,6 +19,7 @@ struct LocalMediaImagePreview: View {
 
     init(downloaded: DownloadedConversationMedia, accessibilityLabel: String, accessibilityValue: String,
          accessibilityIdentifier: String, initialImage: PlatformImage? = nil, maximumPixelSize: Int = 2048,
+                 loadExpanded: (@MainActor () async -> PlatformImage?)? = nil,
          loadOriginal: (@MainActor () async -> PlatformImage?)? = nil,
          loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil,
          onUnavailable: @escaping @MainActor () -> Void) {
@@ -28,6 +30,7 @@ struct LocalMediaImagePreview: View {
         self.initialImage = initialImage
         self.onUnavailable = onUnavailable
         self.maximumPixelSize = maximumPixelSize
+        self.loadExpanded = loadExpanded
         self.loadOriginal = loadOriginal
         self.loadNativeOriginal = loadNativeOriginal
     }
@@ -35,7 +38,8 @@ struct LocalMediaImagePreview: View {
     var body: some View {
         Group {
             if let image = model?.image ?? initialImage {
-                ZoomableConversationImage(image: image, originalSize: accessibilityValue, loadOriginal: loadOriginal, loadNativeOriginal: loadNativeOriginal)
+                ZoomableConversationImage(image: image, originalSize: accessibilityValue, loadExpanded: loadExpanded,
+                    loadOriginal: loadOriginal, loadNativeOriginal: loadNativeOriginal)
             } else {
                 ConversationMediaPlaceholder()
             }

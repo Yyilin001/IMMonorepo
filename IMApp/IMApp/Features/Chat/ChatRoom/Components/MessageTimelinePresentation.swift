@@ -35,6 +35,12 @@ final class MessageTimelinePresentation {
     private(set) var hasInvalidSnapshot = false
     @ObservationIgnored private(set) var revision = 0
 
+    #if os(iOS)
+    func contains(_ key: MessageZoomID) -> Bool {
+        rowsByID[key.rowID].map(key.matches) ?? false
+    }
+    #endif
+
     func rowNode(for id: String) -> MessageRowNode? {
         rowNodes.node(for: id) { rowsByID[id] }
     }
@@ -352,6 +358,7 @@ private struct PendingImagePreview: View {
                                     fillMode: .dissolve,
                                     colorStyle: .fullSpectrum
                                 )
+                                .messageZoomSource(image.mediaID)
                         }
                     } else if image.isVideo {
                         Color.black.opacity(0.75)

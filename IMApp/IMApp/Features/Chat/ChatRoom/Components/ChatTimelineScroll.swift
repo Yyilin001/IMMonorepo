@@ -316,6 +316,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
 
         let controller = TimelineCollectionViewController(collectionView: collectionView)
         context.coordinator.collectionView = collectionView
+        context.coordinator.zoom.owner = controller
         collectionView.onLayoutMetricsChanged = { [weak coordinator = context.coordinator] in
             coordinator?.handleLayoutMetricsChanged()
         }
@@ -330,6 +331,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
     }
 
     static func dismantleUIViewController(_ uiViewController: TimelineCollectionViewController, coordinator: Coordinator) {
+        coordinator.zoom.detach()
         let collectionView = uiViewController.collectionView
         collectionView.onLayoutMetricsChanged = nil
         collectionView.dataSource = nil
@@ -359,6 +361,20 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
 
         var parent: NativeChatTimelineView
         weak var collectionView: TimelineCollectionView?
+        let zoom = MessageZoomPresenter()
+
+        private func zoomSource(for key: MessageZoomID) -> UIView? {
+            guard let collectionView, key.roomID == parent.roomID, parent.model.contains(key) else { return nil }
+            let viewport = collectionView.bounds.inset(by: collectionView.adjustedContentInset)
+            for path in collectionView.indexPathsForVisibleItems where path.section == 1 {
+                guard displayedRowIDs.indices.contains(path.item), displayedRowIDs[path.item] == key.rowID,
+                      let cell = collectionView.cellForItem(at: path), !cell.isHidden,
+                      let anchor = MessageZoomAnchorView.find(key, in: cell.contentView),
+                      viewport.intersects(anchor.convert(anchor.bounds, to: collectionView)) else { continue }
+                return anchor
+            }
+            return nil
+        }
 
         private var displayedRowIDs: [String] = []
         private var hasCompletedInitialScroll = false
@@ -404,10 +420,12 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
             self.lastLatestRequest = parent.latestRequest
             self.lastOwnSendScrollRequest = parent.ownSendScrollRequest
             super.init()
+            zoom.source = { [weak self] key in self?.zoomSource(for: key) }
         }
 
         func update(parent: NativeChatTimelineView) {
             self.parent = parent
+            zoom.revalidate(in: parent.roomID, model: parent.model)
             guard let collectionView else { return }
 
             defer { scheduleVisibilityUpdate() }
@@ -622,8 +640,10 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
             let rowID = displayedRowIDs[indexPath.item]
             let model = parent.model
             let rowBuilder = parent.row
+            let zoomRow = MessageZoomRow(roomID: parent.roomID, rowID: rowID, presenter: zoom)
             cell.contentConfiguration = UIHostingConfiguration {
                 ChatObservedTimelineCell(rowID: rowID, model: model, row: rowBuilder)
+                    .environment(\.messageZoomRow, zoomRow)
             }
             .margins(.all, 0)
             .background(.clear)

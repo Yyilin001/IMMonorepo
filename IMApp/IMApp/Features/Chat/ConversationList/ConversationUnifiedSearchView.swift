@@ -220,7 +220,7 @@ struct ConversationUnifiedSearchView: View {
             navigation.push(ConversationMessageSearchRoute(roomID: group.roomID, initialQuery: query))
         } else {
             let hit = group.latestHit
-            store.prefetchRoomOnEntry(roomID: hit.roomID.rawValue)
+            store.prefetchRoomOnEntry(roomID: hit.roomID.rawValue, focusedMessageID: hit.messageID)
             navigation.pushConversation(.init(roomID: hit.roomID, messageID: hit.messageID))
         }
     }

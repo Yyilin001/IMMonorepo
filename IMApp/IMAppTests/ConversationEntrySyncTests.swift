@@ -12,6 +12,7 @@ struct ConversationEntrySyncTests {
         private var checkpoint: ConversationRoomReadCheckpoint
         private let timelineOffset: UInt64
         private(set) var timelineReadCount = 0
+        private(set) var lastTimelineLimit: Int?
 
         init(messages: [ConversationMessageItem], checkpoint: ConversationRoomReadCheckpoint, timelineOffset: UInt64 = 0) {
             self.timelineOffset = timelineOffset
@@ -39,6 +40,7 @@ struct ConversationEntrySyncTests {
 
         func timelinePage(in _: String, for _: String, before cursor: ConversationTimelineCursor?, limit: Int) async throws -> ConversationTimelinePage {
             timelineReadCount += 1
+            lastTimelineLimit = limit
             let candidates = messages.filter { $0.roomSequence - timelineOffset < (cursor?.timelineSequence ?? .max) }
             let items = candidates.suffix(limit).map { ConversationTimelineItem.message($0, timelineSequence: $0.roomSequence - timelineOffset) }
             return ConversationTimelinePage(items: items, olderCursor: candidates.count > limit ? items.first?.cursor : nil)
@@ -441,6 +443,85 @@ struct ConversationEntrySyncTests {
 
         #expect(await sync.pageCalls == 1)
         #expect(requests.contains(where: { $0.roomIDs == ["room-prefetch"] }))
+    }
+
+    private actor EntryImageReader: ConversationMediaDownloading {
+        private(set) var started: [MediaMessageLocation] = []
+        private(set) var cancelled: [MediaMessageLocation] = []
+
+        func cachedFile(_ media: MediaReference, message: MediaMessageLocation?) -> DownloadedConversationMedia? { nil }
+        func borrowCached(_ media: MediaReference, message: MediaMessageLocation?) -> ConversationMediaFileLease? { nil }
+
+        func localBubblePreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                                thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview? {
+            #expect(media.mediaID == presentation.mediaID)
+            started.append(message)
+            do { try await Task.sleep(for: .seconds(10)) }
+            catch {
+                if Task.isCancelled { cancelled.append(message) }
+                throw error
+            }
+            return nil
+        }
+
+        func download(_ media: MediaReference, message: MediaMessageLocation?) throws -> DownloadedConversationMedia {
+            Issue.record("点击会话不能发起原件下载")
+            throw MediaFileAccessError.unavailable
+        }
+
+        func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) throws -> DownloadedConversationMedia {
+            Issue.record("进房预读只允许使用本地图片")
+            throw MediaFileAccessError.unavailable
+        }
+
+        func waitFor(startCount: Int, cancelCount: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while started.count < startCount || cancelled.count < cancelCount {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+    }
+
+    @Test("点击会话即预读最近的本机图片，切换、定位消息和退出都会取消不再需要的预读")
+    func tapPreparesLocalImagesWithoutWaitingForSyncOrOpeningTheDetail() async throws {
+        let messages: [ConversationMessageItem] = try (1...10).map { index in
+            let media = MediaReference(mediaID: .init(uuid: UUID()))
+            let file = index == 9
+            let presentation = try MediaPresentation(mediaID: media.mediaID, kind: file ? .file : .image,
+                contentType: file ? "application/octet-stream" : "image/png", byteCount: 32)
+            return .init(id: MessageID(uuid: UUID()).rawValue, roomSequence: UInt64(index), revision: 1,
+                         text: "", media: [media], mediaPresentations: [presentation],
+                         createdAt: .now, isOutgoing: false, isWithdrawn: index == 10)
+        }
+        let source = MutableEntryDataSource(messages: messages, checkpoint: .unknown)
+        let reader = EntryImageReader(), cache = LocalMediaThumbnailCache(directories: [])
+        let first = RoomID(uuid: UUID()), second = RoomID(uuid: UUID())
+        let list = ConversationListStore(environment: .init(userID: UserID(uuid: UUID()).rawValue,
+            projections: .init(dataSource: source), media: .init(downloader: reader, thumbnails: cache)))
+        list.prefetchRoomOnEntry(roomID: first.rawValue)
+        list.prefetchRoomOnEntry(roomID: first.rawValue)
+        try await reader.waitFor(startCount: 4, cancelCount: 0)
+        #expect(await source.timelineReadCount == 1)
+        #expect(await source.lastTimelineLimit == 8)
+        let requests = await reader.started
+        #expect(Set(requests.map(\.messageID.rawValue)) == Set(messages[4...7].map(\.id)))
+        #expect(requests.allSatisfy { $0.roomID == first })
+
+        list.prefetchRoomOnEntry(roomID: second.rawValue)
+        list.cancelEntryImages(in: first)
+        try await reader.waitFor(startCount: 8, cancelCount: 4)
+        #expect(await reader.cancelled.allSatisfy { $0.roomID == first })
+        list.prefetchRoomOnEntry(roomID: first.rawValue, focusedMessageID: .init(uuid: UUID()))
+        try await reader.waitFor(startCount: 8, cancelCount: 8)
+        #expect(await source.timelineReadCount == 2)
+        list.prefetchRoomOnEntry(roomID: first.rawValue)
+        try await reader.waitFor(startCount: 12, cancelCount: 8)
+        list.cancelEntryImages(in: first)
+        try await reader.waitFor(startCount: 12, cancelCount: 12)
+        #expect(await reader.started.count == 12)
+        #expect(await source.timelineReadCount == 3)
+        await cache.close()
     }
 
     private actor TailFirstFakeSynchronizer: ActiveHybridGroupTailSynchronizing {

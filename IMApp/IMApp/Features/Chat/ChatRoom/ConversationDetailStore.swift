@@ -127,9 +127,19 @@ final class ConversationDetailStore {
     @ObservationIgnored private var activeDownloads: [MediaID: ManagedResourceTransfer] = [:]
     private(set) var coveringMedia: Set<UUID> = []
 
+    @ObservationIgnored private var mediaCovers: [UUID: (mediaID: MediaID, invalidate: @MainActor () -> Void)] = [:]
+
+    func beginMediaCover(id: UUID, mediaID: MediaID, invalidate: @escaping @MainActor () -> Void) {
+        mediaCovers[id] = (mediaID, invalidate)
+        setMediaPresented(true, id: id)
+    }
+
     func setMediaPresented(_ shown: Bool, id: UUID) {
         if shown { coveringMedia.insert(id) }
-        else { coveringMedia.remove(id) }
+        else {
+            mediaCovers[id] = nil
+            coveringMedia.remove(id)
+        }
     }
 
     func observeDownloads(in center: ResourceCenter) async {
@@ -412,7 +422,8 @@ final class ConversationDetailStore {
             if refreshTimeline { await discardMediaRevokedByRedaction(previous: messages, refreshed: refreshedMessages) }
             try Task.checkCancellation()
             guard generation == refreshGeneration else { return }
-            if refreshTimeline, timeline.isEmpty {
+            let isInitialPage = refreshTimeline && timeline.isEmpty
+            if isInitialPage {
                 await seedDecodedImagePreviews(from: refreshedMessages, generation: generation)
                 try Task.checkCancellation()
                 guard generation == refreshGeneration else { return }
@@ -429,6 +440,7 @@ final class ConversationDetailStore {
                     messages = refreshedMessages
                     timeline = refreshedTimeline
                     timelineRevision &+= 1
+                    if isInitialPage { prepareInitialImagePreviews() }
                 }
                 if deferredCount > 0 {
                     pendingNewMessagesBannerCount = max(pendingNewMessagesBannerCount, deferredCount)
@@ -715,7 +727,9 @@ final class ConversationDetailStore {
             for media in message.media {
                 guard !Task.isCancelled else { return }
                 outgoingPreviews.removeObject(forKey: media.mediaID.rawValue as NSString)
-                await cache?.discard(media)
+                if let location = try? MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id)) {
+                    await cache?.invalidate(media, from: location)
+                }
             }
         }
     }
@@ -1217,6 +1231,9 @@ final class ConversationDetailStore {
 
     private func pruneMediaOutsideWindow() {
         let retained = Set(messages.lazy.filter { !$0.isWithdrawn }.flatMap(\.media).map(\.mediaID))
+        for (id, pending) in initialPreviewTasks where !containsMedia(.init(mediaID: id), from: pending.message) {
+            initialPreviewTasks.removeValue(forKey: id)?.task.cancel()
+        }
         mediaDownloadStates = mediaDownloadStates.filter { retained.contains($0.key) }
         imagePreviewStates = imagePreviewStates.filter { retained.contains($0.key) }
         retainedFileMediaIDs.removeAll { !retained.contains($0) }
@@ -1290,6 +1307,39 @@ final class ConversationDetailStore {
 
     @ObservationIgnored private(set) var imagePreviewStates: [MediaID: ConversationMediaDownloadState] = [:]
     @ObservationIgnored private var imagePreviewRequestIDs: [MediaID: UUID] = [:]
+    @ObservationIgnored private var initialPreviewTasks: [MediaID: (message: ConversationMessageItem, task: Task<Void, Never>)] = [:]
+
+    private func containsMedia(_ media: MediaReference, from message: ConversationMessageItem) -> Bool {
+        messages.contains {
+            $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media)
+        }
+    }
+
+    /// Navigation may not have started an entry read (for example a deep link).
+    /// Join any matching work now, without holding back the message snapshot.
+    private func prepareInitialImagePreviews() {
+        guard mediaDownloader != nil, mediaThumbnails != nil else { return }
+        for message in messages.suffix(8).reversed() where !message.isWithdrawn {
+            for media in message.media {
+                guard !Task.isCancelled, initialPreviewTasks.count < 4 else { return }
+                let id = media.mediaID
+                guard previewState(for: id) == nil, initialPreviewTasks[id] == nil,
+                      message.mediaPresentations.contains(where: {
+                          $0.mediaID == id && [.image, .animatedImage, .video].contains($0.kind)
+                      }) else { continue }
+                let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+                    defer { if !Task.isCancelled { self?.initialPreviewTasks[id] = nil } }
+                    await self?.readImagePreview(media, from: message, demand: .initial)
+                }
+                initialPreviewTasks[id] = (message, task)
+            }
+        }
+    }
+
+    func cancelInitialImagePreviews() {
+        for pending in initialPreviewTasks.values { pending.task.cancel() }
+        initialPreviewTasks.removeAll()
+    }
 
     /// Strict cache-only first snapshot: no authorization request, file read,
     /// decode, shared-flight wait or network operation is admitted here.
@@ -1305,15 +1355,20 @@ final class ConversationDetailStore {
                 inspected += 1
                 do {
                     let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
-                    guard let file = try await mediaDownloader.cachedImagePreview(media, message: location, size: .large),
-                          let image = await mediaThumbnails.cachedThumbnail(fileURL: file.fileURL, maximumPixelSize: 1280)
-                    else { continue }
-                    try Task.checkCancellation()
-                    guard generation == refreshGeneration else { return }
-                    let cost = image.image.estimatedMemoryBytes
-                    guard retainedImagePreviewBytes + cost <= 16 * 1_024 * 1_024 else { return }
-                    retainImagePreview(image, for: media.mediaID)
-                    setImagePreviewState(.downloaded(file), for: media.mediaID)
+                    // A large-only cache hit is downsampled to the same bubble
+                    // size. Its handle is still scoped to the large rendition.
+                    for size in [MediaImagePreviewSize.thumbnail, .large] {
+                        guard let file = try await mediaDownloader.cachedImagePreview(media, message: location, size: size),
+                              let image = await mediaThumbnails.cachedThumbnail(fileURL: file.fileURL,
+                                  maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue) else { continue }
+                        try Task.checkCancellation()
+                        guard generation == refreshGeneration else { return }
+                        let cost = image.image.estimatedMemoryBytes
+                        guard retainedImagePreviewBytes + cost <= 16 * 1_024 * 1_024 else { return }
+                        retainImagePreview(image, for: media.mediaID)
+                        setImagePreviewState(.downloaded(file), for: media.mediaID)
+                        break
+                    }
                 } catch is CancellationError { return }
                 catch { continue }
             }
@@ -1366,40 +1421,87 @@ final class ConversationDetailStore {
         if cost <= seedBudget { setInitialImagePreview(image, for: mediaID) }
     }
 
+    func loadMediaRow(_ media: MediaReference, from message: ConversationMessageItem, presentation: MediaPresentation) async {
+        if presentation.canDownsampleLocalOriginal {
+            // A local preview miss may already have restored the original.
+            await loadImagePreview(media, from: message)
+            guard !Task.isCancelled else { return }
+            await restoreCachedMedia(media, from: message)
+        } else if [.image, .animatedImage, .video].contains(presentation.kind) {
+            async let cached: Void = restoreCachedMedia(media, from: message)
+            async let preview: Void = loadImagePreview(media, from: message)
+            _ = await (cached, preview)
+        } else { await restoreCachedMedia(media, from: message) }
+    }
+
+    private enum PreviewDemand { case initial, visible, afterInitialRead }
+
     func loadImagePreview(_ media: MediaReference, from message: ConversationMessageItem) async {
-        guard !message.isWithdrawn, message.media.contains(media), let mediaDownloader, let mediaThumbnails,
-              !Task.isCancelled else { return }
+        if let pending = initialPreviewTasks[media.mediaID] {
+            await pending.task.value
+            guard !pending.task.isCancelled else { return }
+            await readImagePreview(media, from: message, demand: .afterInitialRead)
+        } else {
+            await readImagePreview(media, from: message, demand: .visible)
+        }
+    }
+
+    private func readImagePreview(_ media: MediaReference, from message: ConversationMessageItem, demand: PreviewDemand) async {
+        guard !Task.isCancelled, !message.isWithdrawn, containsMedia(media, from: message),
+              let mediaDownloader, let mediaThumbnails else { return }
         if case .downloaded = previewState(for: media.mediaID) { return }
+        let localOnly = demand == .initial
         let requestID = UUID()
         imagePreviewRequestIDs[media.mediaID] = requestID
         defer { if imagePreviewRequestIDs[media.mediaID] == requestID { imagePreviewRequestIDs[media.mediaID] = nil } }
-        setImagePreviewState(.downloading, for: media.mediaID)
+        if !localOnly { setImagePreviewState(.downloading, for: media.mediaID) }
         do {
             let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
-            let file = try await mediaDownloader.imagePreview(media, message: location, size: .large)
-            let lease = try await file.borrowFile()
-            let image = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 1280)
-            await lease.release()
+            let file: DownloadedConversationMedia, image: SendableImage
+            if demand != .afterInitialRead,
+               let presentation = message.mediaPresentations.first(where: { $0.mediaID == media.mediaID }),
+               let local = try await mediaDownloader.localBubblePreview(media, message: location,
+                   presentation: presentation, thumbnails: mediaThumbnails) {
+                try Task.checkCancellation()
+                guard imagePreviewRequestIDs[media.mediaID] == requestID, containsMedia(media, from: message) else { return }
+                if local.isOriginal, mediaDownloadState(for: media) == .notDownloaded {
+                    setMediaDownloadState(.downloaded(local.file), for: media.mediaID)
+                }
+                file = local.file
+                image = local.image
+            } else {
+                guard !localOnly, !Task.isCancelled, imagePreviewRequestIDs[media.mediaID] == requestID,
+                      containsMedia(media, from: message) else { return }
+                file = try await mediaDownloader.imagePreview(media, message: location, size: .thumbnail)
+                try Task.checkCancellation()
+                let lease = try await file.borrowFile()
+                let decoded = await mediaThumbnails.thumbnail(fileURL: lease.fileURL,
+                    maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue, priority: .visible)
+                await lease.release()
+                try Task.checkCancellation()
+                guard let decoded else { throw MediaFileAccessError.unavailable }
+                image = decoded
+            }
             try Task.checkCancellation()
-            guard imagePreviewRequestIDs[media.mediaID] == requestID else { return }
-            guard messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }),
-                  let image else { throw MediaFileAccessError.unavailable }
+            guard imagePreviewRequestIDs[media.mediaID] == requestID, containsMedia(media, from: message) else { return }
             // Keep only a small seed window; row-owned pixels and the account
             // thumbnail cache handle older rows without retaining the whole history.
             retainImagePreview(image, for: media.mediaID)
             setImagePreviewState(.downloaded(file), for: media.mediaID)
             outgoingPreviews.removeObject(forKey: media.mediaID.rawValue as NSString)
         } catch is CancellationError {
-            if imagePreviewRequestIDs[media.mediaID] == requestID { setImagePreviewState(nil, for: media.mediaID) }
+            if !localOnly, imagePreviewRequestIDs[media.mediaID] == requestID { setImagePreviewState(nil, for: media.mediaID) }
         } catch {
-            if imagePreviewRequestIDs[media.mediaID] == requestID {
+            if !Task.isCancelled, imagePreviewRequestIDs[media.mediaID] == requestID, containsMedia(media, from: message) {
                 if ResourceFailure.deniesAccess(error) { clearDeniedMedia(media.mediaID) }
-                else { setImagePreviewState(.failed, for: media.mediaID) }
+                else if !localOnly { setImagePreviewState(.failed, for: media.mediaID) }
             }
         }
     }
 
     private func clearDeniedMedia(_ mediaID: MediaID) {
+        for cover in mediaCovers.values where cover.mediaID == mediaID { cover.invalidate() }
+        initialPreviewTasks.removeValue(forKey: mediaID)?.task.cancel()
         imagePreviewRequestIDs[mediaID] = nil
         outgoingPreviews.removeObject(forKey: mediaID.rawValue as NSString)
         setInitialImagePreview(nil, for: mediaID)
@@ -1408,32 +1510,42 @@ final class ConversationDetailStore {
         mediaNodes.existing(for: mediaID)?.needsAuthorization = false
     }
 
-    func loadSearchMediaThumbnail(
-        mediaID: MediaID,
-        messageID: MessageID,
-        maximumPixelSize: Int = MediaImagePreviewSize.thumbnail.rawValue
-    ) async -> PlatformImage? {
-        if let cached = initialImagePreviews[mediaID] {
-            return cached.image
-        }
+    func loadSearchMediaThumbnail(presentation: MediaPresentation, messageID: MessageID) async -> PlatformImage? {
         guard let mediaDownloader, let mediaThumbnails,
               let room = try? RoomID(roomID),
               !Task.isCancelled else { return nil }
-        let media = MediaReference(mediaID: mediaID)
+        let media = MediaReference(mediaID: presentation.mediaID)
         let location = MediaMessageLocation(roomID: room, messageID: messageID)
         do {
-            let file: DownloadedConversationMedia
-            if let cached = try await mediaDownloader.cachedImagePreview(media, message: location, size: .large) {
-                file = cached
-            } else {
-                file = try await mediaDownloader.imagePreview(media, message: location, size: .thumbnail)
+            if let local = try await mediaDownloader.localBubblePreview(media, message: location,
+                presentation: presentation, thumbnails: mediaThumbnails) {
+                return local.image.image
             }
+            try Task.checkCancellation()
+            let file = try await mediaDownloader.imagePreview(media, message: location, size: .thumbnail)
             let lease = try await file.borrowFile()
-            let thumbnail = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: maximumPixelSize)
+            let thumbnail = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue)
             await lease.release()
             try Task.checkCancellation()
             return thumbnail?.image
         } catch {
+            return nil
+        }
+    }
+
+    /// Keep the selected thumbnail visible while the viewer upgrades it. A
+    /// missing or offline large rendition never triggers an original download.
+    func expandedImage(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
+        guard !Task.isCancelled, containsMedia(media, from: message), let mediaDownloader, let mediaThumbnails,
+              let presentation = message.mediaPresentations.first(where: { $0.mediaID == media.mediaID }) else { return nil }
+        do {
+            let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
+            let image = try await mediaDownloader.expandedPreview(media, message: location, presentation: presentation,
+                                                                  thumbnails: mediaThumbnails)
+            guard !Task.isCancelled, containsMedia(media, from: message) else { return nil }
+            return image?.image
+        } catch {
+            if !Task.isCancelled, ResourceFailure.deniesAccess(error) { clearDeniedMedia(media.mediaID) }
             return nil
         }
     }
@@ -1448,7 +1560,7 @@ final class ConversationDetailStore {
     /// Limit this opt-in fallback to known, bounded image objects.
     static func allowsOriginalWithoutPreview(_ presentation: MediaPresentation) -> Bool {
         (presentation.kind == .image || presentation.kind == .animatedImage)
-            && (1...32 * 1_024 * 1_024).contains(presentation.byteCount)
+            && MediaPresentation.previewableOriginalByteCount.contains(presentation.byteCount)
     }
 
     func originalWithoutPreview(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
@@ -1473,21 +1585,22 @@ final class ConversationDetailStore {
     }
 
     func restoreCachedMedia(_ media: MediaReference, from message: ConversationMessageItem) async {
-        guard !message.isWithdrawn, message.media.contains(media), let mediaDownloader,
+        guard !Task.isCancelled, !message.isWithdrawn, containsMedia(media, from: message), let mediaDownloader,
               mediaDownloadState(for: media) == .notDownloaded else { return }
         do {
             let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
+            let cached: DownloadedConversationMedia?
             if let presence = try await mediaDownloader.originalAvailability(media, message: location) {
                 try Task.checkCancellation()
-                guard mediaDownloadState(for: media) == .notDownloaded,
-                      messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }) else { return }
+                guard mediaDownloadState(for: media) == .notDownloaded, containsMedia(media, from: message) else { return }
                 mediaNodes.existing(for: media.mediaID)?.needsAuthorization = presence == .needsAuthorization
                 guard presence == .authorized else { return }
+                cached = try await mediaDownloader.localFile(media, message: location)
+            } else {
+                cached = try await mediaDownloader.cachedFile(media, message: location)
             }
-            guard let file = try await mediaDownloader.cachedFile(media, message: location) else { return }
             try Task.checkCancellation()
-            guard mediaDownloadState(for: media) == .notDownloaded,
-                  messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }) else { return }
+            guard let file = cached, mediaDownloadState(for: media) == .notDownloaded, containsMedia(media, from: message) else { return }
             setMediaDownloadState(.downloaded(file), for: media.mediaID)
         } catch {
             // A passive cache lookup never overrides an explicit download or
@@ -1502,19 +1615,37 @@ final class ConversationDetailStore {
         messageActionFeedback = "本地附件已不可用，请重新下载。"
     }
 
-    func openPlayback(_ media: MediaReference, from message: ConversationMessageItem) async throws -> ResourcePlaybackSession? {
-        guard !message.isWithdrawn, message.media.contains(media), let mediaDownloader else {
+    func localPlaybackFile(_ media: MediaReference, from message: ConversationMessageItem) async throws -> DownloadedConversationMedia? {
+        guard containsMedia(media, from: message), let mediaDownloader else {
             throw MediaFileAccessError.unavailable
         }
         let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
-        let session = try await mediaDownloader.playback(media, message: location)
-        guard !Task.isCancelled, messages.contains(where: {
-            $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media)
-        }) else {
-            await session?.close()
-            throw CancellationError()
+        do {
+            let file = try await mediaDownloader.localFile(media, message: location)
+            guard !Task.isCancelled, containsMedia(media, from: message) else { throw CancellationError() }
+            return file
+        } catch {
+            if ResourceFailure.deniesAccess(error) { clearDeniedMedia(media.mediaID) }
+            throw error
         }
-        return session
+    }
+
+    func openPlayback(_ media: MediaReference, from message: ConversationMessageItem) async throws -> ResourcePlaybackSession? {
+        guard containsMedia(media, from: message), let mediaDownloader else {
+            throw MediaFileAccessError.unavailable
+        }
+        let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
+        do {
+            let session = try await mediaDownloader.playback(media, message: location)
+            guard !Task.isCancelled, containsMedia(media, from: message) else {
+                await session?.close()
+                throw CancellationError()
+            }
+            return session
+        } catch {
+            if ResourceFailure.deniesAccess(error) { clearDeniedMedia(media.mediaID) }
+            throw error
+        }
     }
 
     func downloadMedia(_ media: MediaReference, from message: ConversationMessageItem) async {

@@ -38,6 +38,7 @@ struct HostedConversationDetailView: View {
         }
         .task(id: route.roomID) {
             if let previous = activeVisibility, previous.roomID != route.roomID {
+                dependencies.conversationStore.cancelEntryImages(in: previous.roomID)
                 dependencies.onConversationDisappear?(previous.token)
                 activeVisibility = nil
             }
@@ -56,6 +57,7 @@ struct HostedConversationDetailView: View {
         }
         .onDisappear {
             if let active = activeVisibility {
+                dependencies.conversationStore.cancelEntryImages(in: active.roomID)
                 dependencies.onConversationDisappear?(active.token)
                 activeVisibility = nil
             }
@@ -109,7 +111,7 @@ struct HostedConversationRoomMessageSearchView: View {
                     conversationStore: dependencies.conversationStore,
                     roomID: route.roomID
                 ) { hit in
-                    dependencies.conversationStore.prefetchRoomOnEntry(roomID: hit.roomID.rawValue)
+                    dependencies.conversationStore.prefetchRoomOnEntry(roomID: hit.roomID.rawValue, focusedMessageID: hit.messageID)
                     let nav = dependencies.navigation ?? userContext?.navigation
                     nav?.pushConversation(.init(roomID: hit.roomID, messageID: hit.messageID))
                 }

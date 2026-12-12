@@ -5,13 +5,16 @@ import SwiftUI
 
 struct ZoomableConversationImage: View {
     @Environment(ConversationDetailStore.self) private var conversation: ConversationDetailStore?
-    @State private var zoomPath = NavigationPath()
+    #if os(iOS)
+    @Environment(\.messageZoomMediaID) private var mediaID
+    @Environment(\.messageZoomRow) private var zoomRow
+    #endif
 
     let image: PlatformImage?
     var originalSize: String? = nil
+    var loadExpanded: (@MainActor () async -> PlatformImage?)? = nil
     var loadOriginal: (@MainActor () async -> PlatformImage?)? = nil
     var loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil
-    @Namespace private var transition
     @State private var selection: Selection?
 
     private struct Selection: Identifiable {
@@ -19,8 +22,20 @@ struct ZoomableConversationImage: View {
         let image: PlatformImage?
     }
 
+    private func open() {
+        #if os(iOS)
+        if #available(iOS 18, *), let zoomRow, let mediaID {
+            zoomRow.present(mediaID: mediaID, store: conversation) { close in
+                viewer(preview: image, close: close)
+            }
+            return
+        }
+        #endif
+        selection = Selection(image: image)
+    }
+
     var body: some View {
-        Button { selection = Selection(image: image) } label: {
+        Button(action: open) {
             if let image {
                 Image(platformImage: image).resizable().scaledToFit()
             } else {
@@ -32,59 +47,50 @@ struct ZoomableConversationImage: View {
         .buttonStyle(.plain)
         .accessibilityLabel(image == nil ? "查看原图，\(originalSize ?? "大小未知")" : "查看大图")
         .accessibilityIdentifier("im.message.image.open")
-        .imageTransition(transition, source: true)
         #if os(iOS)
         .fullScreenCover(item: $selection) { selected in
-            NavigationStack(path: $zoomPath) {
-                ConversationOriginalImageView(
-                    preview: selected.image,
-                    originalSize: originalSize,
-                    loadOriginal: loadOriginal,
-                    loadNativeOriginal: loadNativeOriginal,
-                    onClose: { selection = nil }
-                )
-                    .ignoresSafeArea()
-                    .onAppear { conversation?.setMediaPresented(true, id: selected.id) }
-                    .onDisappear { conversation?.setMediaPresented(false, id: selected.id) }
-                    .background(.black)
-                    .navigationTitle("图片")
-                    .platformInlineNavigationTitle()
-                    .duoDisableVerticalBar()
-                    .toolbarColorScheme(.dark, for: .navigationBar)
-                    .toolbarBackground(.hidden, for: .navigationBar)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("关闭", systemImage: "xmark") { selection = nil }
-                                .accessibilityIdentifier("im.message.image.close")
-                        }
-                    }
-            }
-            .imageTransition(transition, source: false)
+            fallbackViewer(selected)
         }
         #else
         .sheet(item: $selection) { selected in
-            NavigationStack(path: $zoomPath) {
-                ConversationOriginalImageView(
-                    preview: selected.image,
-                    originalSize: originalSize,
-                    loadOriginal: loadOriginal,
-                    loadNativeOriginal: loadNativeOriginal,
-                    onClose: { selection = nil }
-                )
-                    .onAppear { conversation?.setMediaPresented(true, id: selected.id) }
-                    .onDisappear { conversation?.setMediaPresented(false, id: selected.id) }
-                    .background(.black)
-                    .navigationTitle("图片")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("关闭", systemImage: "xmark") { selection = nil }
-                                .accessibilityIdentifier("im.message.image.close")
-                        }
-                    }
-            }
-            .frame(minWidth: 640, minHeight: 480)
+            fallbackViewer(selected)
+                .frame(minWidth: 640, minHeight: 480)
         }
         #endif
+    }
+
+    private func fallbackViewer(_ selected: Selection) -> some View {
+        viewer(preview: selected.image) { selection = nil }
+            .onAppear { conversation?.setMediaPresented(true, id: selected.id) }
+            .onDisappear { conversation?.setMediaPresented(false, id: selected.id) }
+    }
+
+    private func viewer(preview: PlatformImage?, close: @escaping @MainActor () -> Void) -> some View {
+        NavigationStack {
+            ConversationOriginalImageView(
+                preview: preview,
+                originalSize: originalSize,
+                loadExpanded: loadExpanded,
+                loadOriginal: loadOriginal,
+                loadNativeOriginal: loadNativeOriginal,
+                onClose: close
+            )
+            .background(.black)
+            .navigationTitle("图片")
+            #if os(iOS)
+            .ignoresSafeArea()
+            .platformInlineNavigationTitle()
+            .duoDisableVerticalBar()
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭", systemImage: "xmark", action: close)
+                        .accessibilityIdentifier("im.message.image.close")
+                }
+            }
+        }
     }
 }
 
@@ -93,10 +99,12 @@ struct ZoomableConversationImage: View {
 private struct ConversationOriginalImageView: View {
     let preview: PlatformImage?
     let originalSize: String?
+    let loadExpanded: (@MainActor () async -> PlatformImage?)?
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
     let loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
     let onClose: () -> Void
     @State private var nativeOriginal: ResourcePresentation?
+    @State private var expanded: PlatformImage?
     @State private var original: PlatformImage?
     @State private var failed = false
     @State private var loading = false
@@ -112,7 +120,7 @@ private struct ConversationOriginalImageView: View {
             if let nativeOriginal {
                 ResourceQuickLook(presentation: nativeOriginal)
                     .accessibilityIdentifier("im.message.image.native-original")
-            } else if let image = original ?? preview {
+            } else if let image = original ?? expanded ?? preview {
                 ConversationImageZoomView(image: image)
                     .overlay(alignment: retryAlignment) {
                         if loadOriginal != nil && original == nil {
@@ -152,8 +160,13 @@ private struct ConversationOriginalImageView: View {
             .background(Color.black.opacity(0.92))
         }
             .task(id: retry) {
+                if preview != nil, retry == 0 {
+                    guard let image = await loadExpanded?(), !Task.isCancelled else { return }
+                    expanded = image
+                    return
+                }
                 // A nil preview means the explicit original action was tapped in the row.
-                guard let loadOriginal, preview == nil || retry > 0 else { return }
+                guard let loadOriginal else { return }
                 loading = true
                 defer { loading = false }
                 failed = false
@@ -168,18 +181,5 @@ private struct ConversationOriginalImageView: View {
                 guard !Task.isCancelled else { return }
                 original = value; failed = value == nil
             }
-    }
-}
-
-private extension View {
-    @ViewBuilder func imageTransition(_ namespace: Namespace.ID, source: Bool) -> some View {
-        #if os(iOS)
-        if #available(iOS 18, *) {
-            if source { matchedTransitionSource(id: "image", in: namespace) }
-            else { navigationTransition(.zoom(sourceID: "image", in: namespace)) }
-        } else { self }
-        #else
-        self
-        #endif
     }
 }

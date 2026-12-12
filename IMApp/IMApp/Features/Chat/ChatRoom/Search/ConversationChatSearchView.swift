@@ -250,23 +250,6 @@ private enum ChatSearchFormatting {
     }
 }
 
-@MainActor
-private final class ChatSearchThumbnailCache {
-    private let cache: NSCache<NSString, PlatformImage> = {
-        let cache = NSCache<NSString, PlatformImage>()
-        cache.countLimit = 120
-        return cache
-    }()
-
-    func image(for mediaID: MediaID) -> PlatformImage? {
-        cache.object(forKey: mediaID.rawValue as NSString)
-    }
-
-    func store(_ image: PlatformImage, for mediaID: MediaID) {
-        cache.setObject(image, forKey: mediaID.rawValue as NSString)
-    }
-}
-
 // MARK: - Main Content View
 
 private struct ConversationChatSearchContent: View {
@@ -279,7 +262,6 @@ private struct ConversationChatSearchContent: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var profilePageID = UUID()
     @State private var isShowingSenderPicker = false
-    @State private var thumbnailCache = ChatSearchThumbnailCache()
 
     private var roomID: RoomID? { try? RoomID(detailStore.roomID) }
 
@@ -628,8 +610,7 @@ private struct ConversationChatSearchContent: View {
                                     } label: {
                                         ChatSearchMediaGridTile(
                                             item: item,
-                                            detailStore: detailStore,
-                                            thumbnailCache: thumbnailCache
+                                            detailStore: detailStore
                                         )
                                     }
                                     .buttonStyle(.plain)
@@ -863,10 +844,8 @@ private struct ConversationChatSearchContent: View {
 private struct ChatSearchMediaGridTile: View {
     let item: ChatSearchVisualMediaItem
     let detailStore: ConversationDetailStore
-    let thumbnailCache: ChatSearchThumbnailCache
 
     @State private var thumbnail: PlatformImage?
-    @State private var didAttemptLoad = false
 
     private var isVideo: Bool { item.presentation.kind == .video }
     private var isAnimated: Bool { item.presentation.kind == .animatedImage }
@@ -918,20 +897,13 @@ private struct ChatSearchMediaGridTile: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
-            .task(id: item.presentation.mediaID) {
-                if let cached = thumbnailCache.image(for: item.presentation.mediaID) {
-                    thumbnail = cached
-                    return
-                }
-                guard !didAttemptLoad else { return }
-                didAttemptLoad = true
-                if let loaded = await detailStore.loadSearchMediaThumbnail(
-                    mediaID: item.presentation.mediaID,
+            .task(id: item.id) {
+                let loaded = await detailStore.loadSearchMediaThumbnail(
+                    presentation: item.presentation,
                     messageID: item.hit.messageID
-                ) {
-                    thumbnailCache.store(loaded, for: item.presentation.mediaID)
-                    thumbnail = loaded
-                }
+                )
+                guard !Task.isCancelled else { return }
+                thumbnail = loaded
             }
     }
 }

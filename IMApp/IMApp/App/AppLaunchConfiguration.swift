@@ -20,6 +20,7 @@ struct AppLaunchConfiguration {
     let showsPausedRevocation: Bool
     enum PullSearchFixture: String { case empty, populated }
     let pullSearchFixture: PullSearchFixture?
+    let showsChatMessageZoomFixture: Bool
     #endif
 
     init(startupMode override: AppStore.StartupMode? = nil, arguments: [String] = ProcessInfo.processInfo.arguments) {
@@ -49,6 +50,7 @@ struct AppLaunchConfiguration {
         showsPausedRevocation = startupMode == .uiTestingSignedOut && arguments.contains("ui-testing-revocation-paused")
         pullSearchFixture = startupMode == .uiTestingSignedOut
             ? Self.launchArgumentValue(arguments, named: "ui-testing-pull-search").flatMap(PullSearchFixture.init(rawValue:)) : nil
+        showsChatMessageZoomFixture = startupMode == .uiTestingSignedOut && arguments.contains("ui-testing-chat-message-zoom")
         initialPasswordMode = arguments.contains("ui-testing-password-register") ? .register : .signIn
         initialLocalE2ETestAccountHandle = startupMode == .uiTestingLiveLocalAccount
             ? Self.launchArgumentValue(arguments, named: "ui-testing-account-handle")

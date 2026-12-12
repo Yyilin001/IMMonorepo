@@ -47,15 +47,35 @@ nonisolated final class ConversationMediaFileLease: Sendable, Identifiable {
     }
 }
 
+extension MediaPresentation {
+    nonisolated static let previewableOriginalByteCount: ClosedRange<Int64> = 1...(32 * 1_024 * 1_024)
+    nonisolated var canDownsampleLocalOriginal: Bool {
+        kind == .image && Self.previewableOriginalByteCount.contains(byteCount)
+    }
+}
+
+struct ConversationBubblePreview: Sendable {
+    let file: DownloadedConversationMedia
+    let image: SendableImage
+    let isOriginal: Bool
+}
+
 protocol ConversationMediaDownloading: Sendable {
     func downloadFavorite(_ media: MediaReference, favoriteID: UUID) async throws -> DownloadedConversationMedia
     func playback(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourcePlaybackSession?
     func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourceOriginalAvailability?
     func cachedFile(_ media: MediaReference, message: MediaMessageLocation?) async throws -> DownloadedConversationMedia?
+    /// 只读取当前消息已保存在本机的文件。未命中也不会联网。
+    func localFile(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia?
+    func localBubblePreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                            thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview?
+    func expandedPreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                         thumbnails: LocalMediaThumbnailCache) async throws -> SendableImage?
+    func localImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia?
     func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia
     func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia?
     func borrowCached(_ media: MediaReference, message: MediaMessageLocation?) async throws -> ConversationMediaFileLease?
-    /// 在返回可借用的本地文件之前，先重新授权并校验缓存或下载字节。
+    /// 优先借用来源有效的本地文件，缺失时才申请下载并校验字节。
     ///
     /// 实现绝不能返回提供方目标地址。
     ///
@@ -68,11 +88,40 @@ protocol ConversationMediaDownloading: Sendable {
 }
 
 extension ConversationMediaDownloading {
+    func localBubblePreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                            thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview? { nil }
+    func expandedPreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                         thumbnails: LocalMediaThumbnailCache) async throws -> SendableImage? { nil }
+
+    /// 使用已保存的预览，只有普通静态图片才允许用本机原件生成缩略图。
+    /// 原件仍归原件入口管理，不能把它登记成服务端的预览变体。
+    func localDisplayImage(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize,
+                           allowOriginal: Bool) async throws -> (file: DownloadedConversationMedia, isOriginal: Bool)? {
+        if let preview = try await localImagePreview(media, message: message, size: size) {
+            return (preview, false)
+        }
+        try Task.checkCancellation()
+        guard allowOriginal, let original = try await localFile(media, message: message) else { return nil }
+        return (original, true)
+    }
+
+    func displayImage(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize,
+                      kind: MediaPresentation.Kind, byteCount: Int64) async throws -> DownloadedConversationMedia {
+        if kind == .image, MediaPresentation.previewableOriginalByteCount.contains(byteCount),
+           let local = try await localDisplayImage(media, message: message, size: size, allowOriginal: true) {
+            return local.file
+        }
+        try Task.checkCancellation()
+        return try await imagePreview(media, message: message, size: size)
+    }
+
     func downloadFavorite(_ media: MediaReference, favoriteID: UUID) async throws -> DownloadedConversationMedia {
         throw MediaFileAccessError.unavailable
     }
     func playback(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourcePlaybackSession? { nil }
     func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourceOriginalAvailability? { nil }
+    func localFile(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia? { nil }
+    func localImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? { nil }
     func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? { nil }
     func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia {
         throw MediaFileAccessError.unavailable
@@ -83,7 +132,7 @@ extension ConversationMediaDownloading {
 ///
 /// 它与下载能力分离，使既有的测试/远端实现不会因此获得文件系统权限。
 protocol ConversationMediaCacheDiscarding: Sendable {
-    func discard(_ media: MediaReference) async
+    func invalidate(_ media: MediaReference, from message: MediaMessageLocation) async
 }
 
 enum DeviceLocalStorageError: Error, Equatable, Sendable {
@@ -147,6 +196,92 @@ enum DeviceLocalStoragePolicy {
 /// Presentation adapter for the account ResourceCenter. It owns no paths,
 /// cache records or pin counters; ClientKit owns all byte lifetimes.
 actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, ConversationMediaCacheDiscarding {
+    private struct BubbleKey: Hashable {
+        let message: MediaMessageLocation
+        let mediaID: MediaID
+        let allowOriginal: Bool
+        let thumbnails: ObjectIdentifier
+    }
+    private struct BubbleRead {
+        let operation: SharedOperation<ConversationBubblePreview?>
+        var readers = 0
+    }
+    private var bubbleReads: [BubbleKey: BubbleRead] = [:]
+
+    /// 点击会话、首屏准备和可见行共用一次本机读取。只合并同一账号、消息和解码缓存的请求。
+    func localBubblePreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                            thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview? {
+        try requireOpen()
+        guard media.mediaID == presentation.mediaID else { throw MediaFileAccessError.unavailable }
+        let key = BubbleKey(message: message, mediaID: media.mediaID,
+                            allowOriginal: presentation.canDownsampleLocalOriginal, thumbnails: ObjectIdentifier(thumbnails))
+        let work: SharedOperation<ConversationBubblePreview?>
+        if let read = bubbleReads[key] {
+            work = read.operation
+        } else {
+            guard bubbleReads.count < 16 else { throw MediaFileAccessError.overloaded }
+            work = SharedOperation { [cache] in
+                try await Self.decodeLocal(cache: cache, media: media, message: message, size: .thumbnail,
+                    allowOriginal: key.allowOriginal, thumbnails: thumbnails)
+            }
+            bubbleReads[key] = BubbleRead(operation: work)
+        }
+        bubbleReads[key]?.readers += 1
+        defer {
+            if var read = bubbleReads[key], read.operation === work {
+                read.readers -= 1
+                if read.readers == 0 {
+                    bubbleReads[key] = nil
+                    work.cancel()
+                } else { bubbleReads[key] = read }
+            }
+        }
+        let value = try await work.value
+        try requireOpen()
+        guard bubbleReads[key]?.operation === work else { throw CancellationError() }
+        return value
+    }
+
+    /// 整个解码过程只持有一次租约。气泡可用大预览下采样，点开大图时只接受大预览或本机原件。
+    private static func decodeLocal(cache: ResourceDownloadCache, media: MediaReference, message: MediaMessageLocation,
+                                    size: MediaImagePreviewSize, allowOriginal: Bool,
+                                    thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview? {
+        let file: ResourceCachedFile, lease: ResourceFileLease, original: Bool
+        if let local = try await cache.borrowLocalImagePreview(media, message: message, size: size,
+                                                               acceptAlternateSize: size == .thumbnail) {
+            file = local.file
+            lease = local.lease
+            original = false
+        } else if allowOriginal, let local = try await cache.borrowLocalFile(media, message: message) {
+            file = local.file
+            lease = local.lease
+            original = true
+        } else { return nil }
+        let image = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: size.rawValue, priority: .visible)
+        await lease.release()
+        try Task.checkCancellation()
+        guard let image else { throw MediaFileAccessError.unavailable }
+        return .init(file: .init(file), image: image, isOriginal: original)
+    }
+
+    func expandedPreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
+                         thumbnails: LocalMediaThumbnailCache) async throws -> SendableImage? {
+        try requireOpen()
+        guard media.mediaID == presentation.mediaID else { throw MediaFileAccessError.unavailable }
+        if let local = try await Self.decodeLocal(cache: cache, media: media, message: message, size: .large,
+                                                 allowOriginal: presentation.canDownsampleLocalOriginal, thumbnails: thumbnails) {
+            try requireOpen()
+            return local.image
+        }
+        try requireOpen()
+        let file = try await cache.imagePreview(media, message: message, size: .large)
+        let lease = try await file.borrowFile()
+        let image = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: MediaImagePreviewSize.large.rawValue)
+        await lease.release()
+        try requireOpen()
+        return image
+    }
+
     func playback(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourcePlaybackSession? {
         try requireOpen()
         let session = try await cache.playback(media, message: message)
@@ -227,6 +362,20 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         return .init(file)
     }
 
+    func localFile(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia? {
+        try requireOpen()
+        guard let file = try await cache.localFile(media, message: message) else { return nil }
+        try requireOpen(); try Task.checkCancellation()
+        return .init(file)
+    }
+
+    func localImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? {
+        try requireOpen()
+        guard let file = try await cache.localImagePreview(media, message: message, size: size) else { return nil }
+        try requireOpen(); try Task.checkCancellation()
+        return .init(file)
+    }
+
     func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? {
         try requireOpen()
         guard let file = try await cache.cachedImagePreview(media, message: message, size: size) else { return nil }
@@ -236,7 +385,7 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
 
     func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia {
         try requireOpen()
-        let file = try await cache.imagePreview(media, message: message, size: size)
+        let file = try await cache.imagePreview(media, message: message, size: size, acceptAlternateSize: true)
         try requireOpen()
         return .init(file)
     }
@@ -255,7 +404,19 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         return .init(use)
     }
 
-    func discard(_ media: MediaReference) async { try? await cache.discard(media.mediaID) }
+    func invalidate(_ media: MediaReference, from message: MediaMessageLocation) async {
+        for key in bubbleReads.keys where key.mediaID == media.mediaID && key.message == message {
+            bubbleReads.removeValue(forKey: key)?.operation.cancel()
+        }
+        await cache.invalidateMessage(message, mediaID: media.mediaID)
+    }
+
+    func discard(_ media: MediaReference) async {
+        for key in bubbleReads.keys where key.mediaID == media.mediaID {
+            bubbleReads.removeValue(forKey: key)?.operation.cancel()
+        }
+        try? await cache.discard(media.mediaID)
+    }
 
     func performMaintenance(now: Date = Date()) async throws {
         try requireOpen()
@@ -275,7 +436,11 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
     /// removes the incarnation only after all real consumers and I/O drain.
     func close() async throws {
         closed = true
+        let reads = bubbleReads.values
+        bubbleReads.removeAll()
+        for read in reads { read.operation.cancel() }
         maintenance?.cancel()
+        for read in reads { _ = await read.operation.result }
         await maintenance?.value
         await center.close()
     }

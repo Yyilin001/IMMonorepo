@@ -412,6 +412,7 @@ struct ConversationDetailView: View {
         }
         .onDisappear {
             timelineIsPresented = false
+            store.cancelInitialImagePreviews()
             store.stopReportingVisibleMessages()
             visibleMessage = nil
         }
@@ -610,6 +611,7 @@ struct ConversationDetailView: View {
                         cancel: { Task { await store.composer.cancelResourceSend(pending.id) } },
                         rememberImage: store.rememberOutgoingPreview,
                         borrowImage: { try await store.composer.borrowPendingImage(jobID: $0) })
+                        .environment(store)
                 }
             }
             .padding(.horizontal, 12)

@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import Foundation
 import IMClientKit
 import IMCore
@@ -13,9 +14,13 @@ struct LocalMediaPlayerSheet: View {
     let kind: MediaPresentation.Kind
     var contentType: String? = nil
     let accessibilityIdentifier: String
-    let onUnavailable: @MainActor () -> Void
+    let onUnavailable: @MainActor (DownloadedConversationMedia) -> Void
+    var localFile: (@MainActor () async throws -> DownloadedConversationMedia?)? = nil
     var stream: (@MainActor () async throws -> ResourcePlaybackSession?)? = nil
     var onDownload: (@MainActor () -> Void)? = nil
+    var poster: PlatformImage? = nil
+    var onClose: (@MainActor () -> Void)? = nil
+    @State private var playbackStarted = false
     @State private var problem: String?
     @State private var attempt = 0
     @Environment(\.dismiss) private var dismiss
@@ -33,15 +38,29 @@ struct LocalMediaPlayerSheet: View {
                     } actions: {
                         Button("重试") { attempt += 1 }
                         if let onDownload {
-                            Button("下载完整文件") { dismiss(); onDownload() }
+                            Button("下载完整文件") {
+                                close()
+                                onDownload()
+                            }
                         }
                     }
                 } else if model.player == nil {
-                    ProgressView("正在准备播放")
+                    ZStack {
+                        if let poster { videoPoster(poster) }
+                        ProgressView("正在准备播放")
+                    }
                 } else if kind == .video, let player = model.player {
                     DuoTabletopMediaContainer {
                         VideoPlayer(player: player)
                             .accessibilityLabel("视频播放器")
+                            .overlay {
+                                if let poster, !playbackStarted {
+                                    videoPoster(poster)
+                                        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)) { status in
+                                            if status == .playing { playbackStarted = true }
+                                        }
+                                }
+                            }
                     } secondary: {
                         videoTabletopControls
                     }
@@ -70,29 +89,36 @@ struct LocalMediaPlayerSheet: View {
             .duoDisableVerticalBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { close() }
                 }
             }
         }
         .task(id: attempt) {
             problem = nil
+            playbackStarted = false
             let outcome: LocalMediaPlayerModel.PrepareOutcome
-            if let downloaded {
-                outcome = await model.prepare(downloaded, contentType: contentType)
-            } else {
-                do {
+            var file = downloaded
+            do {
+                // A tap can beat the row's asynchronous restoration of the
+                // download state. Consult the local file before opening a stream.
+                if file == nil { file = try await localFile?() }
+                try Task.checkCancellation()
+                if let file {
+                    outcome = await model.prepare(file, contentType: contentType)
+                } else {
                     guard let contentType, let session = try await stream?() else {
                         problem = "此资源需要下载完整文件后播放。"
                         return
                     }
                     outcome = await model.prepareStream(session, contentType: contentType)
-                } catch is CancellationError { return }
-                catch { problem = "请检查网络连接及文件访问权限。"; return }
-            }
+                }
+            } catch is CancellationError { return }
+            catch { problem = "请检查网络连接及文件访问权限。"; return }
             guard !Task.isCancelled else { model.stop(); return }
             switch outcome {
             case .unavailable:
-                onUnavailable(); dismiss()
+                if let file { onUnavailable(file) }
+                close()
             case .ready:
                 if scenePhase == .active { model.play() }
             case .failed: problem = "当前格式无法播放。"
@@ -103,6 +129,20 @@ struct LocalMediaPlayerSheet: View {
             if phase == .active { model.resume() } else { model.suspend() }
         }
         .onDisappear { model.stop() }
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
+    private func videoPoster(_ image: PlatformImage) -> some View {
+        Image(platformImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var videoTabletopControls: some View {

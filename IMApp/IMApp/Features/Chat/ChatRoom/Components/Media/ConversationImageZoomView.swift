@@ -6,11 +6,13 @@ import UIKit
 
 struct ConversationImageZoomView: UIViewRepresentable {
     let image: UIImage
+    @Environment(\.messageZoomInteraction) private var interaction
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ImageScrollView {
         let view = ImageScrollView()
+        interaction?.imageScroll = view
         view.delegate = context.coordinator
         view.imageView.image = image
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))

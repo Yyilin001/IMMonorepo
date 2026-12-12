@@ -10,7 +10,10 @@
 | 分块与授权 | 服务端复用原件完整性校验的字节流生成 [1 MiB 分块清单](../../IMCore/Sources/IMCore/ResourceBlockManifest.swift)。512 MiB 的上限对应至多 16 KiB 原始块摘要，随短期读计划返回。消息不携带清单，客户端不另传摘要文件。前台用对象计划按块读取。系统接管某个区间时必须取得独立的精确区间授权。 |
 | 播放和下载 | [读取适配器](../../IMClientKit/Sources/IMClientKit/VerifiedMediaRange.swift)校验区间与每块摘要并持久化覆盖。[播放会话](../../IMClientKit/Sources/IMClientKit/ResourcePlaybackSession.swift)在消费前重新核对授权，任务取消时释放自己的读者。无可信清单时仅在完整校验后使用。整件下载的连续前缀不能作为可播放区间。 |
 | 发送和撤销 | 普通消息原件就绪后可发送。缩略图与大预览按上传任务和档位[独立调度](../../IMClientKit/Sources/IMClientKit/ResourcePreviewWork.swift)，每档最多五次，迟到结果按尝试次数过滤。头像等两档确认才可切换。未发起的上传在本机取消，已认领且结果未知的创建按原操作 ID 核对。 |
-| 查看和存储 | 在聊天中先查看预览，用户明确请求原件后才取原图。大图和动图原件交给系统 Quick Look。文件与存储按账号显示目录、传输和占用，资源表及其索引的页占用可单独计量。无法读取统计时显示未知。 |
+| 本机读取 | [资源缓存](../../IMClientKit/Sources/IMClientKit/Resources/ResourceDownloadCache.swift)按账号、有效消息引用或收藏快照查找完整文件。冷启动和下载链接过期后都可离线打开。收到撤回、违规拒绝或来源失效记录后重新检查相应读取。覆盖[缓存重开与损坏恢复](../../IMClientKit/Tests/IMClientKitTests/ResourceDownloadCacheTests.swift)和[来源撤销](../../IMClientKit/Tests/IMClientKitTests/ResourceAccessTests.swift)。 |
+| 会话首屏 | [点击会话](../../IMApp/IMApp/Features/Chat/ConversationList/ConversationListModel.swift)时从本机最近 8 条记录预读最多 4 张图，跳转指定消息时跳过尾页预读。首屏和消息行共享进行中的本机读取。气泡优先选 320 档，点开后按需加载 1280 档。见[入口预读测试](../../IMApp/IMAppTests/ConversationEntrySyncTests.swift)和[首屏、查看大图与撤回测试](../../IMApp/IMAppTests/ConversationStoreTests.swift)。 |
+| 读取与解码 | 两档本机预览共用一次冷查询，单次借用覆盖校验到解码完成。首次读取仍核对完整摘要，文件元数据变化时重新校验。可见小图优先，按设备并发 2 至 4 个解码任务，共享 32 MiB 像素预算。见[解码调度测试](../../IMApp/IMAppTests/LocalMediaThumbnailCacheTests.swift)。 |
+| 查看和存储 | 聊天、搜索和资源详情可复用本机另一档预览，缺预览时可对已下载且不超过 32 MiB 的静态原图下采样。查看预览不会自动下载原件。大图和动图原件交给系统 Quick Look。文件与存储按账号显示目录、传输和占用。 |
 
 [区间回归](../../IMClientKit/Tests/IMClientKitTests/RangeDownloadTests.swift)使用可记录请求的传输替身和实际文件系统。在 50 MiB 样本上读完头 8 MiB 和尾 4 MiB，重建传输对象并换签后只请求中间 38 MiB。全文校验后再调用下载，正文请求数不变。此结果验证了请求范围与数据完整性。首帧、弱网、真机锁屏和强退恢复、真实 OSS 与扫描服务仍需在相应环境验收。
 

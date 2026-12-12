@@ -155,6 +155,12 @@ struct RootView: View {
                 cleanup: configuration.groupAvatarRecoveryTestCleanup)
         } else if let fixture = configuration.pullSearchFixture {
             PullSearchUITestView(fixture: fixture)
+        } else if configuration.showsChatMessageZoomFixture {
+            #if os(iOS)
+            ChatMessageZoomUITestView()
+            #else
+            signInContent
+            #endif
         } else { signInContent }
         #else
         signInContent

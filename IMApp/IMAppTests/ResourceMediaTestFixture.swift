@@ -50,6 +50,9 @@ struct ResourceMediaTestOwner: ConversationMediaDownloading, ConversationMediaCa
             downloadDeadline: deadline, validate: { true }))
     }
     func discard(_ media: MediaReference) async { await downloader.discard(media) }
+    func invalidate(_ media: MediaReference, from message: MediaMessageLocation) async {
+        await downloader.invalidate(media, from: message)
+    }
     func performMaintenance(now: Date = Date()) async throws {
         try await center.maintainCache(maximumEntryCount: cachePolicy.maximumEntryCount, maximumAge: cachePolicy.maximumAge, now: now)
     }

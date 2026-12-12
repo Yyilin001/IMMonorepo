@@ -73,27 +73,28 @@ final class ConversationListStore {
     @ObservationIgnored private let indexActor = ConversationListIndexActor()
     @ObservationIgnored private var feedSubscribers: [UUID: AsyncStream<SnapshotFeedEvent>.Continuation] = [:]
     @ObservationIgnored private var entryPrefetchTask: (roomID: String, task: Task<Void, Never>)?
+    @ObservationIgnored private var entryImageTask: (roomID: RoomID, task: Task<Void, Never>)?
     @ObservationIgnored private var lastPrioritizedRoomIDs: [RoomID] = []
     @ObservationIgnored private var prioritizeRoomsTask: Task<Void, Never>?
 
-    /// 用户点击进入会话瞬间（Push 动画开始前）抢跑拉取第一页未读事件。
+    /// 点击会话时并行预读本机图片和第一页未读事件。定位搜索结果时跳过无关的尾页。
     ///
     /// 底层 `GroupEventSyncEngine` 按房间串行化 `pageFlights[roomID]`，因此即使详情页
     /// 随后立即启动同步也不会产生重复网络请求。
-    func prefetchRoomOnEntry(roomID: String) {
+    func prefetchRoomOnEntry(roomID: String, focusedMessageID: MessageID? = nil) {
+        if focusedMessageID == nil, let room = try? RoomID(roomID) {
+            prefetchEntryImages(in: room)
+        } else {
+            entryImageTask?.task.cancel()
+            entryImageTask = nil
+        }
         guard let synchronizer = environment.runtime.activeHybridGroupSynchronizer else { return }
         if entryPrefetchTask?.roomID == roomID { return }
         entryPrefetchTask?.task.cancel()
         let notifier = projectionChangeNotifier
         let dataSource = self.dataSource
         let task = Task { [weak self] in
-            defer {
-                Task { @MainActor [weak self] in
-                    if self?.entryPrefetchTask?.roomID == roomID {
-                        self?.entryPrefetchTask = nil
-                    }
-                }
-            }
+            defer { if !Task.isCancelled { self?.entryPrefetchTask = nil } }
             guard !Task.isCancelled else { return }
             do {
                 if let tailSync = synchronizer as? any ActiveHybridGroupTailSynchronizing,
@@ -138,6 +139,52 @@ final class ConversationListStore {
             }
         }
         entryPrefetchTask = (roomID, task)
+    }
+
+    /// 只填充当前账号的缩略图缓存。详情页会从自己的最新快照确认消息仍可见。
+    private func prefetchEntryImages(in room: RoomID) {
+        guard entryImageTask?.roomID != room, let downloader = environment.media.downloader,
+              let thumbnails = environment.media.thumbnails else { return }
+        entryImageTask?.task.cancel()
+        let source = dataSource, userID = self.userID
+        let task = Task(priority: .userInitiated) { [weak self] in
+            defer { if !Task.isCancelled { self?.entryImageTask = nil } }
+            let limit = 8
+            guard !Task.isCancelled,
+                  let page = try? await source.timelinePage(in: room.rawValue, for: userID, before: nil, limit: limit)
+            else { return }
+            await withTaskGroup(of: Void.self) { group in
+                var selected = Set<MediaID>()
+                for item in page.items.suffix(limit).reversed() {
+                    guard !Task.isCancelled, selected.count < 4 else { return }
+                    guard case .message(let message, _) = item, !message.isWithdrawn,
+                          let id = try? MessageID(message.id) else { continue }
+                    let location = MediaMessageLocation(roomID: room, messageID: id)
+                    for presentation in message.mediaPresentations {
+                        guard !Task.isCancelled, selected.count < 4 else { return }
+                        guard [.image, .animatedImage, .video].contains(presentation.kind),
+                              selected.insert(presentation.mediaID).inserted else { continue }
+                        group.addTask {
+                            guard !Task.isCancelled else { return }
+                            _ = try? await downloader.localBubblePreview(.init(mediaID: presentation.mediaID),
+                                message: location, presentation: presentation, thumbnails: thumbnails)
+                        }
+                    }
+                }
+            }
+        }
+        entryImageTask = (room, task)
+    }
+
+    func cancelEntryImages(in room: RoomID) {
+        guard entryImageTask?.roomID == room else { return }
+        entryImageTask?.task.cancel()
+        entryImageTask = nil
+    }
+
+    deinit {
+        entryImageTask?.task.cancel()
+        entryPrefetchTask?.task.cancel()
     }
 
     private func prioritizeTopVisibleRoomsIfNeeded() {
