@@ -196,10 +196,6 @@ private actor AvatarPageGate {
 }
 
 private actor PageAvatarManager: GroupAvatarManaging {
-    private(set) var resourceSelections: [AvatarResourceSelection] = []
-    func changeUsingResource(roomID: RoomID, expectedRevision: UInt64, selection: AvatarResourceSelection) async throws {
-        resourceSelections.append(selection)
-    }
     struct Change: Sendable { let revision: UInt64; let image: StagedConversationAttachment? }
     struct Action: Sendable { let id: GroupAvatarOperationID; let action: GroupAvatarManagementAction }
     var snapshot: GroupAvatarManagementSnapshot

@@ -63,15 +63,21 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
         } ?? true
         let computed = try clientPreviews.map(ResourcePreviewManifest.init)
         let validPreviews = clientPreviews.map { previews in
-            isMessageAttachment && (isImage || isVideo)
-                && clientImageDimensions.map(previews.matches) == true
+            if !isMessageAttachment { return previews.isAvatar }
+            return (isImage || isVideo) && clientImageDimensions.map(previews.matches) == true
         } ?? true
+        let declaration = computed ?? previewManifest
+        if !isMessageAttachment, let declaration {
+            guard contentType == "image/jpeg", clientImageDimensions?.width == 256, clientImageDimensions?.height == 256,
+                  declaration.poster.byteCount == byteCount, declaration.poster.checksum == checksum
+            else { throw ResourceValidationError.invalidUploadRequest }
+        }
         guard ResourceMetadataValidation.contentType(contentType), byteCount > 0,
               !clientModes.isEmpty, clientModes.count <= ResourceTransferMode.allCases.count,
               Set(clientModes).count == clientModes.count, clientModes.allSatisfy(\.isUpload),
               clientImageDimensions == nil || isImage || isVideo,
               validDuration,
-              previewManifest == nil || (isMessageAttachment && (isImage || isVideo) && clientImageDimensions != nil),
+              previewManifest == nil || ((isImage || (isMessageAttachment && isVideo)) && clientImageDimensions != nil),
               computed == nil || previewManifest == nil || computed == previewManifest,
               validPreviews
         else { throw ResourceValidationError.invalidUploadRequest }
@@ -206,13 +212,14 @@ public struct ResourceUploadSession: Equatable, Codable, Sendable {
 
 /// 刷新同一会话的目标，generation 是条件，不是授权证明。
 public struct ResourceUploadTargetsRequest: Equatable, Codable, Sendable {
+    public static let maximumTargetBatch = 16
     public let locator: ResourceUploadLocator
     public let generation: Int64
     public let partNumbers: [Int]
     public let background: Bool
 
     public init(locator: ResourceUploadLocator, generation: Int64, partNumbers: [Int] = [], background: Bool = false) throws {
-        guard generation > 0, partNumbers.count <= 16, Set(partNumbers).count == partNumbers.count,
+        guard generation > 0, partNumbers.count <= Self.maximumTargetBatch, Set(partNumbers).count == partNumbers.count,
               partNumbers.allSatisfy({ (1...10_000).contains($0) })
         else { throw ResourceValidationError.invalidPart }
         self.background = background

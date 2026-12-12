@@ -151,6 +151,14 @@ public struct PostgresResourceLifecycleStore: Sendable {
                 VALUES(\(bind: facts.reference.placementID),\(bind: mediaID),\(bind: generation),\(bind: reference)::jsonb,\(bind: facts.byteCount),\(bind: facts.sha256),'active',\(bind: now))
                 ON CONFLICT(placement_id) DO NOTHING
                 """).run()
+            if let manifest = facts.blockManifest {
+                let data = try ServerJSON.encode(manifest)
+                guard try await sql.raw("""
+                    UPDATE im.resource_catalog SET block_manifest=\(bind: data)
+                    WHERE media_id=\(bind: mediaID) AND generation=\(bind: generation)
+                    RETURNING 1
+                    """).first() != nil else { throw ResourceProviderError.preconditionFailed }
+            }
             try await sql.raw("UPDATE im.media_objects SET state='scanning',state_updated_at=\(bind: now) WHERE media_id=\(bind: mediaID) AND state='pending_upload'").run()
             try await sql.raw("INSERT INTO im.media_scan_outbox(media_id,state,created_at) VALUES(\(bind: mediaID),'pending',\(bind: now)) ON CONFLICT(media_id) DO NOTHING").run()
             try await sql.raw("""
@@ -208,32 +216,103 @@ private struct ResourceUploadRow: Decodable {
     }
 }
 
+private struct PreviewSlotRow: Decodable {
+    let reference: String
+    let state: String
+    let bytes: Int64?
+    let sha256: Data?
+}
+
 extension PostgresResourceLifecycleStore: ResourcePreviewReserving {
-    public func publishImportedPreviews(_ copies: [Int: StoredObjectFacts], for row: ResourceUploadSnapshot,
-                                        actor: UUID, device: UUID) async throws {
+    private func withPreviewLock<T: Sendable>(_ row: ResourceUploadSnapshot, actor: UUID, device: UUID,
+                                              _ body: @escaping @Sendable (any SQLDatabase) async throws -> T) async throws -> T {
         try await database.transaction { transaction in
             try await authorize(transaction)
             let current = try await load(session: row.sessionID, actor: actor, device: device, on: transaction, lock: true)
             guard current.generation == row.generation, current.mediaID == row.mediaID,
-                  current.mediaState == "pending_upload", ["created", "uploading"].contains(current.state),
+                  (current.mediaState == "pending_upload" && ["created", "uploading"].contains(current.state)) ||
+                    (!row.isAvatar && current.state == "completed" && ["scanning", "available"].contains(current.mediaState)),
                   current.expiresAt.date > Date(), let sql = transaction as? any SQLDatabase
             else { throw ResourceProviderError.preconditionFailed }
-            try await ResourceVariantProcessor.publishCopies(sql: sql, mediaID: row.mediaID, generation: row.generation, copies: copies)
+            return try await body(sql)
+        }
+    }
+
+    public func reservePreview(_ slot: ResourcePreviewSlot, action: ResourcePreviewReservationAction,
+        for row: ResourceUploadSnapshot, actor: UUID, device: UUID,
+        allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference) async throws -> ResourcePreviewReservation {
+        try await withPreviewLock(row, actor: actor, device: device) { sql in
+            guard let part = row.request.previewManifest?[slot] else { throw ResourceProviderError.preconditionFailed }
+            let size = slot.size(avatar: row.isAvatar)
+            let recipe = row.isAvatar ? "avatar" : "preview"
+            let identity: SQLQueryString = """
+                media_id=\(bind: row.mediaID) AND generation=\(bind: row.generation)
+                AND recipe=\(bind: recipe) AND recipe_version=1 AND size=\(bind: size)
+                """
+            let existing = try await sql.raw("""
+                SELECT reference_json::text AS reference,state,byte_count AS bytes,sha256
+                FROM im.resource_variants WHERE \(identity) FOR UPDATE
+                """).first(decoding: PreviewSlotRow.self)
+            let binding = row.placement.binding
+            if let existing {
+                let reference = try ServerJSON.decode(StoredObjectReference.self, from: Data(existing.reference.utf8))
+                guard reference.binding == binding, reference.placementID != row.placement.placementID
+                else { throw ResourceProviderError.configurationInvalid }
+                switch (action, existing.state) {
+                case (.acquire, "ready"), (.acquire, "verified"):
+                    guard existing.bytes == part.byteCount, try existing.sha256 == part.checksum.sha256WireBytes()
+                    else { throw ResourceProviderError.integrityMismatch }
+                    return .stored
+                case (.acquire, "pending"): return .pending(reference)
+                case (.acquire, "replacing"): return .replacing(reference)
+                case (.invalidate(let old), "pending") where reference == old:
+                    try await sql.raw("UPDATE im.resource_variants SET state='replacing' WHERE \(identity)").run()
+                    return .replacing(reference)
+                case (.replaceFenced(let old), "replacing") where reference == old:
+                    break
+                default: throw ResourceProviderError.preconditionFailed
+                }
+            } else if case .acquire = action {
+                // This slot has not previously issued an upload target.
+            } else { throw ResourceProviderError.preconditionFailed }
+
+            let reference = try allocate(binding)
+            let json = String(decoding: try ServerJSON.encode(reference), as: UTF8.self)
+            guard reference.binding == binding, reference.placementID != row.placement.placementID,
+                  try await sql.raw("""
+                    SELECT 1 FROM im.resource_variants WHERE media_id=\(bind: row.mediaID)
+                    AND reference_json->>'placementID'=\(bind: reference.placementID.uuidString)
+                    """).first() == nil else { throw ResourceProviderError.configurationInvalid }
+            if existing != nil {
+                try await sql.raw("""
+                    UPDATE im.resource_variants SET state='pending',reference_json=\(bind: json)::jsonb,
+                        byte_count=NULL,sha256=NULL WHERE \(identity)
+                    """).run()
+            } else {
+                try await sql.raw("""
+                    INSERT INTO im.resource_variants(media_id,generation,recipe,size,reference_json,created_at)
+                    VALUES(\(bind: row.mediaID),\(bind: row.generation),\(bind: recipe),\(bind: size),\(bind: json)::jsonb,clock_timestamp())
+                    """).run()
+            }
+            return .vacant(reference)
+        }
+    }
+
+    public func publishImportedPreviews(_ copies: [Int: StoredObjectFacts], for row: ResourceUploadSnapshot,
+                                        actor: UUID, device: UUID) async throws {
+        try await withPreviewLock(row, actor: actor, device: device) { sql in
+            try await ResourceVariantProcessor.publishCopies(sql: sql, mediaID: row.mediaID, generation: row.generation,
+                copies: copies, recipe: row.isAvatar ? .avatar : .preview)
         }
     }
 
     public func reservePreviews(for row: ResourceUploadSnapshot, actor: UUID, device: UUID,
         allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference) async throws -> [Int: StoredObjectReference] {
-        try await database.transaction { transaction in
-            try await authorize(transaction)
-            let current = try await load(session: row.sessionID, actor: actor, device: device, on: transaction, lock: true)
-            guard current.generation == row.generation, current.mediaID == row.mediaID,
-                  current.mediaState == "pending_upload", ["created", "uploading"].contains(current.state),
-                  current.expiresAt.date > Date(), let sql = transaction as? any SQLDatabase
-            else { throw ResourceProviderError.preconditionFailed }
-            return try await ResourceVariantProcessor.reserve(sql: sql, mediaID: row.mediaID,
-                generation: row.generation, recipe: .preview, sizes: [320, 1280], binding: row.placement.binding,
-                allocate: allocate).references
+        guard !row.isAvatar else { throw ResourceProviderError.unsupportedCapability }
+        return try await withPreviewLock(row, actor: actor, device: device) { sql in
+            try await ResourceVariantProcessor.reserve(sql: sql, mediaID: row.mediaID,
+                generation: row.generation, recipe: .preview, sizes: [320, 1280],
+                binding: row.placement.binding, allocate: allocate).references
         }
     }
 }

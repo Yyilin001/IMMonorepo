@@ -190,7 +190,42 @@ struct PhotoLibraryVideo: Transferable, Sendable {
     }
 }
 
+/// Copy the provider's current representation before it expires. This path
+/// never goes through an image decoder or a JPEG transcoder.
+struct OriginalLibraryPhoto: Transferable, Sendable {
+    let url: URL
+    private init(url: URL) { self.url = url }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { value in try prepare(from: value.file) }
+    }
+
+    nonisolated static func prepare(from url: URL) throws -> Self {
+        try Task.checkCancellation()
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let count = attributes[.size] as? NSNumber, count.int64Value > 0 else {
+            throw PhotoLibraryImage.ImportError.unreadable
+        }
+        guard count.int64Value <= PhotoLibraryImage.maximumInputBytes else { throw PhotoLibraryImage.ImportError.tooLarge }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("im-image-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let target = root.appendingPathComponent(url.lastPathComponent)
+        do {
+            try FileManager.default.copyItem(at: url, to: target)
+            try Task.checkCancellation()
+            return .init(url: target)
+        } catch {
+            try? FileManager.default.removeItem(at: root)
+            throw error
+        }
+    }
+
+    func cleanup() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+}
+
 enum PhotoLibraryMediaItem: Sendable {
+    case original(OriginalLibraryPhoto)
     case photo(NormalizedPhoto)
     case video(PhotoLibraryVideo)
 }
@@ -200,8 +235,7 @@ private struct PhotoLibraryPicker: ViewModifier {
     @Binding var isPresented: Bool
     @Binding var isImporting: Bool
     let maximumSelectionCount: Int
-    let allowsVideos: Bool
-    let onImport: @MainActor (PhotoLibraryMediaItem) async -> Void
+    let onImport: @MainActor (NormalizedPhoto) async -> Void
     @State private var selection: [PhotosPickerItem] = []
     @State private var feedback: String?
 
@@ -209,7 +243,7 @@ private struct PhotoLibraryPicker: ViewModifier {
         content
             .photosPicker(isPresented: $isPresented, selection: $selection,
                           maxSelectionCount: max(1, maximumSelectionCount), selectionBehavior: .ordered,
-                          matching: allowsVideos ? .any(of: [.images, .videos]) : .images,
+                          matching: .images,
                           preferredItemEncoding: .compatible)
             .task(id: selection) {
                 guard !selection.isEmpty else { return }
@@ -217,36 +251,22 @@ private struct PhotoLibraryPicker: ViewModifier {
                 defer { isImporting = false }
                 for item in selection {
                     do {
-                        let isVideo = allowsVideos && item.supportedContentTypes.contains {
-                            $0.conforms(to: .movie) || $0.conforms(to: .video)
+                        guard let photo = try await item.loadTransferable(type: PhotoLibraryImage.self) else {
+                            throw PhotoLibraryImage.ImportError.unreadable
                         }
-                        if isVideo {
-                            guard let video = try await item.loadTransferable(type: PhotoLibraryVideo.self) else {
-                                throw PhotoLibraryVideo.ImportError.unreadable
-                            }
-                            defer { video.cleanup() }
-                            try Task.checkCancellation()
-                            await onImport(.video(video))
-                            try Task.checkCancellation()
-                        } else {
-                            guard let photo = try await item.loadTransferable(type: PhotoLibraryImage.self) else {
-                                throw PhotoLibraryImage.ImportError.unreadable
-                            }
-                            try Task.checkCancellation()
-                            await onImport(.photo(photo.content))
-                            try Task.checkCancellation()
-                        }
+                        try Task.checkCancellation()
+                        await onImport(photo.content)
+                        try Task.checkCancellation()
                     } catch is CancellationError { return }
-                    catch PhotoLibraryImage.ImportError.tooLarge, PhotoLibraryVideo.ImportError.tooLarge {
-                        feedback = allowsVideos ? "所选照片或视频不能超过 50 MB。" : "图片不能超过 50 MB。"
-                    }
-                    catch {
-                        feedback = allowsVideos ? "无法读取所选照片或视频，请稍后重试或选择其他项目。" : "无法读取所选图片，请稍后重试或选择其他图片。"
+                    catch PhotoLibraryImage.ImportError.tooLarge {
+                        feedback = "图片不能超过 50 MiB。"
+                    } catch {
+                        feedback = "无法读取所选图片，请稍后重试或选择其他图片。"
                     }
                 }
                 selection = []
             }
-            .alert(allowsVideos ? "无法添加照片或视频" : "无法添加图片",
+            .alert("无法添加图片",
                    isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
                 Button("好", role: .cancel) { feedback = nil }
             } message: { Text(feedback ?? "") }
@@ -257,16 +277,118 @@ extension View {
     func photoLibraryPicker(isPresented: Binding<Bool>, isImporting: Binding<Bool>, maximumSelectionCount: Int,
                               onImport: @escaping @MainActor (NormalizedPhoto) async -> Void) -> some View {
         modifier(PhotoLibraryPicker(isPresented: isPresented, isImporting: isImporting,
-                                      maximumSelectionCount: maximumSelectionCount, allowsVideos: false) { item in
-            if case .photo(let photo) = item {
-                await onImport(photo)
-            }
-        })
+                                    maximumSelectionCount: maximumSelectionCount, onImport: onImport))
     }
 
-    func photoAndVideoLibraryPicker(isPresented: Binding<Bool>, isImporting: Binding<Bool>, maximumSelectionCount: Int,
-                                    onImport: @escaping @MainActor (PhotoLibraryMediaItem) async -> Void) -> some View {
-        modifier(PhotoLibraryPicker(isPresented: isPresented, isImporting: isImporting,
-                                      maximumSelectionCount: maximumSelectionCount, allowsVideos: true, onImport: onImport))
+    func photoAndVideoLibraryPicker(isPresented: Binding<Bool>, maximumSelectionCount: Int,
+                                    original: Bool, batch: ChatPhotoBatch,
+                                    onImport: @escaping @MainActor (PhotoLibraryMediaItem) async -> Bool) -> some View {
+        modifier(ChatPhotoLibraryPicker(isPresented: isPresented, maximumSelectionCount: maximumSelectionCount,
+                                        original: original, batch: batch, onImport: onImport))
+    }
+}
+
+@MainActor
+@Observable
+final class ChatPhotoBatch {
+    struct Entry: Identifiable {
+        let id = UUID()
+        let item: PhotosPickerItem
+        let number: Int
+        let original: Bool
+        var error: String?
+    }
+    private(set) var entries: [Entry] = []
+    var next: Entry? { entries.first { $0.error == nil } }
+
+    func select(_ items: [PhotosPickerItem], original: Bool) {
+        entries += items.enumerated().map { Entry(item: $0.element, number: $0.offset + 1, original: original) }
+    }
+    func remove(_ id: UUID) { entries.removeAll { $0.id == id } }
+    func failed(_ id: UUID, message: String?) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].error = message
+    }
+}
+
+private struct ChatPhotoLibraryPicker: ViewModifier {
+    @Binding var isPresented: Bool
+    let maximumSelectionCount: Int
+    let original: Bool
+    let batch: ChatPhotoBatch
+    let onImport: @MainActor (PhotoLibraryMediaItem) async -> Bool
+    @State private var selection: [PhotosPickerItem] = []
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(isPresented: $isPresented, selection: $selection,
+                          maxSelectionCount: max(1, maximumSelectionCount), selectionBehavior: .ordered,
+                          matching: .any(of: [.images, .videos]), preferredItemEncoding: original ? .current : .compatible)
+            .onChange(of: selection) { _, selected in
+                guard !selected.isEmpty else { return }
+                batch.select(selected, original: original)
+                selection = []
+            }
+            .task(id: batch.next?.id) {
+                guard let entry = batch.next else { return }
+                do {
+                    let success = try await stage(entry)
+                    guard !Task.isCancelled else { return }
+                    if success { batch.remove(entry.id) }
+                    else { batch.failed(entry.id, message: "准备失败") }
+                } catch is CancellationError {}
+                catch PhotoLibraryImage.ImportError.tooLarge, PhotoLibraryVideo.ImportError.tooLarge {
+                    batch.failed(entry.id, message: "超过 50 MiB")
+                } catch {
+                    if !Task.isCancelled { batch.failed(entry.id, message: "无法读取") }
+                }
+            }
+    }
+
+    private func stage(_ entry: ChatPhotoBatch.Entry) async throws -> Bool {
+        let item = entry.item
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) || $0.conforms(to: .video) }) {
+            guard let video = try await item.loadTransferable(type: PhotoLibraryVideo.self) else {
+                throw PhotoLibraryVideo.ImportError.unreadable
+            }
+            defer { video.cleanup() }
+            try Task.checkCancellation()
+            return await onImport(.video(video))
+        }
+        if entry.original {
+            guard let file = try await item.loadTransferable(type: OriginalLibraryPhoto.self) else {
+                throw PhotoLibraryImage.ImportError.unreadable
+            }
+            defer { file.cleanup() }
+            try Task.checkCancellation()
+            return await onImport(.original(file))
+        }
+        guard let photo = try await item.loadTransferable(type: PhotoLibraryImage.self) else {
+            throw PhotoLibraryImage.ImportError.unreadable
+        }
+        try Task.checkCancellation()
+        return await onImport(.photo(photo.content))
+    }
+}
+
+struct ChatPhotoPreparationRow: View {
+    let batch: ChatPhotoBatch
+    let entry: ChatPhotoBatch.Entry
+
+    var body: some View {
+        HStack {
+            if let error = entry.error {
+                Label("第 \(entry.number) 项 · \(error)", systemImage: "exclamationmark.triangle")
+                Button("重试") { batch.failed(entry.id, message: nil) }
+            } else if batch.next?.id == entry.id {
+                ProgressView("正在准备第 \(entry.number) 项")
+            } else {
+                Label("第 \(entry.number) 项 · 排队中", systemImage: "clock")
+            }
+            Button("移除", role: .destructive) { batch.remove(entry.id) }.frame(minHeight: 44)
+        }
+        .font(.caption)
+        .padding(8)
+        .background(VisualStyle.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }

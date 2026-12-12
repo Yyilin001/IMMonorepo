@@ -22,7 +22,10 @@ struct LocalSchemaContractTests {
         #expect(try migrationIdentifiers(in: primary) == ["createCurrentSchema"])
         #expect(try migrationIdentifiers(in: search) == ["createCurrentMessageSearchSchema"])
         let primaryObjectCount = try schemaObjectCount(in: primary)
-        #expect(primaryObjectCount == 284)
+        #expect(primaryObjectCount == 287)
+        #expect(try schemaObjectExists(named: "resource_upload_part_receipts", in: primary))
+        #expect(try schemaObjectExists(named: "resource_preview_jobs", in: primary))
+        #expect(try schemaObjectExists(named: "resource_preview_due", in: primary))
         #expect(try schemaObjectExists(named: "room_sync_unread_by_room", in: primary))
         #expect(try schemaObjectExists(named: "send_intents_pending_order", in: primary))
         #expect(try schemaObjectExists(named: "local_profile_display_meta", in: primary) == false)
@@ -42,7 +45,7 @@ struct LocalSchemaContractTests {
         }
         let primaryFingerprint = try schemaFingerprint(in: primary)
         // Includes durable tail catch-up, authoritative unread counts and text freeze ordering.
-        #expect(primaryFingerprint == 0x3afd86cc28563771)
+        #expect(primaryFingerprint == 0xcf4a70c23bddfc3f)
         #expect(try schemaObjectCount(in: search) == 6)
         #expect(try schemaFingerprint(in: search) == 0x6723192dc6632b1e)
 

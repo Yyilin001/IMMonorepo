@@ -566,6 +566,7 @@ SELECT CASE
                   ('resource_catalog','pixel_width','int4','YES'),
                   ('resource_catalog','pixel_height','int4','YES'),
                   ('resource_catalog','duration_ms','int8','YES'),
+                  ('resource_catalog','block_manifest','bytea','YES'),
                   ('resource_forward_outputs','export_id','uuid','NO'),
                   ('resource_forward_outputs','ordinal','int4','NO'),
                   ('resource_forward_outputs','target_media_id','uuid','NO'),
@@ -652,7 +653,8 @@ SELECT CASE
                   ('resource_blob_placements','CHECK ((byte_count > 0))'),
                   ('resource_variants','PRIMARY KEY (media_id, generation, recipe, recipe_version, size)'),
                   ('resource_variants','UNIQUE (variant_id)'),
-                  ('resource_variants','CHECK (((state <> ''ready''::text) OR ((byte_count IS NOT NULL) AND (sha256 IS NOT NULL) AND (byte_count > 0) AND (octet_length(sha256) = 32))))'),
+                  ('resource_variants','CHECK ((state = ANY (ARRAY[''pending''::text, ''verified''::text, ''ready''::text, ''replacing''::text, ''deleted''::text])))'),
+                  ('resource_variants','CHECK (((state <> ALL (ARRAY[''verified''::text, ''ready''::text])) OR ((byte_count IS NOT NULL) AND (sha256 IS NOT NULL) AND (byte_count > 0) AND (octet_length(sha256) = 32))))'),
                   ('resource_imports','PRIMARY KEY (actor_user_id, operation_id)'),
                   ('resource_imports','CHECK (((source_released_at IS NULL) OR ((state = ANY (ARRAY[''processing''::text, ''ready''::text, ''cancelled''::text, ''failed''::text])) AND isfinite(source_released_at))))'),
                   ('resource_import_holds','PRIMARY KEY (actor_user_id, operation_id)'),
@@ -789,11 +791,11 @@ SELECT CASE
                 AND contype = 'c' AND pg_get_constraintdef(oid) = 'CHECK ((applied_through >= 0))') AS ok
         )
         AND
-        -- @check schema_contract[im-current-106]
+        -- @check schema_contract[im-current-107]
         (
             SELECT
                 COALESCE((
-                    SELECT column_default = '''im-current-106''::text'
+                    SELECT column_default = '''im-current-107''::text'
                     FROM information_schema.columns
                     WHERE table_schema = 'im'
                       AND table_name = 'schema_contract'
@@ -811,7 +813,7 @@ SELECT CASE
                       AND relation.relname = 'schema_contract'
                       AND constraint_record.contype = 'c'
                       AND pg_get_constraintdef(constraint_record.oid)
-                          LIKE '%im-current-106%'
+                          LIKE '%im-current-107%'
                 ) AND EXISTS (
                     SELECT 1 FROM information_schema.columns
                     WHERE table_schema = 'im' AND table_name = 'auth_devices'

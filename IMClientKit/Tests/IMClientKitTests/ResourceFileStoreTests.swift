@@ -166,6 +166,27 @@ struct ResourceFileStoreTests {
         await store.close(); try await f.remove()
     }
 
+    @Test func warmBorrowRechecksSameLengthChangesEvenWithRestoredModificationDate() async throws {
+        let f = try await Fixture(), store = try f.store()
+        let id = try await store.publishCopy(of: f.source, byteCount: 16, checksum: f.checksum, retention: .original)
+        let first = try await store.borrow(id), url = first.fileURL
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: url.path)
+        await first.release()
+        let verified = try await store.borrow(id)
+        await verified.release()
+        let repeated = try await store.borrow(id)
+        await repeated.release()
+        let writer = try FileHandle(forWritingTo: url)
+        try writer.write(contentsOf: Data(repeating: 0xFF, count: 16))
+        try writer.close()
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: url.path)
+        await #expect(throws: ResourceStorageError.integrityMismatch) { try await store.borrow(id) }
+        #expect(try f.journal.record(id)?.state == .invalid)
+        await store.close()
+        try await f.remove()
+    }
+
     @Test func corruptInterruptedRenameIsIsolatedDuringRecovery() async throws {
         struct Interrupted: Error {}
         let f = try await Fixture(), id = LocalResourceFileID()

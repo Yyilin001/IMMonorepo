@@ -416,6 +416,7 @@ struct SignedInRootView: View {
             openPrivacy: { rootNavigation.push(AccountRoute.privacy) },
             openSecurity: { rootNavigation.push(AccountRoute.accountSecurity) },
             openFavorites: { rootNavigation.push(AccountRoute.favorites) },
+            openResources: { rootNavigation.push(AccountRoute.resources) },
             openSettings: { rootNavigation.push(AccountRoute.settings) }
         )
     }
@@ -500,6 +501,12 @@ struct SignedInRootView: View {
     @ViewBuilder
     private func accountDestination(_ route: AccountRoute) -> some View {
         switch route {
+        case .resources:
+            if let library = appStore.resourceLibrary {
+                AccountResourceHome(library: library)
+            } else {
+                ContentUnavailableView("文件与存储暂不可用", systemImage: "folder.badge.questionmark")
+            }
         case .favorites:
             FavoriteMessagesSheet(store: conversationStore, usesNavigationStack: false) { favoriteID in
                 rootNavigation.push(AccountRoute.favoriteDetail(favoriteID))

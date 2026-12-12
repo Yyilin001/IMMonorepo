@@ -79,7 +79,7 @@ struct BackgroundTransferBridgeTests {
         let writer=RecordingResourceProtectionWriter()
         let fixture = try await OriginalResourceTestFixture(root: root, protection: writer)
         let stager = fixture.stager
-        let original=try await stager.stageImportedFile(at:source, purpose: .personalAvatar)
+        let original=try await stager.stageImportedFile(at:source, purpose: .messageDraft(.init(uuid: UUID())))
         let lease = try await stager.borrow(.selection(original.localAssetID))
         let originalURL = lease.fileURL
         let inbox=try BackgroundResultInbox(root:root.appendingPathComponent("handoff"),sessionID:UUID(),protectionWriter:writer),mapping=UUID()

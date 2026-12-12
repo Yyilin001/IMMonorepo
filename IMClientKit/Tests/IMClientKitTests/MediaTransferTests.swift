@@ -11,6 +11,22 @@ import Testing
 
 @Suite("native media transfer")
 struct MediaTransferTests {
+    @Test func favoriteGrantUsesOnlyTheExplicitFavoriteSource() async throws {
+        let endpoint = try #require(URL(string: "https://edge.invalid/api/resource-downloads?room_id=old&message_id=old&favorite_id=old"))
+        let response = try #require(HTTPURLResponse(url: endpoint, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type":"application/json"]))
+        let plan = try ResourceTransferPlan(mode: .httpGet, url: #require(URL(string: "https://objects.invalid/object")),
+            expiresAt: Date().addingTimeInterval(60), expectedByteCount: 7, checksum: .init(value: String(repeating: "a", count: 64)))
+        let transport = RecordingEdgeTransport(result: .success((try JSONEncoder().encode(MediaDownloadTargetEnvelope(plan: plan)), response)))
+        let resolver = try HTTPMediaDownloadTargetResolver(endpoint: endpoint,
+            credentials: FixedMediaEdgeCredentials(accessToken: "access-token", deviceID: try .init("device")), transport: transport)
+        let favorite = UUID()
+        _ = try await resolver.resolveFavoriteTarget(mediaID: .init(uuid: UUID()), favoriteID: favorite)
+        let request = try #require(await transport.lastRequest())
+        let url = try #require(request.url)
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items == [.init(name: "favorite_id", value: favorite.uuidString)])
+    }
+
     @Test(arguments: [true, false])
     func imageRowsRequestOnlyBoundedPreviewAndRejectAnOriginalResponse(valid: Bool) async throws {
         let media = MediaID(uuid: UUID()), room = RoomID(uuid: UUID())

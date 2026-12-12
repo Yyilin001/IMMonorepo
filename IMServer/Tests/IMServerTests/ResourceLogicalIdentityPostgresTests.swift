@@ -141,19 +141,17 @@ struct ResourceLogicalIdentityPostgresTests {
         try await withFixture { f in
             try await f.sql.raw("DELETE FROM im.resource_variants WHERE media_id=\(bind: f.media.uuidValue!)").run()
             try await f.sql.raw("UPDATE im.media_objects SET state='scanning' WHERE media_id=\(bind: f.media.uuidValue!)").run()
-            let transformer = IdentityTransformer()
-            let processor = ResourceVariantProcessor(database: f.database, registry: f.registry, transformer: transformer,
-                allocate: { _ in try f.localSource.allocate() })
-            let input = try await f.localSource.inspect(f.old)
-            try await processor.prepare(mediaID: f.media.uuidValue!, input: input)
+            let reserve = {
+                try await ResourceVariantProcessor.reserve(sql: f.sql, mediaID: f.media.uuidValue!, generation: 1,
+                    recipe: .avatar, sizes: [128, 256], binding: f.localSource.binding, allocate: { _ in try f.localSource.allocate() })
+            }
+            _ = try await reserve()
             let first = try await f.sql.raw("SELECT variant_id::text AS value FROM im.resource_variants WHERE media_id=\(bind: f.media.uuidValue!) ORDER BY size").all(decoding: IdentityTextRow.self)
             #expect(first.count == 2 && Set(first.map(\.value)).count == 2)
-            #expect(try await f.sql.raw("SELECT 1 FROM im.resource_catalog WHERE media_id=\(bind: f.media.uuidValue!) AND pixel_width=300 AND pixel_height=160").first() != nil)
             #expect(try await f.sql.raw("SELECT 1 FROM im.resource_variants WHERE media_id=\(bind: f.media.uuidValue!) AND variant_id=(reference_json->>'placementID')::uuid").first() == nil)
-            try await processor.prepare(mediaID: f.media.uuidValue!, input: input)
+            _ = try await reserve()
             let second = try await f.sql.raw("SELECT variant_id::text AS value FROM im.resource_variants WHERE media_id=\(bind: f.media.uuidValue!) ORDER BY size").all(decoding: IdentityTextRow.self)
             #expect(first == second)
-            #expect(await transformer.calls == 1)
         }
     }
 
@@ -275,19 +273,6 @@ private actor IdentityDelivery: ResourceDelivery {
         return try .init(mode: .httpGet, url: #require(URL(string: "https://identity.test/" + request.facts.reference.placementID.uuidString)),
             expiresAt: request.expiresAt, expectedByteCount: request.facts.byteCount,
             checksum: .init(value: request.facts.sha256.map { String(format: "%02x", $0) }.joined()))
-    }
-}
-private actor IdentityTransformer: ResourceTransformer {
-    private(set) var calls = 0
-    func transform(input: StoredObjectFacts, recipe: ResourceRecipe, outputs: [Int: StoredObjectReference], registry: ResourceStorageRegistry) async throws -> [ResourceTransformOutput] {
-        calls += 1
-        var result: [ResourceTransformOutput] = []
-        for (size, reference) in outputs {
-            let facts = try await registry.storage(for: reference.binding).write(reference, byteCount: input.byteCount,
-                sha256: input.sha256, bytes: registry.storage(for: input.reference.binding).read(input.reference))
-            result.append(try .init(size: size, facts: facts, sourceDimensions: .init(width: 300, height: 160)))
-        }
-        return result
     }
 }
 private struct IdentityRouter: RoomShardRouting {

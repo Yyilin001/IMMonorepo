@@ -46,27 +46,17 @@ struct ResourceImportRecoveryPostgresTests {
         }
     }
 
-    @Test("cleanup preserves an available avatar after its staging deadline",
+    @Test("avatar imports require a client crop before any hold is created",
           .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil))
-    func boundAvatarSurvivesStagingExpiry() async throws {
-        let image = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="))
-        try await withFixture(bytes: image) { f in
-            let healthy = try await f.imports(supportsAvatars: true)
-            let failing = withPersistence(healthy, ImportFailingRelease(delegate: healthy.persistence))
+    func avatarImportsRequireClientPreparation() async throws {
+        try await withFixture { f in
+            let service = try await f.imports(supportsAvatars: true)
             let request = try ResourceImportRequest(operationID: .init(uuid: UUID()),
                 source: f.request(variant: true).source, targetUsage: .userAvatar, targetMediaID: .init(uuid: UUID()))
-            await #expect(throws: ResourceProviderError.temporarilyUnavailable) {
-                _ = try await failing.create(request, actor: f.user, device: f.device)
+            await #expect(throws: ResourceProviderError.unsupportedCapability) {
+                _ = try await service.create(request, actor: f.user, device: f.device)
             }
-            try await f.sql.raw("UPDATE im.media_objects SET state='available',expires_at=clock_timestamp()-interval '1 hour' WHERE media_id=\(bind: request.targetMediaID.uuidValue!)").run()
-            let handle = "ir" + f.user.rawValue.replacingOccurrences(of: "-", with: "").prefix(20).lowercased()
-            try await f.sql.raw("INSERT INTO im.public_user_profiles(user_id,public_handle,display_name,avatar_media_id,created_at,updated_at) VALUES(\(bind: f.user.uuidValue!),\(bind: handle),'Imported avatar',\(bind: request.targetMediaID.uuidValue!),clock_timestamp(),clock_timestamp())").run()
-            try await healthy.runOnce(ownerID: "identity")
-            let locator = ResourceImportLocator(home: .account(f.user), operationID: request.operationID)
-            #expect(try await healthy.status(locator, actor: f.user, device: f.device).state == .ready)
-            let row = try #require(try await f.sql.raw("SELECT state,source_released_at AS released FROM im.resource_imports WHERE operation_id=\(bind: request.operationID.uuidValue!)").first(decoding: ImportRecoveryState.self))
-            #expect(row.state == "ready" && row.released != nil)
-            #expect(try await f.hold(request).released != nil)
+            #expect(try await f.sql.raw("SELECT 1 FROM im.resource_import_holds WHERE operation_id=\(bind: request.operationID.uuidValue!)").first() == nil)
         }
     }
 

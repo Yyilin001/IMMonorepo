@@ -24,7 +24,7 @@ python3 scripts/build_linux_release.py --check
 python3 scripts/build_linux_release.py
 ```
 
-默认构建八个部署程序，使用 8 个 SwiftPM 并发任务，持久缓存位于仓库 `.build-linux-glibc-6.4.2`。Swift 优化器内部还可能使用额外线程；`--jobs` 不是进程的硬性 CPU 上限。
+默认构建五个部署程序，使用 8 个 SwiftPM 并发任务，持久缓存位于仓库 `.build-linux-glibc-6.4.2`。Swift 优化器内部还可能使用额外线程；`--jobs` 不是进程的硬性 CPU 上限。
 
 脚本不会清理缓存或删除旧产物。每次输出到 `build/native-linux-release/runs/<run>`，只有全部程序成功且源码未发生变化才更新 `current.json`。同一缓存禁止并发启动两个发布驱动。不要在同一份缓存中混用 `/tmp/...` 与 `/private/tmp/...` 两种路径：Clang PCM 中保存的绝对路径可能造成模块重复定义。默认缓存路径固定且规范化。
 
@@ -36,7 +36,7 @@ python3 scripts/build_linux_release.py --product IMAccountServerApp
 
 部分产品构建不会覆盖完整镜像的 `current.json`。源码变更、工具链、SDK、构建参数和依赖补丁都可能使受影响模块重新编译；不保证任意变更都只需几秒。
 
-输出包含可执行文件、SwiftPM 资源 bundle、未剥离文件的位置与哈希、剥离后程序的哈希、源码快照哈希、构建耗时、ImageMagick policy 和仅打包用的 Dockerfile。剥离时核验程序头及全部可加载段不变，仅允许非运行用 section table 元数据变化。未剥离文件保留在缓存中，可用于符号化；不要在事故分析前手动删除。
+输出包含可执行文件、SwiftPM 资源 bundle、未剥离文件的位置与哈希、剥离后程序的哈希、源码快照哈希、构建耗时和仅打包用的 Dockerfile。剥离时核验程序头及全部可加载段不变，仅允许非运行用 section table 元数据变化。未剥离文件保留在缓存中，可用于符号化；不要在事故分析前手动删除。
 
 ## SwiftNIO 的 SDK 导入修正
 
@@ -54,9 +54,9 @@ python3 scripts/verify_linux_release.py "$release_context" \
   --runtime-image imlocalaccount-server
 ```
 
-Dockerfile 不运行 `swift build`，保留现有镜像内程序路径、ImageMagick 限制和运行环境。打包时检查八个 ELF 的动态库，并运行图片 worker 自检。
+Dockerfile 只打包现有产物。打包时检查五个 ELF 的动态库。头像裁剪和图片缩放在客户端完成，镜像无需图片转换程序。
 
-独立验证脚本复核产物哈希，在无网络的临时 Linux amd64 容器内检查运行库、八个程序的加载依赖，并实际生成 320/1280 两档 PNG 预览和源尺寸信息。它只清理自己创建的临时容器，不操作数据库或线上服务。结果写入产物目录的 `runtime-verification.json`。这证明 Linux 加载与 worker 路径可运行，不代替数据库、选举、鉴权和消息收发的完整验收。
+独立验证脚本复核产物哈希，在无网络的临时 Linux amd64 容器内检查运行库、五个程序的加载依赖和 SwiftPM 资源文件。它只清理自己创建的临时容器，不操作数据库或线上服务。结果写入产物目录的 `runtime-verification.json`。这证明 Linux 程序依赖可解析，不代替数据库、选举、鉴权和消息收发的完整验收。
 
 Apple Silicon 上的 `IM/scripts/run_local_account_stack.sh` 已接入相同构建脚本；其他宿主机保留原有 Linux 容器构建路径。该脚本会启动本地环境，单纯编译请使用上面的 Python 构建命令。
 

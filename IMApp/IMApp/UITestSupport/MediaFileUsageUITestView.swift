@@ -50,7 +50,7 @@ struct MediaFileUsageUITestView: View {
                     Group {
                         switch value {
                         case .player:
-                            LocalMediaPlayerSheet(downloaded: fixture.downloaded, kind: .audio,
+                            LocalMediaPlayerSheet(downloaded: fixture.downloaded, kind: .audio, contentType: "audio/wav",
                                 accessibilityIdentifier: "im.file-use.audio", onUnavailable: { status = "借用失败" })
                         case .share(let lease): LocalMediaShareSheet(lease: lease)
                         case .export(let lease): FileUsageUIDocumentExport(lease: lease)

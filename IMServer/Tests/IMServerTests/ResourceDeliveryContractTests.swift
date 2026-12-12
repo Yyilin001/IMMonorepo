@@ -1,3 +1,4 @@
+import IMCore
 @testable import IMServerApplication
 import Crypto
 import Foundation
@@ -10,6 +11,40 @@ import Testing
 @testable import IMServerInfrastructure
 
 struct ResourceDeliveryContractTests {
+    @Test func signedBackgroundIntervalDoesNotGrantTheWholeObject() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = try LocalResourceStorage(root: root, binding: .init(id: "range", configurationRevision: 1))
+        let reference = try storage.allocate()
+        let bytes = Data(repeating: 2, count: 1_048_576) + Data("tail".utf8)
+        let source = DeliveryTestChunks(bytes)
+        let facts = try await storage.write(reference, byteCount: Int64(bytes.count), sha256: Data(SHA256.hash(data: bytes)),
+            bytes: .init { await source.next() })
+        let manifest = try #require(facts.blockManifest)
+        #expect(manifest.blockChecksums.count == 2)
+        let registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: storage.binding)
+        let delivery = try SignedResourceDelivery(registry: registry, baseURL: URL(string: "https://resources.example")!,
+            keyID: "test", keys: ["test": Data(repeating: 3, count: 32)])
+        let range = try ResourceReadRange(byteRange: .init(lowerBound: 1_048_576, upperBound: 1_048_579),
+            requestGeneration: UUID(), manifestDigest: manifest.digest, actor: .init(uuid: UUID()),
+            device: .init(uuid: UUID()), media: .init(uuid: UUID()), message: nil)
+        let plan = try await delivery.issue(.init(facts: facts, expiresAt: Date().addingTimeInterval(30), range: range))
+        #expect(range.matches(plan) && plan.expectedByteCount == 4)
+        let token = try #require(URLComponents(url: plan.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value)
+        await #expect(throws: ResourceProviderError.notFound) {
+            _ = try await delivery.stream(placementID: reference.placementID, capability: token)
+        }
+        await #expect(throws: ResourceProviderError.notFound) {
+            _ = try await delivery.stream(placementID: reference.placementID, capability: token) { _, _ in .selected(0, 4) }
+        }
+        let response = try await delivery.stream(placementID: reference.placementID, capability: token) { _, _ in
+            .selected(1_048_576, 1_048_580)
+        }
+        #expect(try await response.bytes.next() == Data("tail".utf8))
+        #expect(try await response.bytes.next() == nil)
+        await response.close()
+    }
+
     @Test func foregroundRangesReadEachOriginByteOnlyOnce() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

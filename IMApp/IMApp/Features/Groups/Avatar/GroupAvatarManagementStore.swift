@@ -116,14 +116,6 @@ final class GroupAvatarManagementStore {
         }
     }
 
-    func useResource(_ selection: AvatarResourceSelection) {
-        guard canChange, let expected = authority?.state.revision else { return }
-        startAction { epoch in
-            try await self.manager.changeUsingResource(roomID: self.roomID, expectedRevision: expected, selection: selection)
-            await self.reload(epoch: epoch)
-        }
-    }
-
     func submitDraft(_ image: StagedConversationAttachment) {
         guard canUpload, image.availability == .local, drafts.contains(where: { $0.localAssetID == image.localAssetID }),
               let expected = authority?.state.revision else { return }

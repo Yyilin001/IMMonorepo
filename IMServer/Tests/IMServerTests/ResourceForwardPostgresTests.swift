@@ -16,7 +16,7 @@ import Testing
 struct ResourceForwardPostgresTests {
     @Test("message download authorization requires a current resource in its message room",
           .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil),
-          arguments: ["catalog-missing", "wrong-room", "wrong-usage", "stale-generation", "retiring"])
+          arguments: ["favorite", "catalog-missing", "wrong-room", "wrong-usage", "stale-generation", "retiring"])
     func downloadAdmission(scenario: String) async throws {
         try await exercise(owner: "same", scenario: "download-" + scenario)
     }
@@ -126,6 +126,33 @@ struct ResourceForwardPostgresTests {
                         #expect(try await PostgresMediaVisibilityAuthorization.isAuthorized(mediaID: mediaID.uuidValue!,
                             requesterUserID: actor.uuidValue!, deviceID: device, on: sourceSQL))
                         switch scenario {
+                        case "download-favorite":
+                            let favorite = UUID(), owner = try #require(actor.uuidValue), media = try #require(mediaID.uuidValue)
+                            func authorized(_ id: UUID?) async throws -> Bool {
+                                try await PostgresMediaVisibilityAuthorization.isAuthorized(mediaID: media, requesterUserID: owner,
+                                    deviceID: device, favoriteID: id, on: sourceSQL)
+                            }
+                            // A visible message cannot substitute for the requested favorite.
+                            #expect(try await !authorized(favorite))
+                            try await sourceSQL.raw("""
+                                INSERT INTO im.account_favorite_snapshots(account_id,favorite_id,saved_at_ms,payload)
+                                VALUES(\(bind: owner),\(bind: favorite),1,\(bind: Data([1])))
+                                """).run()
+                            try await sourceSQL.raw("""
+                                INSERT INTO im.account_favorite_assets(account_id,favorite_id,ordinal,media_id)
+                                VALUES(\(bind: owner),\(bind: favorite),0,\(bind: media))
+                                """).run()
+                            try await sourceSQL.raw("UPDATE im.message_media_references SET revoked_at=clock_timestamp() WHERE media_id=\(bind: media)").run()
+                            #expect(try await !authorized(nil))
+                            #expect(try await authorized(favorite))
+                            #expect(try await !authorized(UUID()))
+                            try await sourceSQL.raw("""
+                                UPDATE im.account_favorite_snapshots SET payload=NULL,saved_at_ms=NULL
+                                WHERE account_id=\(bind: owner) AND favorite_id=\(bind: favorite)
+                                """).run()
+                            #expect(try await !authorized(favorite))
+                            try await sourceSQL.raw("DELETE FROM im.account_favorite_snapshots WHERE account_id=\(bind: owner) AND favorite_id=\(bind: favorite)").run()
+                            return
                         case "download-catalog-missing": try await sourceSQL.raw("DELETE FROM im.resource_catalog WHERE media_id=\(bind: mediaID.uuidValue!)").run()
                         case "download-wrong-room": try await sourceSQL.raw("UPDATE im.resource_catalog SET home_id=\(bind: targetRoom.uuidValue!) WHERE media_id=\(bind: mediaID.uuidValue!)").run()
                         case "download-wrong-usage": try await sourceSQL.raw("UPDATE im.resource_catalog SET usage_kind='group_avatar' WHERE media_id=\(bind: mediaID.uuidValue!)").run()

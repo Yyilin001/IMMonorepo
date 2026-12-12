@@ -45,7 +45,7 @@ struct PublicIdentitySettingsStoreTests {
         let root = FileManager.default.temporaryDirectory.appending(path: "profile-name-only-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appending(path: "avatar.png"); try Data([1, 2, 3]).write(to: file)
+        let file = root.appending(path: "avatar.png"); try testAvatarPNG().write(to: file)
         let resources = try await OriginalResourceTestFixture(root: root)
         let draft = try await resources.stager.stageImportedFile(at: file, purpose: .personalAvatar)
         let service = try ProfileIntentServiceFixture()
@@ -60,65 +60,52 @@ struct PublicIdentitySettingsStoreTests {
 
     @Test func newAvatarDoesNotResubmitAnOldFailedNickname() async throws {
         let service = try ProfileIntentServiceFixture()
-        let store = PublicIdentitySettingsStore(service: service, attachmentStager: nil)
+        let root = FileManager.default.temporaryDirectory.appending(path: "profile-save-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await OriginalResourceTestFixture(root: root)
+        let store = PublicIdentitySettingsStore(service: service, attachmentStager: fixture.stager)
         await store.load()
         store.displayName = "旧的失败昵称"
         await store.save(); store.stopObserving()
         await service.failPreparation(); await store.load()
         for _ in 0..<10000 { if store.needsAttention { break }; await Task.yield() }
-        let room = RoomID(uuid: UUID())
-        let selection = AvatarResourceSelection(key: .init(home: .room(room), mediaID: .init(uuid: UUID())),
-            source: .init(location: .init(roomID: room, messageID: .init(uuid: UUID())), ordinal: 0, createdAt: nil), displayName: "头像.png")
-        #expect(await store.saveAvatarResource(selection))
+        #expect(await store.saveAvatar(.init(data: try testAvatarPNG(), format: .png)))
         #expect(await service.savedPatch?.displayName == .unchanged)
-        #expect(await service.savedImport != nil)
+        #expect(await service.savedUpload != nil)
         #expect(store.displayName == "当前显示名")
         store.stopObserving()
+        try await fixture.close()
     }
 
-    @Test func failedAvatarPreparationOffersRetryAndKeepsTheOriginalImport() async throws {
+    @Test func failedAvatarPreparationOffersRetryAndKeepsTheOriginalUpload() async throws {
         let service = try ProfileIntentServiceFixture()
-        let store = PublicIdentitySettingsStore(service: service, attachmentStager: nil)
+        let root = FileManager.default.temporaryDirectory.appending(path: "profile-save-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await OriginalResourceTestFixture(root: root)
+        let store = PublicIdentitySettingsStore(service: service, attachmentStager: fixture.stager)
         await store.load()
-        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
-        await store.selectAvatarResource(.init(key: .init(home: .room(location.roomID), mediaID: .init(uuid: UUID())),
-            source: .init(location: location, ordinal: 0, createdAt: nil), displayName: "头像.png"))
-        await store.save(); store.stopObserving()
-        let original = try #require(await service.savedImport)
+        #expect(await store.saveAvatar(.init(data: try testAvatarPNG(), format: .png)))
+        store.stopObserving()
+        let original = try #require(await service.savedUpload)
         await service.failPreparation()
         await store.load()
         for _ in 0..<10000 { if store.needsAttention { break }; await Task.yield() }
-        #expect(store.hasPendingAvatarImport && store.needsAttention && store.canReplacePending)
+        #expect(store.needsAttention && store.canReplacePending)
         #expect(store.feedback == "头像准备未完成，可重试保存或重新选择图片。")
         await store.resumePendingSave()
         #expect(await service.resumeCount == 1)
-        #expect(await service.savedImport == original)
-        #expect(store.hasPendingAvatarImport && !store.needsAttention && !store.canReplacePending)
+        #expect(await service.savedUpload == original)
+        #expect(!store.needsAttention && !store.canReplacePending)
         store.stopObserving()
+        try await fixture.close()
     }
 
-    @Test func existingImageSelectionSavesAnImportWithoutStagingOrUploading() async throws {
-        let service = try ProfileIntentServiceFixture(), store = PublicIdentitySettingsStore(service: service, attachmentStager: nil)
-        await store.load()
-        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
-        let selection = AvatarResourceSelection(key: .init(home: .room(location.roomID), mediaID: .init(uuid: UUID())),
-            source: .init(location: location, ordinal: 0, createdAt: nil), displayName: "已有头像.png")
-        await store.selectAvatarResource(selection)
-        #expect(store.canSave && store.stagedAvatar == nil && store.currentAvatarKey == nil)
-        await store.save()
-        let imported = try #require(await service.savedImport)
-        #expect(imported.request.source == selection.importSource && imported.request.targetUsage == .userAvatar)
-        #expect(imported.request.targetMediaID != selection.key.mediaID)
-        #expect(await service.savedPatch?.avatar == .set(.init(mediaID: imported.request.targetMediaID)))
-        #expect(store.existingAvatar == nil && !store.canSave)
-        store.stopObserving()
-    }
     @Test("avatar selection is recovered from the real original journal after a cold account open")
     func restoresLocalAvatarSelection() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "profile-original-restore-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appending(path: "avatar.png"); try Data([1,2,3]).write(to: source)
+        let source = root.appending(path: "avatar.png"); let sourceBytes = try testAvatarPNG(); try sourceBytes.write(to: source)
         let fixture = try await OriginalResourceTestFixture(root: root)
         let draft = try await fixture.stager.stageImportedFile(at: source, purpose: .personalAvatar)
         _ = try await fixture.stager.stageImportedFile(at: source, purpose: .messageDraft(.init(uuid: UUID())))
@@ -127,7 +114,8 @@ struct PublicIdentitySettingsStoreTests {
         let page = PublicIdentitySettingsStore(service: try ProfileIntentServiceFixture(), attachmentStager: restored.stager)
         await page.load()
         #expect(page.stagedAvatar?.localAssetID == draft.localAssetID)
-        #expect(try await restored.read(.selection(draft.localAssetID)) == Data([1,2,3]))
+        let pair = try #require(try await restored.resources.localAsset(draft.localAssetID)?.previews)
+        #expect(try await restored.read(.selection(draft.localAssetID)) == pair.posterJPEG)
         await page.removeAvatar()
         await page.load()
         #expect(page.stagedAvatar == nil)
@@ -140,7 +128,7 @@ struct PublicIdentitySettingsStoreTests {
         let root = FileManager.default.temporaryDirectory.appending(path: "profile-original-late-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appending(path: "avatar.png"); try Data([1,2,3]).write(to: source)
+        let source = root.appending(path: "avatar.png"); let sourceBytes = try testAvatarPNG(); try sourceBytes.write(to: source)
         let fixture = try await OriginalResourceTestFixture(root: root)
         let stager = PausedProfileStager(base: fixture.stager)
         let page = PublicIdentitySettingsStore(service: try ProfileIntentServiceFixture(), attachmentStager: stager)
@@ -152,7 +140,7 @@ struct PublicIdentitySettingsStoreTests {
         await stager.release(); await selection.value
         #expect(page.stagedAvatar == nil && !page.isSelectingAvatar)
         #expect(try await fixture.stager.selectedAttachments(purpose: .personalAvatar).isEmpty)
-        #expect(try Data(contentsOf: source) == Data([1,2,3]))
+        #expect(try Data(contentsOf: source) == sourceBytes)
         page.stopObserving(); try await fixture.close()
     }
 
@@ -243,10 +231,10 @@ actor ProfileIntentServiceFixture: ProfileIntentManaging {
     private(set) var resumeCount = 0
     func failPreparation() { statusPhase = .needsAttention }
     func clearPending() { pending = nil }
-    private(set) var savedImport: ProfileAvatarImport?
+    private(set) var savedUpload: ProfileAvatarUpload?
     func enqueueImportedAvatar(expectedRevision: ProfileRevision, patch: ProfilePatch, source: ProfileAvatarImport) async throws -> ProfileIntent {
         statusPhase = nil
-        savedPatch = patch; savedImport = source
+        savedPatch = patch
         let value = ProfileIntent(id: UUID(), accountID: profile.userID, operationID: .init(uuid: UUID()), expectedRevision: expectedRevision,
             patch: patch, avatarPreparation: .serverImport(source), deadline: Date().addingTimeInterval(86400), workID: nil)
         pending = value
@@ -275,6 +263,7 @@ actor ProfileIntentServiceFixture: ProfileIntentManaging {
     func enqueue(expectedRevision: ProfileRevision, patch: ProfilePatch, avatarUpload: ProfileAvatarUpload?) async throws -> ProfileIntent {
         statusPhase = nil
         savedPatch = patch
+        savedUpload = avatarUpload
         let intent = ProfileIntent(id: UUID(), accountID: profile.userID, operationID: .init(uuid: UUID()), expectedRevision: expectedRevision, patch: patch, avatarUpload: avatarUpload, deadline: Date().addingTimeInterval(86400), workID: nil)
         pending = intent
         return intent

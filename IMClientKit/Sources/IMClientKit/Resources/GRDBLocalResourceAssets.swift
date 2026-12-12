@@ -16,7 +16,10 @@ extension GRDBLocalSyncStore {
             duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms BETWEEN 1 AND 2678400000),
             thumbnail_jpeg BLOB,poster_jpeg BLOB,
             CHECK ((thumbnail_jpeg IS NULL AND poster_jpeg IS NULL) OR
-                   (purpose='messageDraft' AND pixel_width IS NOT NULL AND
+                   (pixel_width IS NOT NULL AND
+                    (purpose='messageDraft' OR
+                        (content_type='image/jpeg' AND pixel_width=256 AND pixel_height=256 AND
+                         duration_ms IS NULL AND length(poster_jpeg)=byte_count)) AND
                     typeof(thumbnail_jpeg)='blob' AND length(thumbnail_jpeg) BETWEEN 4 AND 65536 AND
                     typeof(poster_jpeg)='blob' AND length(poster_jpeg) BETWEEN 4 AND 262144)),
             CHECK ((pixel_width IS NULL AND pixel_height IS NULL) OR
@@ -109,10 +112,20 @@ extension ResourceFileJournal {
         if let durationMilliseconds {
             guard (1...ResourceUploadRequest.maximumClientDurationMilliseconds).contains(durationMilliseconds) else { throw ResourceStorageError.invalidRecord }
         }
-        if previews != nil {
-            guard case .messageDraft = purpose, imageDimensions != nil,
-                  contentType.value.hasPrefix("image/") || contentType.value.hasPrefix("video/") else {
-                throw ResourceStorageError.invalidRecord
+        if let previews {
+            guard let imageDimensions else { throw ResourceStorageError.invalidRecord }
+            switch purpose {
+            case .messageDraft:
+                guard contentType.value.hasPrefix("image/") || contentType.value.hasPrefix("video/") else {
+                    throw ResourceStorageError.invalidRecord
+                }
+            case .personalAvatar, .groupAvatar:
+                guard contentType.value == "image/jpeg", durationMilliseconds == nil,
+                      imageDimensions.width == 256, imageDimensions.height == 256,
+                      previews.posterDimensions == imageDimensions,
+                      previews.thumbnailDimensions.width == 128, previews.thumbnailDimensions.height == 128,
+                      try ResourcePublicationInput.data(previews.posterJPEG).checksum(expectedBytes: bytes) == checksum.value
+                else { throw ResourceStorageError.invalidRecord }
             }
         }
         let context = Self.assetContext(purpose)
@@ -214,5 +227,28 @@ extension ResourceFileJournal {
         case .groupAvatar(let room): ("groupAvatar",room.rawValue)
         case .personalAvatar: ("personalAvatar",nil)
         }
+    }
+}
+
+extension ResourceFileJournal {
+    /// A ready upload may still have bounded local preview bytes. Its local
+    /// media ID is only a lookup hint. Never substitute the wrong rendition.
+    func uploadedRendition(mediaID: MediaID, bytes: Int64, checksum: ResourceChecksum) throws -> Data? {
+        guard bytes > 0, bytes <= Int64(ResourceClientPreviews.maximumPosterBytes) else { return nil }
+        let candidates = try databasePool.read { db -> [Data] in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT a.thumbnail_jpeg, a.poster_jpeg
+                FROM resource_transfer_jobs j JOIN resource_local_assets a ON a.asset_id=j.local_asset_id
+                WHERE j.media_id=? AND j.stage='ready' AND j.cancellation_requested=0
+                  AND (length(a.thumbnail_jpeg)=? OR length(a.poster_jpeg)=?)
+                """, arguments: [mediaID.rawValue,bytes,bytes]) else { return [] }
+            return [row["thumbnail_jpeg"] as Data?,row["poster_jpeg"] as Data?].compactMap { $0 }
+        }
+        for candidate in candidates where candidate.count == bytes {
+            if try ResourcePublicationInput.data(candidate).checksum(expectedBytes: bytes) == checksum.value {
+                return candidate
+            }
+        }
+        return nil
     }
 }

@@ -105,18 +105,15 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
             guard !photo.data.isEmpty else { throw ConversationAttachmentStagingError.invalidByteCount }
             guard photo.data.count <= self.policy.maximumFileBytes else { throw ConversationAttachmentStagingError.fileTooLarge }
             let source = CGImageSourceCreateWithData(photo.data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
-            let dimensions = source.flatMap(Self.extractImageDimensions(from:)) ?? photo.imageDimensions
-            let previews: ResourceClientPreviews?
-            if case .messageDraft = purpose {
-                guard let source, let dimensions,
-                      let generated = Self.makeImagePreviews(from: source, dimensions: dimensions) else {
-                    try Task.checkCancellation()
-                    throw ConversationAttachmentStagingError.previewGenerationFailed
-                }
-                previews = generated
-            } else {
-                previews = nil
+            guard let source else { throw ConversationAttachmentStagingError.previewGenerationFailed }
+            guard case .messageDraft = purpose else {
+                let pair = try Self.makeAvatar(from: source)
+                return try await self.importAvatar(pair, purpose: purpose)
             }
+            guard let dimensions = Self.extractImageDimensions(from: source) else {
+                throw ConversationAttachmentStagingError.previewGenerationFailed
+            }
+            let previews = Self.makeImagePreviews(from: source, dimensions: dimensions)
             try Task.checkCancellation()
             let asset: LocalResourceAsset
             do {
@@ -139,20 +136,23 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         guard let size = values.fileSize, size > 0 else { throw ConversationAttachmentStagingError.invalidByteCount }
         guard Int64(size) <= policy.maximumFileBytes else { throw ConversationAttachmentStagingError.fileTooLarge }
         let type = values.contentType ?? UTType(filenameExtension: source.pathExtension.lowercased()) ?? .data
+        guard case .messageDraft = purpose else {
+            guard let input = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+            else { throw ConversationAttachmentStagingError.previewGenerationFailed }
+            return try await importAvatar(Self.makeAvatar(from: input), purpose: purpose)
+        }
         var resolvedMIME = type.preferredMIMEType ?? "application/octet-stream"
-        let isMessageDraft: Bool
-        if case .messageDraft = purpose { isMessageDraft = true } else { isMessageDraft = false }
         var dimensions: LocalResourceImageDimensions? = nil
         var durationMilliseconds: Int64? = nil
         var previews: ResourceClientPreviews?
         if resolvedMIME.hasPrefix("image/"), type.conforms(to: .image),
            let imageSource = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
             dimensions = Self.extractImageDimensions(from: imageSource)
-            if isMessageDraft, let dimensions {
+            if let dimensions {
                 previews = Self.makeImagePreviews(from: imageSource, dimensions: dimensions)
             }
         } else if resolvedMIME.hasPrefix("video/") {
-            let extracted = await Self.extractVideoMetadata(at: source, includePreviews: isMessageDraft)
+            let extracted = await Self.extractVideoMetadata(at: source, includePreviews: true)
             dimensions = extracted.dimensions
             durationMilliseconds = extracted.durationMilliseconds
             previews = extracted.previews
@@ -161,9 +161,8 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         }
         try Task.checkCancellation()
         // 用户通过文件选择器提供的原件仍可作为文件发送。扩展名本身不能证明媒体可展示。
-        if isMessageDraft,
-           (resolvedMIME.hasPrefix("image/") && previews == nil)
-            || (resolvedMIME.hasPrefix("video/") && (previews == nil || durationMilliseconds == nil))
+        if (resolvedMIME.hasPrefix("image/") && dimensions == nil)
+            || (resolvedMIME.hasPrefix("video/") && (dimensions == nil || durationMilliseconds == nil))
             || (resolvedMIME.hasPrefix("audio/") && durationMilliseconds == nil) {
             resolvedMIME = "application/octet-stream"
             dimensions = nil
@@ -180,6 +179,48 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         do { try requireOpen() }
         catch { try? await resources.discardLocalSelection(asset.id); throw error }
         return .init(asset: asset)
+    }
+
+    // The only persisted avatar original is the 256px rendition. Neither source
+    // metadata nor the uncropped photo is copied to the account or uploaded.
+    private static func makeAvatar(from source: CGImageSource) throws -> ResourceClientPreviews {
+        try Task.checkCancellation()
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 80_000_000 / height,
+              let oriented = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { throw ConversationAttachmentStagingError.previewGenerationFailed }
+        let edge = min(oriented.width, oriented.height)
+        let square = CGRect(x: (oriented.width - edge) / 2, y: (oriented.height - edge) / 2,
+                            width: edge, height: edge)
+        let output = try LocalResourceImageDimensions(width: 256, height: 256)
+        guard let crop = oriented.cropping(to: square),
+              let full = previewJPEG(crop, dimensions: output, edges: [256], qualities: [0.92, 0.78, 0.6],
+                                     maximumBytes: ResourceClientPreviews.maximumPosterBytes),
+              let small = previewJPEG(crop, dimensions: output, edges: [128], qualities: [0.88, 0.72, 0.55],
+                                      maximumBytes: ResourceClientPreviews.maximumThumbnailBytes) else {
+            try Task.checkCancellation()
+            throw ConversationAttachmentStagingError.previewGenerationFailed
+        }
+        return try .init(thumbnailJPEG: small, posterJPEG: full)
+    }
+
+    private func importAvatar(_ pair: ResourceClientPreviews, purpose: LocalResourceAssetPurpose) async throws -> StagedConversationAttachment {
+        try requireOpen()
+        guard pair.posterJPEG.count <= policy.maximumFileBytes else { throw ConversationAttachmentStagingError.fileTooLarge }
+        do {
+            let asset = try await resources.importLocal(data: pair.posterJPEG, displayName: .init("头像.jpg"),
+                contentType: .init("image/jpeg"), purpose: purpose, imageDimensions: .init(width: 256, height: 256),
+                previews: pair, maximumBytes: policy.maximumFileBytes, maximumSelections: policy.maximumFileCount)
+            do { try requireOpen() }
+            catch { try? await resources.discardLocalSelection(asset.id); throw error }
+            return .init(asset: asset)
+        } catch ResourceStorageError.capacityExceeded { throw ConversationAttachmentStagingError.stagingQuotaExceeded }
     }
 
     private struct ExtractedVideoMetadata: Sendable {

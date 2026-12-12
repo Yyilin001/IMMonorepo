@@ -6,7 +6,7 @@ set -Eeuo pipefail
 if [[ "${1:-}" == '--help' ]]; then
   cat <<'HELP'
 Usage: PGHOST=127.0.0.1 PGPORT=55439 PGUSER=im_test bash scripts/test_server_native_postgres.sh [swift test options]
-Creates unique primary, secondary, control, resource, resource-target, staging-cleanup, actor-cancellation, actor-overload, actor-control and actor-owner
+Creates unique primary, secondary, control, resource, resource-target, resource-directory, staging-cleanup, actor-cancellation, actor-overload, actor-control, actor-owner and actor-transaction
 databases, enables disposable PostgreSQL tests, then removes only these databases
 on exit. Additional options
 (e.g. --filter PostgresRoomRecoverySchemaTests) are passed to swift test.
@@ -37,7 +37,7 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
-for suffix in primary secondary control resource resource_target resource_staging actor_cancel actor_overload actor_control actor_owner actor_transaction; do
+for suffix in primary secondary control resource resource_target resource_staging resource_directory actor_cancel actor_overload actor_control actor_owner actor_transaction; do
   database="${prefix}_${suffix}"
   createdb --template=template0 "$database"
   created+=("$database")
@@ -62,6 +62,9 @@ export IM_POSTGRES_TEST_CONTROL_DATABASE_URL="$(connection_url "${prefix}_contro
 export IM_RESOURCE_TEST_DATABASE_URL="$(connection_url "${prefix}_resource")"
 export IM_RESOURCE_FORWARD_TARGET_DATABASE_URL="$(connection_url "${prefix}_resource_target")"
 export IM_RESOURCE_STAGING_TEST_DATABASE_URL="$(connection_url "${prefix}_resource_staging")"
+# The directory fixture installs its own schema and requires a completely empty database.
+export IM_RESOURCE_DIRECTORY_DISPOSABLE=1
+export IM_RESOURCE_DIRECTORY_DATABASE_URL="$(connection_url "${prefix}_resource_directory")"
 for suffix in resource resource_target resource_staging; do
   psql -Xq -v ON_ERROR_STOP=1 -d "${prefix}_${suffix}" -f "${root_dir}/IM/sql/schema.sql" > /dev/null
 done

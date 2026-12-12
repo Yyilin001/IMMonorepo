@@ -45,23 +45,7 @@ struct LocalMediaThumbnailCacheTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appending(path: "clip.mov")
-        let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 32])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
-        writer.add(input)
-        try #require(writer.startWriting()); writer.startSession(atSourceTime: .zero)
-        var buffer: CVPixelBuffer?
-        try #require(CVPixelBufferCreate(kCFAllocatorDefault, 64, 32, kCVPixelFormatType_32ARGB, nil, &buffer) == kCVReturnSuccess)
-        let pixel = try #require(buffer)
-        CVPixelBufferLockBaseAddress(pixel, [])
-        let address = try #require(CVPixelBufferGetBaseAddress(pixel))
-        address.assumingMemoryBound(to: UInt8.self).update(repeating: 255, count: CVPixelBufferGetBytesPerRow(pixel) * 32)
-        CVPixelBufferUnlockBaseAddress(pixel, [])
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !input.isReadyForMoreMediaData { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(10)) }
-        try #require(adaptor.append(pixel, withPresentationTime: .zero))
-        input.markAsFinished(); await writer.finishWriting()
-        try #require(writer.status == .completed)
+        try await writeThumbnailTestVideo(to: file)
         let cache = LocalMediaThumbnailCache(directories: [root])
         let frame = try #require(await cache.thumbnail(fileURL: file, maximumPixelSize: 32, kind: .video))
         #expect(try #require(frame.image.cgImage).width <= 32)
@@ -226,4 +210,26 @@ private actor ThumbnailDecodeGate {
 private actor ThumbnailDecodeCounter {
     private(set) var count = 0
     func record() { count += 1 }
+}
+
+@MainActor
+func writeThumbnailTestVideo(to file: URL) async throws {
+    let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 32])
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+    writer.add(input)
+    try #require(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+    var buffer: CVPixelBuffer?
+    try #require(CVPixelBufferCreate(kCFAllocatorDefault, 64, 32, kCVPixelFormatType_32ARGB, nil, &buffer) == kCVReturnSuccess)
+    let pixel = try #require(buffer)
+    CVPixelBufferLockBaseAddress(pixel, [])
+    let address = try #require(CVPixelBufferGetBaseAddress(pixel))
+    address.assumingMemoryBound(to: UInt8.self).update(repeating: 255, count: CVPixelBufferGetBytesPerRow(pixel) * 32)
+    CVPixelBufferUnlockBaseAddress(pixel, [])
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !input.isReadyForMoreMediaData { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(10)) }
+    try #require(adaptor.append(pixel, withPresentationTime: .zero))
+    try #require(adaptor.append(pixel, withPresentationTime: CMTime(seconds: 2, preferredTimescale: 30)))
+    input.markAsFinished(); await writer.finishWriting()
+    try #require(writer.status == .completed)
 }

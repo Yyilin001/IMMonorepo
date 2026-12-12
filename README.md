@@ -29,6 +29,8 @@ IM 是使用 Swift 构建的即时通信项目，包含 原生 iOS 客户端及�
 
 ## 本地开发
 
+客户端按账号管理资源，聊天图片、封面和头像由设备制备。播放与完整下载共用 [MediaRangeCore](IMClientKit/Vendor/MediaRangeCore/Package.swift)。该产品来自 [HttpProxy](https://github.com/Yyilin001/HttpProxy)，IM 固定其源码、许可证和测试的 SHA-256 快照，独立构建时无需检出代理仓库或链接 NIO。调整内核时先在 HttpProxy 根目录运行 `swift test`，再在本仓运行 `python3 scripts/sync_media_range_core.py --update` 及 `python3 scripts/sync_media_range_core.py --compare`。默认两个仓库放在同一父目录下，其他布局可指定 `--upstream`。
+
 使用 Xcode 运行原生 iOS 客户端，并单独启动其隔离的本地依赖：
 
 ```sh

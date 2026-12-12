@@ -95,16 +95,22 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 provider: try resources.provider(database: database),
                 now: { now }
             ))
-            let file = try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue)
+            await #expect(throws: MediaStoreError.downloadNotAuthorized) {
+                try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue)
+            }
+            await #expect(throws: MediaStoreError.downloadNotAuthorized) {
+                try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue, rawFavoriteID: a.id.uuidString)
+            }
+            let file = try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue, rawFavoriteID: b.id.uuidString)
             #expect(file.plan.expectedByteCount == Int64(bytes.count))
             #expect(try await resources.bytes(at: file.plan.url) == bytes)
             await #expect(throws: MediaStoreError.downloadNotAuthorized) {
-                try await edge.downloadTarget(actorUserID: other, deviceID: otherDevice, rawMediaID: media.rawValue)
+                try await edge.downloadTarget(actorUserID: other, deviceID: otherDevice, rawMediaID: media.rawValue, rawFavoriteID: b.id.uuidString)
             }
             // Keep the clock fixed so that refusal below can only come from releasing the last reference.
             try await store.remove(account: owner, id: b.id)
             await #expect(throws: MediaStoreError.downloadNotAuthorized) {
-                try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue)
+                try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue, rawFavoriteID: b.id.uuidString)
             }
             #expect(try await retention.expireEligibleMedia(now: gcTime, withdrawnRetention: 1, limit: 10) == 1)
         }

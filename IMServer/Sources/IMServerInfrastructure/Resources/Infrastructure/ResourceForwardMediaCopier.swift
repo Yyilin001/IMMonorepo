@@ -83,7 +83,7 @@ public struct ResourceForwardMediaCopier: ForwardMediaObjectCopying {
         guard try await sql.raw("SELECT 1 FROM im.resource_catalog WHERE media_id=\(bind:lease.source.mediaID)").first() != nil
         else { throw ForwardMediaCopyError.sourceUnavailable }
         guard let row = try await sql.raw("""
-            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,c.generation,
+            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,c.generation,c.block_manifest,
                    c.duration_ms AS duration,c.pixel_width AS width,c.pixel_height AS height
             FROM im.resource_catalog c
             JOIN im.resource_blob_placements p ON p.media_id=c.media_id AND p.generation=c.generation
@@ -94,7 +94,8 @@ public struct ResourceForwardMediaCopier: ForwardMediaObjectCopying {
               AND m.content_type=\(bind:lease.source.contentType) AND m.byte_count=\(bind:lease.source.byteCount)
             """).first(decoding:ForwardSourcePlacement.self) else { throw ForwardMediaCopyError.sourceUnavailable }
         let facts = try StoredObjectFacts(reference: ServerJSON.decode(StoredObjectReference.self, from: Data(row.reference.utf8)),
-                                          byteCount: row.byteCount, sha256: row.sha256)
+                                          byteCount: row.byteCount, sha256: row.sha256,
+                                          blockManifest: row.manifest.map { try ServerJSON.decode(ResourceBlockManifest.self, from: $0) })
         let previews = try await ResourceVariantProcessor.readyPreviews(sql: sql, mediaID: lease.source.mediaID, generation: row.generation)
         return (facts, .init(duration: row.duration, width: row.width, height: row.height, previews: previews))
     }
@@ -111,9 +112,10 @@ private struct ForwardSourcePlacement: Decodable {
     let reference: String
     let byteCount: Int64
     let sha256: Data
+    let manifest: Data?
     let generation: Int64
     let duration: Int64?
     let width: Int?
     let height: Int?
-    enum CodingKeys: String, CodingKey { case reference, byteCount="byte_count", sha256, generation, duration, width, height }
+    enum CodingKeys: String, CodingKey { case reference, byteCount="byte_count", sha256, generation, manifest="block_manifest", duration, width, height }
 }

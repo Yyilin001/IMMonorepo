@@ -41,18 +41,18 @@ public actor ResourceCapabilitiesCache {
     public func validateNewUpload(_ request: ResourceUploadRequest) throws {
         guard !closed else { throw CancellationError() }
         guard let value, let validUntil, validUntil > ContinuousClock.now else { return }
-        let usage: ResourceCapabilityUsage
-        switch request.usage {
-        case .messageAttachment: usage = .messageAttachment
-        case .userAvatar: usage = .userAvatar
-        case .groupAvatar: usage = .groupAvatar
-        }
-        guard value.allowedUsages.contains(usage) else { throw ResourceCapabilityError.usageUnavailable }
-        guard request.byteCount <= value.maximumBytes else { throw ResourceCapabilityError.fileTooLarge(maximumBytes: value.maximumBytes) }
-        if request.contentType.hasPrefix("image/"), let limit = value.maximumImageBytes {
-            guard request.byteCount <= limit else { throw ResourceCapabilityError.fileTooLarge(maximumBytes: limit) }
-        }
+        guard let limit = value.maximumUploadBytes(for: .init(request.usage), contentType: request.contentType)
+        else { throw ResourceCapabilityError.usageUnavailable }
+        guard request.byteCount <= limit else { throw ResourceCapabilityError.fileTooLarge(maximumBytes: limit) }
         guard value.uploadModes.contains(where: request.clientModes.contains) else { throw ResourceCapabilityError.uploadModeUnavailable }
+    }
+
+    func multipartLayout(for request: ResourceUploadRequest) -> (width: Int64, limit: Int)? {
+        guard !closed, let value, let validUntil, validUntil > ContinuousClock.now,
+              value.uploadModes.first(where: request.clientModes.contains) == .httpPartPut,
+              let width = value.uploadPartBytes, width > 0, request.byteCount > width,
+              (request.byteCount - 1) / width < Int64(value.maximumParts) else { return nil }
+        return (width, value.maximumTargetBatch)
     }
 
     public func allowsBackground() -> Bool {

@@ -38,6 +38,22 @@ extension GRDBLocalSyncStore {
         CREATE INDEX resource_transfer_retired ON resource_transfer_jobs(finished_at,job_id)
             WHERE history_retired=1 AND stage IN ('ready','cancelled') AND source_released=1 AND execution_owner IS NULL;
         CREATE INDEX resource_transfer_created ON resource_transfer_jobs(created_at DESC,job_id DESC);
+        CREATE TABLE resource_upload_part_receipts (
+            job_id TEXT NOT NULL REFERENCES resource_transfer_jobs(job_id) ON DELETE CASCADE,
+            part_number INTEGER NOT NULL CHECK(part_number BETWEEN 1 AND 10000),
+            generation INTEGER NOT NULL CHECK(generation>0),
+            byte_count INTEGER NOT NULL CHECK(byte_count BETWEEN 1 AND 16777216),
+            PRIMARY KEY(job_id, part_number)
+        );
+        CREATE TABLE resource_preview_jobs (
+            job_id TEXT NOT NULL REFERENCES resource_transfer_jobs(job_id) ON DELETE CASCADE,
+            slot TEXT NOT NULL CHECK(slot IN ('thumbnail','poster')),
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 5),
+            retry_at REAL NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0,1)),
+            PRIMARY KEY(job_id,slot)
+        );
+        CREATE INDEX resource_preview_due ON resource_preview_jobs(retry_at, job_id, slot)
+            WHERE completed=0 AND attempts<5;
         CREATE TABLE background_transfer_session(singleton INTEGER PRIMARY KEY CHECK(singleton=1),session_id TEXT NOT NULL UNIQUE);
         CREATE TABLE background_transfer_tasks(
             mapping_id TEXT PRIMARY KEY,session_id TEXT NOT NULL,job_id TEXT NOT NULL REFERENCES resource_transfer_jobs(job_id),
@@ -281,11 +297,13 @@ extension GRDBLocalSyncStore {
         }
     }
 
-    public func cancelSendIntent(_ id: UUID) throws {
+    @discardableResult
+    public func cancelSendIntent(_ id: UUID) throws -> [UUID] {
         try databasePool.write { db in
             guard let intent = try Self.readSendIntent(id, db: db) else { throw ResourceJournalError.invalidRecord }
             guard intent.stage != .handedOff else { throw ResourceJournalError.alreadyHandedOff }
-            try db.execute(sql: "UPDATE send_intents SET stage='cancelled' WHERE intent_id=?", arguments: [id.uuidString])
+            guard intent.stage != .cancelled else { return [] }
+            return try Self.withdrawSendPreparations([id], db: db)
         }
     }
 

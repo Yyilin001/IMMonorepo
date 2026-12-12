@@ -414,23 +414,13 @@ enum IMAccountServerApp {
                 })
                 let resourceRouter = ResourceHomeRouter(controlDatabase: database, rooms: roomRouter,
                     ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands))
-                let imageWorkerPath = ProcessInfo.processInfo.environment["IM_RESOURCE_IMAGE_WORKER"]
-                    ?? URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-                        .appendingPathComponent("IMResourceImageWorker").path
-                let transformer: LocalResourceTransformer?
-                if FileManager.default.isExecutableFile(atPath: imageWorkerPath) {
-                    transformer = try .init(executable: URL(fileURLWithPath: imageWorkerPath),
-                        temporaryDirectory: resourceConfiguration.rootDirectory.appendingPathComponent("processing"))
-                } else { transformer = nil }
-                if let transformer { try await transformer.verifyReadiness() }
                 let resourceScanner = try await ResourceScannerAssembly.build(configuration: resourceConfiguration)
                 let scanWake = ResourceScanWakeSignal()
                 let resourceService = try ResourceService(resolve: { home, usage, user, device in
                     try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
                 }, registry: resourceRegistry,
                     transports: configuredTransports,
-                    maximumBytes: resourceConfiguration.maximumBytes, supportsAvatars: transformer != nil,
-                    maximumImageBytes: transformer == nil ? nil : LocalResourceTransformer.maximumInputBytes,
+                    maximumBytes: resourceConfiguration.maximumBytes, supportsAvatars: true,
                     onUploadPublished: { Task { await scanWake.signal() } },
                     allocate: { binding in
                         return try storageAssembly.allocate(binding: binding)
@@ -479,7 +469,7 @@ enum IMAccountServerApp {
                 for owner in resourceOwners {
                     guard let ownerProvider = mediaProvidersByURL[owner.id] else { throw ResourceProviderError.configurationInvalid }
                     let scanner = try owner.scanWorker(registry: resourceRegistry, scanner: resourceScanner,
-                        transformer: transformer, mediaProbe: nil, allocate: { try storageAssembly.allocate(binding: $0) })
+                        mediaProbe: nil)
                     let purger = try owner.purgeWorker(registry: resourceRegistry, uploads: ownerProvider)
                     let recovery = ResourceRecoveryWorker(database: owner.database, service: resourceService)
                     let stagingCleanup = ResourceStagingCleanupWorker(database: owner.database, service: resourceService)

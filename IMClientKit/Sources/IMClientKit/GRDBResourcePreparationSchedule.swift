@@ -1,6 +1,12 @@
 import Foundation
 import GRDB
 
+/// Independent schedules ensure waiting for a remote copy or group update
+/// cannot stall the durable hand-off of already prepared messages.
+public enum ResourcePreparationActivity: Sendable {
+    case handoff, imports, groupAvatars, release
+}
+
 extension GRDBLocalSyncStore {
     // Text FIFO starts at freeze, before a usable server clock exists. Unfinished
     // uploads, cancelled sends and explicit-attention rows never block later text.
@@ -22,25 +28,36 @@ extension GRDBLocalSyncStore {
         AND NOT EXISTS (SELECT 1 FROM send_intent_dependencies d JOIN resource_transfer_jobs r ON r.job_id=d.job_id WHERE d.intent_id=s.intent_id AND r.stage<>'ready')
         AND NOT EXISTS (SELECT 1 FROM send_intent_import_dependencies d JOIN resource_import_jobs r ON r.job_id=d.job_id WHERE d.intent_id=s.intent_id AND r.stage<>'ready')
         """
-    private static let preparationDueQuery = """
-        SELECT MIN(due) FROM (
-        SELECT retry_at AS due FROM resource_import_jobs WHERE stage NOT IN ('ready','cancelled','failed') AND attempts<5 AND user_control='run' AND execution_owner IS NULL
-        UNION ALL SELECT retry_at FROM send_intents s WHERE \(readySendPredicate)
-        UNION ALL SELECT MAX(retry_at,COALESCE(claim_until,0)) FROM group_avatar_intents g
+    private static let importsDue = """
+        SELECT retry_at AS due FROM resource_import_jobs WHERE stage NOT IN ('ready','cancelled','failed')
+        AND attempts<5 AND user_control='run' AND execution_owner IS NULL
+        """
+    private static let handoffDue = "SELECT retry_at AS due FROM send_intents s WHERE \(readySendPredicate)"
+    private static let avatarsDue = """
+        SELECT MAX(retry_at,COALESCE(claim_until,0)) AS due FROM group_avatar_intents g
         WHERE stage IN ('preparing','submitted') AND (submission_started=1 OR (upload_job_id IS NULL AND import_job_id IS NULL) OR EXISTS
             (SELECT 1 FROM resource_transfer_jobs r WHERE r.job_id=g.upload_job_id AND (r.stage IN ('ready','cancelled','rejected','expired') OR r.needs_attention=1)) OR EXISTS(SELECT 1 FROM resource_import_jobs r WHERE r.job_id=g.import_job_id AND (r.stage IN ('ready','cancelled','failed') OR r.attempts>=5)))
         UNION ALL SELECT MAX(retry_at,server_retry_not_before,COALESCE(claim_until,0)) FROM group_avatar_intents
         WHERE stage='needsAttention' AND submission_started=1
         UNION ALL SELECT COALESCE(claim_until,0) FROM group_avatar_intents g WHERE \(groupAvatarCleanupPredicate)
-        UNION ALL SELECT 0 FROM resource_transfer_jobs j WHERE \(resourceSourceReleasePredicate))
         """
-    /// The account is the sole import/consumer owner. Resource byte work has a separate journal owner.
-    public func resourcePreparationSchedule() -> CommandRetrySchedule {
-        let query = Self.preparationDueQuery
+    private static let releaseDue = "SELECT 0 AS due FROM resource_transfer_jobs j WHERE \(resourceSourceReleasePredicate)"
+
+    public func resourcePreparationSchedule(_ activity: ResourcePreparationActivity? = nil) -> CommandRetrySchedule {
+        let source = switch activity {
+        case .handoff: Self.handoffDue
+        case .imports: Self.importsDue
+        case .groupAvatars: Self.avatarsDue
+        case .release: Self.releaseDue
+        case nil: [Self.handoffDue, Self.importsDue, Self.avatarsDue, Self.releaseDue].joined(separator: " UNION ALL ")
+        }
+        let query = "SELECT MIN(due) FROM (\(source))"
         return databasePool.retrySchedule { try Double.fetchOne($0, sql: query) }
     }
-    public func runResourcePreparation(flush: @escaping @Sendable () async throws -> Void) async throws {
-        try await CommandRetryScheduler(schedule: resourcePreparationSchedule(), flush: flush).run()
+
+    public func runResourcePreparation(_ activity: ResourcePreparationActivity? = nil,
+                                       flush: @escaping @Sendable () async throws -> Void) async throws {
+        try await CommandRetryScheduler(schedule: resourcePreparationSchedule(activity), flush: flush).run()
     }
     public func duePreparedSendIntents(now: Date = Date()) throws -> [SendIntent] {
         try databasePool.read { db in

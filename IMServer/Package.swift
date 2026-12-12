@@ -16,7 +16,6 @@ let package = Package(
         .library(name: "IMServerInfrastructure", targets: ["IMServerInfrastructure"]),
         .library(name: "IMServerGateway", targets: ["IMServerGateway"]),
         .library(name: "IMServerHTTP", targets: ["IMServerHTTP"]),
-        .executable(name: "IMResourceImageWorker", targets: ["IMResourceImageWorker"]),
         .executable(name: "IMServerApp", targets: ["IMServerApp"]),
         .executable(name: "IMAccountServerApp", targets: ["IMAccountServerApp"]),
         .executable(name: "IMOperatorServerApp", targets: ["IMOperatorServerApp"]),
@@ -67,7 +66,6 @@ let package = Package(
         .testTarget(name: "IMActorSystemTests", dependencies: ["IMActorSystem",
             .product(name: "NIOPosix", package: "swift-nio"),
             .product(name: "NIOEmbedded", package: "swift-nio")]),
-        .executableTarget(name: "IMResourceImageWorker"),
         .target(
             name: "IMActorContracts",
             dependencies: ["IMCore", .product(name: "SwiftProtobuf", package: "swift-protobuf")]

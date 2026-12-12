@@ -122,7 +122,17 @@ actor MessageSearchReader {
                     hit.matchRanges = try request.previewHighlights
                         ? query.previewRanges(in: hit.text, characterCount: MessageSearchRequest.previewCharacterCount)
                         : query.matchingRanges(in: hit.text)
-                    guard !hit.matchRanges.isEmpty else { continue }
+                    if hit.matchRanges.isEmpty {
+                        // Recheck the current visible revision. A stale index
+                        // entry cannot reveal a deleted or renamed attachment.
+                        for media in hit.mediaPresentations {
+                            guard let name = media.resourceDescriptor?.displayName.value,
+                                  Self.includes(media.kind, filter: request.contentFilter),
+                                  try !query.matchingRanges(in: name).isEmpty else { continue }
+                            hit.matchedAttachmentIDs.insert(media.mediaID)
+                        }
+                        guard !hit.matchedAttachmentIDs.isEmpty else { continue }
+                    }
                 }
                 hits.append(hit)
                 if hits.count == request.limit {
@@ -308,6 +318,18 @@ actor MessageSearchReader {
                 )
             }
             return result
+        }
+    }
+
+    private static func includes(_ kind: MediaPresentation.Kind, filter: MessageSearchContentFilter) -> Bool {
+        switch filter {
+        case .all, .media: true
+        case .visualMedia: kind == .image || kind == .animatedImage || kind == .video
+        case .image: kind == .image || kind == .animatedImage
+        case .audio: kind == .audio
+        case .video: kind == .video
+        case .file: kind == .file
+        case .link: false
         }
     }
 

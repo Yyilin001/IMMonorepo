@@ -95,3 +95,41 @@ struct LocalMediaShareSheet: View {
     }
 }
 #endif
+
+/// Share only a named export lease. UIKit or AppKit owns it through the end
+/// of the activity, including a system picker presented above the first sheet.
+struct ResourceOriginalShareButton: View {
+    let downloaded: DownloadedConversationMedia
+    let presentation: MediaPresentation
+    let onFailure: @MainActor () -> Void
+    @Environment(ConversationDetailStore.self) private var conversation: ConversationDetailStore?
+    @State private var preparing = false
+    @State private var lease: ConversationMediaFileLease?
+    @State private var failure: String?
+
+    var body: some View {
+        Button("分享原件", systemImage: "square.and.arrow.up") { preparing = true }
+            .font(.caption)
+            .frame(minHeight: 44)
+            .disabled(preparing)
+            .task(id: preparing) {
+                guard preparing else { return }
+                defer { preparing = false }
+                do {
+                    let original = try await downloaded.borrowFile()
+                    let value = try await LocalMediaShareSheet.prepareLease(original, kind: presentation.kind,
+                        contentType: presentation.contentType, displayName: presentation.resourceDescriptor?.displayName)
+                    guard !Task.isCancelled else { await value.release(); return }
+                    failure = nil
+                    lease = value
+                } catch is CancellationError {} catch MediaFileAccessError.unavailable { onFailure() }
+                catch { failure = ResourceFailure.message(error) }
+            }
+            .sheet(item: $lease) { value in
+                LocalMediaShareSheet(lease: value)
+                    .onAppear { conversation?.setMediaPresented(true, id: value.id) }
+                    .onDisappear { conversation?.setMediaPresented(false, id: value.id) }
+            }
+        if let failure { Text(failure).font(.caption) }
+    }
+}

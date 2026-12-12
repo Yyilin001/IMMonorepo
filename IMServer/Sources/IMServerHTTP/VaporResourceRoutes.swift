@@ -67,7 +67,9 @@ public struct VaporResourceRoutes: Sendable {
         } catch ResourceProviderError.preconditionFailed { throw Abort(.conflict)
         } catch ResourceProviderError.integrityMismatch { throw Abort(.unprocessableContent)
         } catch ResourceProviderError.unsupportedCapability { throw Abort(.unprocessableContent)
-        } catch ResourceProviderError.throttled { throw Abort(.tooManyRequests)
+        } catch ResourceProviderError.throttled(let retryAfter) {
+            let seconds = Int(min(900, max(1, retryAfter.isFinite ? retryAfter.rounded(.up) : 1)))
+            throw Abort(.tooManyRequests, headers: [.retryAfter: String(seconds)])
         } catch { throw Abort(.serviceUnavailable) }
     }
 }

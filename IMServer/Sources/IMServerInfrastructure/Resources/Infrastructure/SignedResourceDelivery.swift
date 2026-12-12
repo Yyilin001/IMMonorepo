@@ -37,20 +37,45 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         else { throw ResourceProviderError.preconditionFailed }
         let storage = try registry.storage(for:request.facts.reference.binding)
         let checksum = try ResourceChecksum(value: request.facts.sha256.map { String(format: "%02x", $0) }.joined())
+        let manifest = request.facts.blockManifest
+        let interval = request.range?.byteRange
+        let scope: String?
+        if let range = request.range {
+            guard let manifest, manifest.digest == range.manifestDigest,
+                  manifest.containsWholeBlocks(range.byteRange),
+                  storage is any RangeDownloadStorage
+            else { throw ResourceProviderError.preconditionFailed }
+            scope = OSSSigner.hex(Data(SHA256.hash(data: try ServerJSON.encode(range))))
+        } else { scope = nil }
         let grant: ResourceBackgroundDownloadAuthorization?
         if request.facts.byteCount <= 512 * 1_024 * 1_024, instant.timeIntervalSince1970 > 0 {
             grant = try .init(id: UUID(), expectedByteCount: request.facts.byteCount,
-                checksum: checksum, issuedAt: instant, expiresAt: request.expiresAt)
+                checksum: checksum, issuedAt: instant, expiresAt: request.expiresAt, byteRange: interval,
+                requestGeneration: request.range?.requestGeneration, manifestDigest: request.range?.manifestDigest)
         } else { grant = nil }
+        guard interval == nil || grant != nil else { throw ResourceProviderError.preconditionFailed }
+        func plan(url: URL, headers: [ResourceTransferHeader] = []) throws -> ResourceTransferPlan {
+            try .init(mode: interval == nil ? .httpGet : .httpRangeGet, url: url, headers: headers,
+                expiresAt: request.expiresAt, expectedByteCount: interval?.byteCount ?? request.facts.byteCount,
+                byteRange: interval, checksum: checksum, backgroundDownloadAuthorization: grant, blockManifest: manifest)
+        }
         if let oss = storage as? OSSObjectStorage {
+            var signed: [String: String] = [:]
+            var headers: [ResourceTransferHeader] = []
+            if let interval, let scope {
+                // OSS signs the exact Range header. The client sets it from byteRange.
+                signed["range"] = "bytes=\(interval.lowerBound)-\(interval.upperBound)"
+                signed["x-resource-range-scope"] = scope
+                headers = [try .init(name: "x-resource-range-scope", value: scope)]
+            }
             let url = try await oss.client.signer().presignedURL(endpoint: oss.client.configuration.clientEndpoint,
-                method: "GET", key: oss.key(request.facts.reference), now: instant, expiresAt: request.expiresAt)
-            return try .init(mode: .httpGet, url: url, expiresAt: request.expiresAt,
-                expectedByteCount: request.facts.byteCount, checksum: checksum, backgroundDownloadAuthorization: grant)
+                method: "GET", key: oss.key(request.facts.reference), headers: signed, additionalHeaders: Set(signed.keys),
+                now: instant, expiresAt: request.expiresAt)
+            return try plan(url: url, headers: headers)
         }
         let claims=DeliveryClaims(reference:request.facts.reference,byteCount:request.facts.byteCount,
             sha256:request.facts.sha256,expiresAt:request.expiresAt.timeIntervalSince1970,audience:"resource-bytes-v1",method:"GET",
-            backgroundDownloadAuthorization: grant)
+            backgroundDownloadAuthorization: grant, rangeScope: scope)
         guard let signingKey = keys[keyID] else { throw ResourceProviderError.configurationInvalid }
         let encrypted=try AES.GCM.seal(ServerJSON.encode(claims),using:SymmetricKey(data:signingKey))
         guard let combined=encrypted.combined else { throw ResourceProviderError.configurationInvalid }
@@ -59,11 +84,15 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         else { throw ResourceProviderError.configurationInvalid }
         url.queryItems=[.init(name:"cap",value:token)]
         guard let resolvedURL=url.url else { throw ResourceProviderError.configurationInvalid }
-        return try .init(mode:.httpGet,url:resolvedURL,expiresAt:request.expiresAt,expectedByteCount:request.facts.byteCount,
-            checksum: checksum, backgroundDownloadAuthorization: grant)
+        return try plan(url: resolvedURL)
     }
     public func bytes(placementID:UUID,capability:String) async throws -> Data {
         let claims=try verify(placementID:placementID,capability:capability)
+        guard claims.backgroundDownloadAuthorization?.byteRange == nil else { throw ResourceProviderError.notFound }
+        return try await cachedBytes(placementID: placementID, capability: capability, claims: claims)
+    }
+
+    private func cachedBytes(placementID: UUID, capability: String, claims: DeliveryClaims) async throws -> Data {
         guard claims.byteCount <= 512*1_024 else { throw ResourceProviderError.unsupportedCapability }
         let cacheKey = DeliveryCacheKey(reference:claims.reference,byteCount:claims.byteCount,sha256:claims.sha256)
         if let cached=cache[cacheKey] { return cached }
@@ -112,6 +141,11 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         let storage = try registry.storage(for: claims.reference.binding)
         let full = 0..<claims.byteCount
         var selection = select(claims.byteCount, etag)
+        if let allowed = claims.backgroundDownloadAuthorization?.byteRange {
+            guard selection == .selected(allowed.lowerBound, allowed.upperBound + 1),
+                  storage is any RangeReadableStorage
+            else { throw ResourceProviderError.notFound }
+        }
         let interval: Range<Int64>
         switch selection {
         case .unsatisfiable:
@@ -130,7 +164,7 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
             }
         }
         if claims.byteCount <= 512 * 1_024 {
-            let cached = try await bytes(placementID: placementID, capability: capability)
+            let cached = try await cachedBytes(placementID: placementID, capability: capability, claims: claims)
             let part = interval == full ? cached : cached.subdata(in: Int(interval.lowerBound)..<Int(interval.upperBound))
             let reader = CachedResourceReader(part, expiresAt: claims.expiresAt, now: now)
             return .init(byteCount: claims.byteCount, etag: etag, range: selection,
@@ -167,7 +201,8 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
               claims.expiresAt>now().timeIntervalSince1970,claims.sha256.count==32,claims.byteCount>0,claims.byteCount<=maximumObjectBytes
         else { throw ResourceProviderError.notFound }
         if let grant = claims.backgroundDownloadAuthorization {
-            guard grant.expectedByteCount == claims.byteCount,
+            guard (grant.byteRange == nil) == (claims.rangeScope == nil),
+                  grant.expectedByteCount == claims.byteCount,
                   grant.checksum.value == claims.sha256.map({ String(format: "%02x", $0) }).joined(),
                   Int64(exactly: (claims.expiresAt * 1_000).rounded(.down)) == grant.expiresAtMilliseconds
             else { throw ResourceProviderError.notFound }
@@ -188,6 +223,7 @@ private struct DeliveryClaims:Codable,Sendable {
     let reference:StoredObjectReference;let byteCount:Int64;let sha256:Data
     let expiresAt:TimeInterval;let audience:String;let method:String
     let backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization?
+    let rangeScope: String?
 }
 
 private actor CachedResourceReader {

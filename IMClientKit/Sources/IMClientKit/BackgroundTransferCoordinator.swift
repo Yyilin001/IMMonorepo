@@ -39,7 +39,7 @@ public actor BackgroundTransferCoordinator {
     }
     public nonisolated static func defaultRoot() throws -> URL {
         try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
-            .appendingPathComponent("IMBackgroundTransfers",isDirectory:true)
+            .appendingPathComponent(AccountStorageRoots.backgroundName,isDirectory:true)
             .standardizedFileURL.resolvingSymlinksInPath()
     }
 

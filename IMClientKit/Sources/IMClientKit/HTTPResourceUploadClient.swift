@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 import IMCore
 
-public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, ResourceCapabilityReading {
+public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, ResourceCapabilityReading, ResourcePreviewUploading, MultipartPlanning {
     private let endpoint: URL
     private let credentials: any ClientMediaEdgeCredentialProvider
     private let transport: any ClientMediaEdgeHTTPTransport
@@ -30,37 +30,40 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
             // Exact account identity is enforced by the account-bound journal.
             guard case .account = result.locator.home else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
         }
+        // Attachments publish optional slots through the durable queue after
+        // their original is ready. Avatars require both slots before activation.
+        if case .messageAttachment = request.usage { return result }
         if result.state == .created || result.state == .uploading,
            let previews = request.clientPreviews, let manifest = request.previewManifest {
-            try await uploadPreviews(previews, manifest: manifest, session: result)
+            for slot in ResourcePreviewSlot.allCases {
+                try await uploadPreview(slot, previews: previews, manifest: manifest, session: result)
+            }
         }
         return result
     }
 
-    private func uploadPreviews(_ previews: ResourceClientPreviews, manifest: ResourcePreviewManifest,
-                                session: ResourceUploadSession) async throws {
-        let targets: ResourcePreviewTargets = try await send(path: "previews", body: ResourcePreviewSubmission(session: session)) {
-            response, credential in
-            guard case .direct(let thumbnail, let poster) = response else { return }
-            // Validate both destinations before sending either JPEG.
-            guard thumbnail.url != poster.url else { throw ClientMediaTransferError.invalidTarget }
-            for (plan, part) in [(thumbnail, manifest.thumbnail), (poster, manifest.poster)] {
-                guard plan.mode == .httpPut, plan.backgroundAuthorization == nil,
-                      plan.expectedByteCount == part.byteCount, plan.checksum == part.checksum,
-                      Self.isolated(plan, from: credential) else { throw ClientMediaTransferError.invalidTarget }
-                guard plan.expiresAt > Date() else { throw ClientMediaTransferError.targetExpired }
-            }
+    func uploadPreview(_ slot: ResourcePreviewSlot, previews: ResourceClientPreviews,
+                       manifest: ResourcePreviewManifest, session: ResourceUploadSession) async throws {
+        let part = manifest[slot]
+        let targets: ResourcePreviewTargets = try await send(path: "previews",
+            body: ResourcePreviewSubmission(session: session, slot: slot)) { response, credential in
+            guard case .direct(let plan) = response else { return }
+            guard plan.mode == .httpPut, plan.backgroundAuthorization == nil,
+                  plan.expectedByteCount == part.byteCount, plan.checksum == part.checksum,
+                  Self.isolated(plan, from: credential) else { throw ClientMediaTransferError.invalidTarget }
+            guard plan.expiresAt > Date() else { throw ClientMediaTransferError.targetExpired }
         }
+        let submission: ResourcePreviewSubmission
         switch targets {
         case .stored: return
         case .supply:
-            let confirmation: ResourcePreviewTargets = try await send(path: "previews",
-                body: ResourcePreviewSubmission(session: session, previews: previews))
-            guard case .stored = confirmation else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
-        case .direct(let thumbnail, let poster):
-            try await previewExecutor.uploadPreview(previews.thumbnailJPEG, plan: thumbnail)
-            try await previewExecutor.uploadPreview(previews.posterJPEG, plan: poster)
+            submission = .init(session: session, slot: slot, bytes: previews[slot])
+        case .direct(let plan):
+            try await previewExecutor.uploadPreview(previews[slot], plan: plan)
+            submission = .init(session: session, slot: slot, confirm: true)
         }
+        let confirmation: ResourcePreviewTargets = try await send(path: "previews", body: submission)
+        guard case .stored = confirmation else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
     }
 
     private static func isolated(_ plan: ResourceTransferPlan, from credential: ClientMediaEdgeCredentials) -> Bool {
@@ -78,6 +81,20 @@ public struct HTTPResourceUploadClient: BackgroundResourceUploadControlling, Res
         guard result.locator == locator else { throw ClientMediaTransferError.invalidMediaEdgeResponse }
         return result
     }
+    func multipartTargets(_ session: ResourceUploadSession, numbers: [Int]) async throws -> [ResourceTransferPlan] {
+        guard !numbers.isEmpty else { return [] }
+        let request = try ResourceUploadTargetsRequest(locator: session.locator, generation: session.generation, partNumbers: numbers)
+        let plans: [ResourceTransferPlan] = try await send(path: "targets", body: request) { plans, credential in
+            guard plans.allSatisfy({ Self.isolated($0, from: credential) }) else { throw ClientMediaTransferError.invalidTarget }
+        }
+        var seen = Set<Int>()
+        for plan in plans {
+            guard plan.mode == .httpPartPut, plan.backgroundAuthorization == nil, let part = plan.partNumber,
+                  numbers.contains(part), seen.insert(part).inserted else { throw ClientMediaTransferError.invalidTarget }
+        }
+        return plans.sorted { ($0.partNumber ?? 0) < ($1.partNumber ?? 0) }
+    }
+
     public func target(_ session: ResourceUploadSession) async throws -> ResourceTransferPlan? {
         try await target(session, background: false)
     }
@@ -170,7 +187,8 @@ public actor URLSessionResourcePlanExecutor: ResourcePlanExecuting {
         var request = URLRequest(url: plan.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60)
         request.httpMethod = plan.mode.httpMethod
         for header in plan.headers { request.setValue(header.value, forHTTPHeaderField: header.name) }
-        let transportDeadline = ContinuousClock.now.advanced(by: .seconds(min(60,plan.expiresAt.timeIntervalSinceNow)))
+        let transportDeadline = ContinuousClock.now.advanced(by: .seconds(min(
+            ResourceByteBudget.duration(plan.expectedByteCount), plan.expiresAt.timeIntervalSinceNow)))
         let deadline = min(transportDeadline, HTTPRequestDeadline.deadline(for: request) ?? transportDeadline, HTTPRequestDeadline.current ?? transportDeadline)
         let permit = try await scheduler?.acquire(.init(service: "mediaProvider",priority: NetworkWorkScope.context?.priority ?? .interactive,kind: .byteTransfer(.upload),isRetry: NetworkWorkScope.context?.isRetry ?? false),deadline: deadline)
         do {
@@ -179,7 +197,7 @@ public actor URLSessionResourcePlanExecutor: ResourcePlanExecuting {
                 await scheduler?.coolDown(service: "mediaProvider", for: retry.timeIntervalSinceNow)
             }
             try Task.checkCancellation()
-            // Immutable preview replays can race a prior PUT. Finalization verifies both digests.
+            // Immutable preview replays can race a prior PUT. The slot confirmation still verifies its digest.
             let replay = if case .preview = source { [409, 412].contains(http.statusCode) } else { false }
             guard (200...299).contains(http.statusCode) || replay else { throw HTTPFailure.status(http,service: "mediaProvider") }
             if let permit { _ = await scheduler?.release(permit) }

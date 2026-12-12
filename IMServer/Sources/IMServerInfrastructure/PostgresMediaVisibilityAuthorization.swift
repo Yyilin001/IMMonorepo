@@ -13,6 +13,7 @@ enum PostgresMediaVisibilityAuthorization {
     ///   - mediaID: 目标媒体标识。
     ///   - requesterUserID: 请求者用户。
     ///   - deviceID: 请求者设备，需为未吊销且会话有效的设备。
+    ///   - favoriteID: 指定后仅检查本账号的该项收藏，不回退到消息可见性。
     ///   - sql: 当前事务使用的数据库连接。
     /// - Returns: 满足可见性谓词时为 `true`；查询无结果时按不可见处理。
     /// - Throws: SQL 执行失败时抛出。
@@ -20,12 +21,14 @@ enum PostgresMediaVisibilityAuthorization {
         mediaID: UUID,
         requesterUserID: UUID,
         deviceID: UUID,
+        favoriteID: UUID? = nil,
         on sql: any SQLDatabase
     ) async throws -> Bool {
         let predicate = predicate(
             mediaID: "\(bind: mediaID)",
             requesterUserID: requesterUserID,
-            deviceID: deviceID
+            deviceID: deviceID,
+            favoriteID: favoriteID
         )
         return try await sql.raw("""
             SELECT \(predicate) AS authorized
@@ -48,9 +51,46 @@ enum PostgresMediaVisibilityAuthorization {
     static func predicate(
         mediaID: SQLQueryString,
         requesterUserID: UUID,
-        deviceID: UUID
+        deviceID: UUID,
+        favoriteID: UUID? = nil
     ) -> SQLQueryString {
-        """
+        let source: SQLQueryString
+        if let favoriteID {
+            source = """
+                EXISTS (
+                    SELECT 1 FROM im.account_favorite_assets AS f
+                    JOIN im.account_favorite_snapshots AS snapshot USING(account_id,favorite_id)
+                    JOIN im.resource_catalog c ON c.media_id=f.media_id
+                    JOIN im.resource_blob_placements p ON p.media_id=c.media_id AND p.generation=c.generation
+                    WHERE f.account_id=\(bind: requesterUserID) AND f.favorite_id=\(bind: favoriteID)
+                      AND f.media_id=media.media_id AND snapshot.payload IS NOT NULL
+                      AND c.usage_kind='message_attachment' AND p.state='active'
+                )
+                """
+        } else {
+            source = """
+                EXISTS (
+                    SELECT 1
+                    FROM im.message_media_references AS reference
+                    JOIN im.messages AS message
+                      ON message.message_id = reference.message_id
+                    JOIN im.rooms AS room
+                      ON room.room_id = message.room_id
+                    JOIN im.resource_catalog AS resource
+                      ON resource.media_id = media.media_id
+                     AND resource.home_kind = 'room' AND resource.home_id = room.room_id
+                     AND resource.usage_kind = 'message_attachment'
+                    JOIN im.resource_blob_placements AS placement
+                      ON placement.media_id = resource.media_id AND placement.generation = resource.generation
+                     AND placement.state = 'active'
+                    WHERE reference.media_id = media.media_id
+                      AND message.withdrawn_at IS NULL
+                      AND reference.revoked_at IS NULL
+                      AND (\(forwardSourceVisibility(actorID: requesterUserID)))
+                )
+                """
+        }
+        return """
             EXISTS (
                 SELECT 1
                 FROM im.media_objects AS media
@@ -70,32 +110,7 @@ enum PostgresMediaVisibilityAuthorization {
                             WHERE disabled.user_id = authenticated_device.user_id
                         )
                   )
-                  AND (
-                      EXISTS (SELECT 1 FROM im.account_favorite_assets AS f
-                              JOIN im.resource_catalog c ON c.media_id = f.media_id
-                              JOIN im.resource_blob_placements p ON p.media_id = c.media_id
-                                  AND p.generation = c.generation AND p.state = 'active'
-                              WHERE f.media_id = media.media_id AND f.account_id = \(bind: requesterUserID))
-                      OR EXISTS (
-                          SELECT 1
-                          FROM im.message_media_references AS reference
-                          JOIN im.messages AS message
-                            ON message.message_id = reference.message_id
-                          JOIN im.rooms AS room
-                            ON room.room_id = message.room_id
-                          JOIN im.resource_catalog AS resource
-                            ON resource.media_id = media.media_id
-                           AND resource.home_kind = 'room' AND resource.home_id = room.room_id
-                           AND resource.usage_kind = 'message_attachment'
-                          JOIN im.resource_blob_placements AS placement
-                            ON placement.media_id = resource.media_id AND placement.generation = resource.generation
-                           AND placement.state = 'active'
-                          WHERE reference.media_id = media.media_id
-                            AND message.withdrawn_at IS NULL
-                            AND reference.revoked_at IS NULL
-                            AND (\(forwardSourceVisibility(actorID: requesterUserID)))
-                      )
-                  )
+                  AND (\(source))
             )
             """
     }

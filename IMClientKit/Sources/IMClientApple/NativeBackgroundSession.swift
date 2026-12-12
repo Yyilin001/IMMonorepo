@@ -107,10 +107,14 @@ public final class NativeBackgroundSession: NSObject, BackgroundSessionDriving, 
             downloadTask.cancel(); return
         }
         do {
-            guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            guard let response = downloadTask.response as? HTTPURLResponse,
+                  response.statusCode == 200 || response.statusCode == 206 else { return }
             try ResourceBackgroundDownloadInbox(root: root, sessionID: sessionID).receive(location,
                 mapping: mappingID, identifier: downloadTask.taskIdentifier,
-                origin: BackgroundResultInbox.originDigest(downloadTask.response?.url))
+                origin: BackgroundResultInbox.originDigest(response.url), status: response.statusCode,
+                contentRange: response.value(forHTTPHeaderField: "Content-Range"),
+                contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
+                contentLength: response.expectedContentLength < 0 ? nil : response.expectedContentLength)
         } catch {
             state.withLock { $0.downloadErrors[downloadTask.taskIdentifier] = URLError.cannotWriteToFile.rawValue }
         }

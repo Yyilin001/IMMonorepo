@@ -91,6 +91,7 @@ struct RootView: View {
                 signOut: { store.requestSignOut() }
             )
             .environment(\.mediaThumbnailCache, store.mediaThumbnailCache)
+            .environment(\.accountResourceLibrary, store.resourceLibrary)
             .environment(\.avatarPipeline, store.avatarPipeline)
         } else {
             ProgressView("正在打开本地会话…")

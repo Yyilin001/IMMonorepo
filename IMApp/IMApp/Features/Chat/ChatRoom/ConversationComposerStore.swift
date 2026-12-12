@@ -351,25 +351,27 @@ final class ConversationComposerStore {
             && !attachments.contains(where: { $0.state == .uploading })
     }
 
-    func stageAttachment(from sourceURL: URL) async {
+    @discardableResult
+    func stageAttachment(from sourceURL: URL) async -> Bool {
         await stageAttachment(.file(sourceURL))
     }
 
-    func stageAttachment(photo: NormalizedPhoto) async {
+    @discardableResult
+    func stageAttachment(photo: NormalizedPhoto) async -> Bool {
         await stageAttachment(.photo(photo))
     }
 
     private enum AttachmentImportSource { case file(URL), photo(NormalizedPhoto) }
 
-    private func stageAttachment(_ source: AttachmentImportSource) async {
-        guard await restoreDraft() else { return }
+    private func stageAttachment(_ source: AttachmentImportSource) async -> Bool {
+        guard await restoreDraft() else { return false }
         guard canAddAttachment else {
             sendFeedback = "每条消息最多可添加 \(MessageCommandLimits.maxMediaAttachments) 个附件。"
-            return
+            return false
         }
         guard let attachmentStager else {
             sendFeedback = "附件暂不可用。"
-            return
+            return false
         }
         attachmentImportsInFlight += 1
         defer { attachmentImportsInFlight -= 1 }
@@ -382,12 +384,13 @@ final class ConversationComposerStore {
             }
             if Task.isCancelled {
                 await attachmentStager.discard(attachment)
-                return
+                return false
             }
             attachments.append(.init(attachment: attachment, state: .staged))
             sendFeedback = nil
+            return true
         } catch is CancellationError {
-            return
+            return false
         } catch ConversationAttachmentStagingError.previewGenerationFailed {
             sendFeedback = "无法在设备上生成照片预览，请重新选择照片。"
         } catch ConversationAttachmentStagingError.notRegularFile {
@@ -401,6 +404,7 @@ final class ConversationComposerStore {
         } catch {
             sendFeedback = "无法准备附件。"
         }
+        return false
     }
 
     @discardableResult
@@ -435,6 +439,12 @@ final class ConversationComposerStore {
         let lease = try await attachmentStager.borrow(.upload(jobID))
         guard !Task.isCancelled else { await lease.release(); throw CancellationError() }
         return lease
+    }
+
+    func moveAttachment(id: UUID, step: Int) {
+        guard !isSending, let index = attachments.firstIndex(where: { $0.id == id }),
+              step == -1 || step == 1, attachments.indices.contains(index + step) else { return }
+        attachments.swapAt(index, index + step)
     }
 
     func removeAttachment(id: UUID) async {

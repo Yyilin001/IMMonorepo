@@ -20,6 +20,12 @@ public final class ResourceCachedFile: Sendable, Identifiable, Hashable {
     }
 }
 
+/// Local presence and account access are independent. This snapshot never
+/// grants access to bytes. A lease still requires a current source grant.
+public enum ResourceOriginalAvailability: Equatable, Sendable {
+    case missing, needsAuthorization, authorized
+}
+
 /// Account-local cache. Authorization is per caller; only verified byte work
 /// merges across callers. Resource files and runtime borrows have one owner.
 public actor ResourceDownloadCache {
@@ -30,7 +36,7 @@ public actor ResourceDownloadCache {
         let enqueuedAt: TimeInterval
         let continuation: AsyncStream<Void>.Continuation
     }
-    private enum ReadAuthority: Sendable { case message(Date), avatar(AvatarReadGrant) }
+    private enum ReadAuthority: Sendable { case message(Date), favorite(UUID, Date), avatar(AvatarReadGrant) }
     private struct Grant {
         let mediaID: MediaID
         let fileID: LocalResourceFileID
@@ -38,19 +44,38 @@ public actor ResourceDownloadCache {
         let bytes: Int64
         let message: MediaMessageLocation?
         let authority: ReadAuthority
-        var isAvatar: Bool { if case .avatar = authority { true } else { false } }
-        var messageDeadline: Date? { if case .message(let deadline) = authority { deadline } else { nil } }
+        var deadline: Date? {
+            switch authority {
+            case .message(let date), .favorite(_, let date): date
+            case .avatar: nil
+            }
+        }
+        var favoriteID: UUID? { if case .favorite(let id, _) = authority { id } else { nil } }
+        func requireLocalAccess(_ journal: ResourceFileJournal) throws {
+            switch authority {
+            case .message: try journal.requireMessageAccess(message, mediaID: mediaID)
+            case .favorite(let id, _): try journal.requireFavoriteAccess(id, mediaID: mediaID, bytes: bytes)
+            case .avatar: break
+            }
+        }
         var previewSize: MediaImagePreviewSize? = nil
+        var previewVariant: ResourceVariantKey? = nil
         let generation: Data
         let family: String
         let identity: String
     }
+    private enum DownloadPurpose: Sendable {
+        case original, rendition, favorite(UUID)
+        var transient: Bool { if case .original = self { false } else { true } }
+    }
     private struct DownloadFlight {
         let operation: SharedOperation<LocalResourceFileID>
         let demand: ByteTransferDemand
+        let transient: Bool
         var users = 0
         var publication: ResourceFileLease?
         var finished = false
+        var cancelling = false
         var requiresFreshAuthorization = false
         var jobID: UUID?
     }
@@ -59,9 +84,9 @@ public actor ResourceDownloadCache {
         let lease: ResourceFileLease
         var requiresFreshAuthorization = false
     }
-    private let files: ResourceFileStore
-    private let journal: ResourceFileJournal
-    private let network: ClientMediaDownloadService
+    let files: ResourceFileStore
+    let journal: ResourceFileJournal
+    let network: ClientMediaDownloadService
     private let progress: ResourceTransferProgressHub
     private let automaticNetwork: ResourceAutomaticNetworkSource
     private let recoveryNow: @Sendable () -> Date
@@ -81,24 +106,33 @@ public actor ResourceDownloadCache {
     private var recoveryFailure: (any Error)?
     private var recoveryWake: AsyncStream<Void>.Continuation?
     private var grants: [UUID: Grant] = [:]
-    private struct PreviewKey: Hashable {
-        let message: MediaMessageLocation
+    private struct ReadKey: Hashable {
+        private enum Source: Hashable { case message(MediaMessageLocation), favorite(UUID) }
+        private let source: Source
         let mediaID: MediaID
-        let size: MediaImagePreviewSize
+        let size: MediaImagePreviewSize?
+
+        init(message: MediaMessageLocation, mediaID: MediaID, size: MediaImagePreviewSize?) {
+            source = .message(message); self.mediaID = mediaID; self.size = size
+        }
+        init(favoriteID: UUID, mediaID: MediaID) {
+            source = .favorite(favoriteID); self.mediaID = mediaID; size = nil
+        }
     }
     // Bounded account-session authorization metadata, never provider URLs or
     // retained handles. Reusing it still checks local access and file integrity.
-    private struct PreviewAuthorization {
+    private struct ReadAuthorization {
         let grant: Grant
         let fileURL: URL // Local cache hint only; borrowing still verifies bytes.
     }
-    private var previewAuthorizations: [PreviewKey: PreviewAuthorization] = [:]
-    private var previewRecency: [PreviewKey] = []
+    private var authorizations: [ReadKey: ReadAuthorization] = [:]
+    private var authorizationRecency: [ReadKey] = []
     private var revisions: [MediaID: UUID] = [:]
     private var mediaUsers: [MediaID: Int] = [:]
     private var identities: [String: String] = [:]
     private var avatarVersions: [String: Int64] = [:]
     private var identityUsers: [String: Int] = [:]
+    private var playbackCancellations: [UUID: (mediaID: MediaID, cancel: @Sendable () -> Void)] = [:]
     private var closed = false
     private let foregroundOwner = UUID()
 
@@ -121,6 +155,103 @@ public actor ResourceDownloadCache {
         }
     }
 
+    public func downloadFavorite(_ media: MediaReference, favoriteID: UUID) async throws -> ResourceCachedFile {
+        try await operations.run { try await self.performFavorite(media.mediaID, favoriteID: favoriteID) }
+    }
+
+    private func reopenAuthorizedFile(_ key: ReadKey) async throws -> ResourceCachedFile? {
+        if let grant = authorizations[key]?.grant, grant.deadline.map({ $0 > Date() }) == true,
+           grant.generation == (try journal.currentAccessGeneration()),
+           identities[grant.family] == nil || identities[grant.family] == grant.identity {
+            let generation = grant.generation, revision = revisions[key.mediaID]
+            // Only verified local bytes qualify. An evicted file resumes the
+            // normal authenticated fetch; a tombstone/closed scope never does.
+            if let url = try? await files.verifiedFile(id: grant.fileID, checksum: grant.checksum, bytes: grant.bytes) {
+                try requireOpen()
+                try grant.requireLocalAccess(journal)
+                guard generation == (try journal.currentAccessGeneration()), revision == revisions[key.mediaID],
+                      grant.deadline.map({ $0 > Date() }) == true, identities[grant.family] == nil || identities[grant.family] == grant.identity
+                else { throw ResourceStorageError.unavailable }
+                guard grants.count < 256 else { throw ResourceStorageError.capacityExceeded }
+                identities[grant.family] = grant.identity
+                let id = UUID(); grants[id] = grant
+                rememberAuthorization(grant, fileURL: url, key: key)
+                return .init(id: id, mediaID: key.mediaID, fileURL: url, owner: self)
+            }
+        }
+        return nil
+    }
+
+    private func performFavorite(_ mediaID: MediaID, favoriteID: UUID) async throws -> ResourceCachedFile {
+        try requireOpen()
+        mediaUsers[mediaID, default: 0] += 1
+        defer { finishMedia(mediaID) }
+        let key = ReadKey(favoriteID: favoriteID, mediaID: mediaID)
+        try journal.requireFavoriteAccess(favoriteID, mediaID: mediaID)
+        if let local = try await reopenAuthorizedFile(key) { return local }
+        var ticket: UUID?
+        defer { releaseCapacity(ticket) }
+        let revision = revisions[mediaID]
+        let family = "favorite:\(favoriteID.uuidString):\(mediaID.rawValue)"
+        identityUsers[family, default: 0] += 1
+        defer { finishIdentity(family) }
+        while true {
+            try requireOpen()
+            try journal.requireFavoriteAccess(favoriteID, mediaID: mediaID)
+            var generation = try journal.currentAccessGeneration()
+            var target = try restrictNetwork(await network.authorizedFavoriteTarget(mediaID: mediaID, favoriteID: favoriteID), automatic: false)
+            let bytes = target.expectedByteCount
+            try journal.requireFavoriteAccess(favoriteID, mediaID: mediaID, bytes: bytes)
+            guard generation == (try journal.currentAccessGeneration()), revision == revisions[mediaID] else { throw ResourceStorageError.unavailable }
+            let identity = "\(family):\(target.checksum.value):\(bytes)"
+            identities[family] = identity
+            // Keep a cold OS publisher free to reclaim its receipt instead
+            // of making it join a favorite waiting on that same receipt.
+            let contentKey = target.checksum.value + ":" + String(bytes)
+            if flights[contentKey] == nil, target.blockManifest != nil {
+                try await waitForBackgroundRange(target: target, range: 0..<bytes)
+                try requireOpen()
+                try journal.requireFavoriteAccess(favoriteID, mediaID: mediaID, bytes: bytes)
+                guard generation == (try journal.currentAccessGeneration()), revision == revisions[mediaID] else {
+                    throw ResourceStorageError.unavailable
+                }
+            }
+            let use: DownloadUse
+            do {
+                // The favorite is a separate grant. It can share verified bytes
+                // but cannot create or resume a job authorized by a message.
+                use = try await fetch(identity: identity, mediaID: mediaID, message: nil, target: target,
+                                      purpose: .favorite(favoriteID), allowBackground: false, ticket: ticket)
+            } catch let admission as AdmissionReady {
+                releaseCapacity(ticket); ticket = admission.ticket
+                continue
+            }
+            do {
+                try requireOpen()
+                try journal.requireFavoriteAccess(favoriteID, mediaID: mediaID, bytes: bytes)
+                let current = try journal.currentAccessGeneration()
+                if use.requiresFreshAuthorization || generation != current || target.expiresAt <= Date() {
+                    generation = current
+                    let fresh = try await network.authorizedFavoriteTarget(mediaID: mediaID, favoriteID: favoriteID)
+                    guard fresh.expectedByteCount == bytes, fresh.checksum == target.checksum else { throw ResourceStorageError.unavailable }
+                    target = fresh
+                }
+                try await bind(identity: identity, family: family, mediaID: mediaID, fileID: use.fileID, variant: nil)
+                try journal.requireFavoriteAccess(favoriteID, mediaID: mediaID, bytes: bytes)
+                guard generation == (try journal.currentAccessGeneration()), revision == revisions[mediaID],
+                      target.expiresAt > Date() else { throw ResourceStorageError.unavailable }
+                guard grants.count < 256 else { throw ResourceStorageError.capacityExceeded }
+                let id = UUID(), url = use.lease.fileURL
+                let grant = Grant(mediaID: mediaID, fileID: use.fileID, checksum: target.checksum, bytes: bytes, message: nil,
+                                  authority: .favorite(favoriteID, target.expiresAt), generation: generation, family: family, identity: identity)
+                grants[id] = grant
+                rememberAuthorization(grant, fileURL: url, key: key)
+                await use.lease.release()
+                return .init(id: id, mediaID: mediaID, fileURL: url, owner: self)
+            } catch { await use.lease.release(); throw error }
+        }
+    }
+
     public func avatar(_ authorization: AvatarReadGrant) async throws -> ResourceCachedFile {
         try await operations.run { try await self.performAvatar(authorization) }
     }
@@ -139,50 +270,93 @@ public actor ResourceDownloadCache {
         try await operations.run { try await self.performCachedFile(media, message: message) }
     }
 
-    private func performCachedFile(_ media: MediaReference, message: MediaMessageLocation?) async throws -> ResourceCachedFile? {
-        guard let cached = try await acquireCachedRead(media, message: message) else { return nil }
-        do {
-            let family = ResourceFileJournal.messageDownloadFamily(mediaID: media.mediaID, roomID: message?.roomID)
-            let identity = "\(family):\(cached.target.checksum.value):\(cached.target.expectedByteCount)"
-            self.identities[family] = identity
-            let handle = try await self.handle(fileID: cached.fileID, mediaID: media.mediaID, message: message,
-                target: cached.target, generation: cached.generation, family: family, identity: identity)
-            await cached.lease.release()
-            return handle
-        } catch { await cached.lease.release(); throw error }
+    public func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourceOriginalAvailability {
+        try requireOpen()
+        try journal.requireMessageAccess(message, mediaID: media.mediaID)
+        guard let record = try await localOriginal(media.mediaID, message: message) else { return .missing }
+        try requireOpen()
+        try journal.requireMessageAccess(message, mediaID: media.mediaID)
+        let key = ReadKey(message: message, mediaID: media.mediaID, size: nil)
+        return validGrant(for: key, generation: try journal.currentAccessGeneration(), record: record) == nil
+            ? .needsAuthorization : .authorized
     }
 
-    private struct CachedRead {
-        let fileID: LocalResourceFileID
-        let target: ClientMediaTransferTarget
-        let generation: Data
-        let lease: ResourceFileLease
+    private func localOriginal(_ mediaID: MediaID, message: MediaMessageLocation?) async throws -> ResourceFileRecord? {
+        let file: ResourceFileRecord?
+        if let message {
+            let key = ResourceVariantKey(resource: .init(home: .room(message.roomID), mediaID: mediaID))
+            guard let original = try journal.variant(key)?.descriptor else { return nil }
+            file = try journal.matchingFile(checksum: original.checksum, byteCount: original.byteCount)
+        } else {
+            file = try journal.cachedOriginalWithoutMessage(mediaID: mediaID)
+        }
+        guard let file, try await files.hasPublishedBytes(file) else { return nil }
+        return file
+    }
+
+    private func validGrant(for key: ReadKey, generation: Data, record: ResourceFileRecord) -> Grant? {
+        guard let grant = authorizations[key]?.grant, grant.generation == generation,
+              grant.deadline.map({ $0 > Date() }) == true, grant.fileID == record.id,
+              grant.checksum == record.checksum, grant.bytes == record.byteCount,
+              identities[grant.family] == nil || identities[grant.family] == grant.identity else { return nil }
+        return grant
+    }
+
+    private func performCachedFile(_ media: MediaReference, message: MediaMessageLocation?, allowAuthorization: Bool = true) async throws -> ResourceCachedFile? {
+        guard let read = try await acquireCachedRead(media, message: message, allowAuthorization: allowAuthorization) else { return nil }
+        do {
+            guard grants.count < 256 else { throw ResourceStorageError.capacityExceeded }
+            let id = UUID()
+            identities[read.grant.family] = read.grant.identity
+            grants[id] = read.grant
+            let file = ResourceCachedFile(id: id, mediaID: media.mediaID, fileURL: read.lease.fileURL, owner: self)
+            await read.lease.release()
+            return file
+        } catch { await read.lease.release(); throw error }
     }
 
     private func performBorrowCached(_ media: MediaReference, message: MediaMessageLocation?) async throws -> ResourceFileLease? {
         try await acquireCachedRead(media, message: message)?.lease
     }
 
-    private func acquireCachedRead(_ media: MediaReference, message: MediaMessageLocation?) async throws -> CachedRead? {
+    private func acquireCachedRead(_ media: MediaReference, message: MediaMessageLocation?,
+                                   allowAuthorization: Bool = true) async throws -> (grant: Grant, lease: ResourceFileLease)? {
         try requireOpen()
+        mediaUsers[media.mediaID, default: 0] += 1
+        defer { finishMedia(media.mediaID) }
+        let revision = revisions[media.mediaID]
+        try journal.requireMessageAccess(message, mediaID: media.mediaID)
+        guard let file = try await localOriginal(media.mediaID, message: message) else { return nil }
+        try requireOpen()
+        guard revisions[media.mediaID] == revision else { throw CancellationError() }
         try journal.requireMessageAccess(message, mediaID: media.mediaID)
         let generation = try journal.currentAccessGeneration()
-        let target = try await network.authorizedTarget(mediaID: media.mediaID, message: message)
-        try requireOpen()
-        guard generation == (try journal.currentAccessGeneration()) else { throw ResourceStorageError.unavailable }
-        if let message {
-            let variants = try journal.variants(for: .init(home: .room(message.roomID), mediaID: media.mediaID))
-            guard let original = variants.first(where: { $0.descriptor.key.rendition == .original }),
-                  original.descriptor.checksum == target.checksum, original.descriptor.byteCount == target.expectedByteCount
+        let key = message.map { ReadKey(message: $0, mediaID: media.mediaID, size: nil) }
+        let grant: Grant
+        if let key, let previous = validGrant(for: key, generation: generation, record: file) {
+            grant = previous
+        } else {
+            guard allowAuthorization else { return nil }
+            let target = try await network.authorizedTarget(mediaID: media.mediaID, message: message)
+            try requireOpen()
+            guard target.preview == nil, file.checksum == target.checksum, file.byteCount == target.expectedByteCount
             else { throw ResourceStorageError.integrityMismatch }
+            let family = ResourceFileJournal.messageDownloadFamily(mediaID: media.mediaID, roomID: message?.roomID)
+            grant = .init(mediaID: media.mediaID, fileID: file.id, checksum: file.checksum, bytes: file.byteCount,
+                message: message, authority: .message(target.expiresAt), generation: generation, family: family,
+                identity: "\(family):\(file.checksum.value):\(file.byteCount)")
         }
-        guard let file = try journal.matchingFile(checksum: target.checksum, byteCount: target.expectedByteCount) else { return nil }
-        let lease = try await files.borrowVerified(id: file.id, checksum: target.checksum, bytes: target.expectedByteCount)
+        guard generation == (try journal.currentAccessGeneration()), revision == revisions[media.mediaID] else {
+            throw ResourceStorageError.unavailable
+        }
+        let lease = try await files.borrowVerified(id: file.id, checksum: file.checksum, bytes: file.byteCount)
         do {
             try requireOpen()
             try journal.requireMessageAccess(message, mediaID: media.mediaID)
-            guard generation == (try journal.currentAccessGeneration()), target.expiresAt > Date() else { throw ResourceStorageError.unavailable }
-            return .init(fileID: file.id, target: target, generation: generation, lease: lease)
+            guard generation == (try journal.currentAccessGeneration()), revision == revisions[media.mediaID],
+                  grant.deadline.map({ $0 > Date() }) == true else { throw ResourceStorageError.unavailable }
+            if let key { rememberAuthorization(grant, fileURL: lease.fileURL, key: key) }
+            return (grant, lease)
         } catch { await lease.release(); throw error }
     }
 
@@ -193,6 +367,12 @@ public actor ResourceDownloadCache {
     private func performDownload(_ media: MediaReference, message: MediaMessageLocation?, resuming: ResourceDownloadResume? = nil) async throws -> ResourceCachedFile {
         mediaUsers[media.mediaID, default: 0] += 1
         defer { finishMedia(media.mediaID) }
+        if resuming == nil, let message,
+           authorizations[.init(message: message, mediaID: media.mediaID, size: nil)] != nil,
+           try journal.activeMessageDownload(mediaID: media.mediaID, message: message) == nil,
+           let cached = try await performCachedFile(media, message: message, allowAuthorization: false) {
+            return cached
+        }
         var ticket: UUID?
         defer { releaseCapacity(ticket) }
         while true {
@@ -217,7 +397,7 @@ public actor ResourceDownloadCache {
         try requireOpen()
         if let resuming {
             guard resuming.mediaID == media.mediaID, resuming.message == message,
-                  resuming.bytes.map { $0 == target.expectedByteCount } ?? true, resuming.checksum.map { $0 == target.checksum } ?? true else { throw ResourceStorageError.integrityMismatch }
+                  resuming.bytes.map({ $0 == target.expectedByteCount }) ?? true, resuming.checksum.map({ $0 == target.checksum }) ?? true else { throw ResourceStorageError.integrityMismatch }
             if resuming.transport == .background {
                 guard background != nil, target.backgroundDownloadAuthorization != nil else { throw ResourceStorageError.unavailable }
             }
@@ -258,7 +438,8 @@ public actor ResourceDownloadCache {
                 }
                 try journal.completeResumedDownload(resuming, owner: foregroundOwner, fileID: fileID)
             }
-            let result = try await handle(fileID: fileID, mediaID: media.mediaID, message: message, target: target, generation: generation, family: family, identity: identity)
+            let result = try handle(fileID: fileID, lease: use.lease, mediaID: media.mediaID, message: message, target: target,
+                generation: generation, family: family, identity: identity)
             await use.lease.release()
             return result
         } catch { await use.lease.release(); throw error }
@@ -301,7 +482,7 @@ public actor ResourceDownloadCache {
         } else {
             let plan = try authorization.downloadPlan()
             let target = try restrictNetwork(ClientMediaTransferTarget(downloadPlan: plan), automatic: NetworkWorkScope.context?.priority == .background)
-            use = try await fetch(identity: identity, mediaID: access.mediaID, message: nil, target: target, ticket: ticket)
+            use = try await fetch(identity: identity, mediaID: access.mediaID, message: nil, target: target, purpose: .rendition, ticket: ticket)
         }
         do {
             let fileID = use.fileID
@@ -310,17 +491,17 @@ public actor ResourceDownloadCache {
             let variant = try ResourceVariantDescriptor(key: .init(resource: .init(home: authorization.home, mediaID: access.mediaID),
                 rendition: .derived(id: access.variantID, version: .init(access.version))), checksum: access.checksum, byteCount: access.byteCount)
             try await bind(identity: identity, family: family, mediaID: access.mediaID, fileID: fileID, variant: variant)
-            let result = try await avatarHandle(fileID: fileID, authorization: authorization, generation: generation, family: family, identity: identity)
+            let result = try await avatarHandle(fileID: fileID, lease: use.lease, authorization: authorization, generation: generation, family: family, identity: identity)
             await use.lease.release()
             return result
         } catch { await use.lease.release(); throw error }
     }
 
-    private func avatarHandle(fileID: LocalResourceFileID, authorization: AvatarReadGrant,
+    private func avatarHandle(fileID: LocalResourceFileID, lease: ResourceFileLease, authorization: AvatarReadGrant,
                               generation: Data, family: String, identity: String) async throws -> ResourceCachedFile {
         let avatar = authorization.avatar
         guard grants.count < 256 else { throw ResourceStorageError.capacityExceeded }
-        let url = try await files.verifiedFile(id: fileID, checksum: avatar.checksum, bytes: avatar.byteCount)
+        let url = lease.fileURL
         try await authorization.requireValid(); try requireOpen()
         guard generation == (try journal.currentAccessGeneration()), identities[family] == identity else { throw ResourceStorageError.unavailable }
         let id = UUID()
@@ -342,15 +523,15 @@ public actor ResourceDownloadCache {
                                    size: MediaImagePreviewSize = .thumbnail) throws -> ResourceCachedFile? {
         try requireOpen(); try Task.checkCancellation()
         try journal.requireMessageAccess(message, mediaID: media.mediaID)
-        let key = PreviewKey(message: message, mediaID: media.mediaID, size: size)
-        guard let cached = previewAuthorizations[key] else { return nil }
+        let key = ReadKey(message: message, mediaID: media.mediaID, size: size)
+        guard let cached = authorizations[key] else { return nil }
         let grant = cached.grant
-        guard grant.messageDeadline.map({ $0 > Date() }) == true, grant.generation == (try journal.currentAccessGeneration()),
+        guard grant.deadline.map({ $0 > Date() }) == true, grant.generation == (try journal.currentAccessGeneration()),
               identities[grant.family] == nil || identities[grant.family] == grant.identity else { return nil }
         guard grants.count < 256 else { return nil }
         identities[grant.family] = grant.identity
         let id = UUID(); grants[id] = grant
-        rememberPreview(grant, fileURL: cached.fileURL, key: key)
+        rememberAuthorization(grant, fileURL: cached.fileURL, key: key)
         return .init(id: id, mediaID: media.mediaID, fileURL: cached.fileURL, owner: self)
     }
 
@@ -359,26 +540,8 @@ public actor ResourceDownloadCache {
         defer { finishMedia(media.mediaID) }
         try requireOpen()
         try journal.requireMessageAccess(message, mediaID: media.mediaID)
-        let key = PreviewKey(message: message, mediaID: media.mediaID, size: size)
-        if let grant = previewAuthorizations[key]?.grant, grant.messageDeadline.map({ $0 > Date() }) == true,
-           grant.generation == (try journal.currentAccessGeneration()),
-           identities[grant.family] == nil || identities[grant.family] == grant.identity {
-            let generation = grant.generation, revision = revisions[media.mediaID]
-            // Only verified local bytes qualify. An evicted file resumes the
-            // normal authenticated fetch; a tombstone/closed scope never does.
-            if let url = try? await files.verifiedFile(id: grant.fileID, checksum: grant.checksum, bytes: grant.bytes) {
-                try requireOpen()
-                try journal.requireMessageAccess(message, mediaID: media.mediaID)
-                guard generation == (try journal.currentAccessGeneration()), revision == revisions[media.mediaID],
-                      grant.messageDeadline.map({ $0 > Date() }) == true, identities[grant.family] == nil || identities[grant.family] == grant.identity
-                else { throw ResourceStorageError.unavailable }
-                guard grants.count < 256 else { throw ResourceStorageError.capacityExceeded }
-                identities[grant.family] = grant.identity
-                let id = UUID(); grants[id] = grant
-                rememberPreview(grant, fileURL: url, key: key)
-                return .init(id: id, mediaID: media.mediaID, fileURL: url, owner: self)
-            }
-        }
+        let key = ReadKey(message: message, mediaID: media.mediaID, size: size)
+        if let local = try await reopenAuthorizedFile(key) { return local }
         var ticket: UUID?
         defer { releaseCapacity(ticket) }
         while true {
@@ -393,16 +556,15 @@ public actor ResourceDownloadCache {
             identities[family] = identity
             identityUsers[family, default: 0] += 1
             do {
-                let use = try await fetch(identity: identity, mediaID: media.mediaID, message: message, target: target, allowBackground: false, ticket: ticket)
+                let use = try await fetch(identity: identity, mediaID: media.mediaID, message: message, target: target, purpose: .rendition, ticket: ticket)
                 do {
                     try requireOpen()
                     try journal.requireMessageAccess(message, mediaID: media.mediaID)
                     guard generation == (try journal.currentAccessGeneration()), revision == revisions[media.mediaID], target.expiresAt > Date()
                     else { throw ResourceStorageError.unavailable }
                     try await bind(identity: identity, family: family, mediaID: media.mediaID, fileID: use.fileID, variant: variant)
-                    let file = try await handle(fileID: use.fileID, mediaID: media.mediaID, message: message,
+                    let file = try handle(fileID: use.fileID, lease: use.lease, mediaID: media.mediaID, message: message,
                         target: target, generation: generation, family: family, identity: identity, previewSize: size)
-                    if let grant = grants[file.id] { rememberPreview(grant, fileURL: file.fileURL, key: key) }
                     await use.lease.release(); finishIdentity(family)
                     return file
                 } catch { await use.lease.release(); throw error }
@@ -412,11 +574,11 @@ public actor ResourceDownloadCache {
         }
     }
 
-    private func rememberPreview(_ grant: Grant, fileURL: URL, key: PreviewKey) {
-        previewAuthorizations[key] = .init(grant: grant, fileURL: fileURL)
-        previewRecency.removeAll { $0 == key }; previewRecency.append(key)
-        while previewRecency.count > 64 {
-            previewAuthorizations.removeValue(forKey: previewRecency.removeFirst())
+    private func rememberAuthorization(_ grant: Grant, fileURL: URL, key: ReadKey) {
+        authorizations[key] = .init(grant: grant, fileURL: fileURL)
+        authorizationRecency.removeAll { $0 == key }; authorizationRecency.append(key)
+        while authorizationRecency.count > 64 {
+            authorizations.removeValue(forKey: authorizationRecency.removeFirst())
         }
     }
 
@@ -424,47 +586,65 @@ public actor ResourceDownloadCache {
         guard identities[family] == identity else { throw ResourceStorageError.unavailable }
         let previous = try await files.bindDownload(identity: identity, family: family, mediaID: mediaID, fileID: fileID, variant: variant)
         grants = grants.filter { $0.value.family != family || $0.value.identity == identity }
-        previewAuthorizations = previewAuthorizations.filter { $0.value.grant.family != family || $0.value.grant.identity == identity }
-        previewRecency.removeAll { previewAuthorizations[$0] == nil }
+        authorizations = authorizations.filter { $0.value.grant.family != family || $0.value.grant.identity == identity }
+        authorizationRecency.removeAll { authorizations[$0] == nil }
         for file in previous where try !journal.hasCacheBindings(fileID: file) { try await files.retireCachedFile(file) }
         try requireOpen()
         guard identities[family] == identity else { throw ResourceStorageError.unavailable }
     }
 
-    private func handle(fileID: LocalResourceFileID, mediaID: MediaID, message: MediaMessageLocation?,
-                        target: ClientMediaTransferTarget, generation: Data, family: String, identity: String, previewSize: MediaImagePreviewSize? = nil) async throws -> ResourceCachedFile {
+    private func handle(fileID: LocalResourceFileID, lease: ResourceFileLease, mediaID: MediaID, message: MediaMessageLocation?,
+                        target: ClientMediaTransferTarget, generation: Data, family: String, identity: String, previewSize: MediaImagePreviewSize? = nil) throws -> ResourceCachedFile {
         guard grants.count < 256 else { throw ResourceStorageError.capacityExceeded }
-        let url = try await files.verifiedFile(id: fileID, checksum: target.checksum, bytes: target.expectedByteCount)
+        let url = lease.fileURL
         try requireOpen()
+        try journal.requireMessageAccess(message, mediaID: mediaID)
+        guard target.expiresAt > Date() else { throw ResourceStorageError.unavailable }
         guard generation == (try journal.currentAccessGeneration()), identities[family] == identity else { throw ResourceStorageError.unavailable }
         let id = UUID()
-        grants[id] = .init(mediaID: mediaID, fileID: fileID, checksum: target.checksum, bytes: target.expectedByteCount,
-            message: message, authority: .message(target.expiresAt), previewSize: previewSize, generation: generation, family: family, identity: identity)
+        let grant = Grant(mediaID: mediaID, fileID: fileID, checksum: target.checksum, bytes: target.expectedByteCount,
+            message: message, authority: .message(target.expiresAt), previewSize: previewSize, previewVariant: target.preview?.key,
+            generation: generation, family: family, identity: identity)
+        grants[id] = grant
+        if let message {
+            rememberAuthorization(grant, fileURL: url, key: .init(message: message, mediaID: mediaID, size: previewSize))
+        }
         return .init(id: id, mediaID: mediaID, fileURL: url, owner: self)
     }
 
-    private func fetch(identity: String, mediaID: MediaID, message: MediaMessageLocation?, target: ClientMediaTransferTarget, allowBackground: Bool = true, restoringNativeJobID: UUID? = nil, ticket: UUID? = nil) async throws -> DownloadUse {
+    private func fetch(identity: String, mediaID: MediaID, message: MediaMessageLocation?, target: ClientMediaTransferTarget, purpose: DownloadPurpose = .original, allowBackground: Bool = true, restoringNativeJobID: UUID? = nil, ticket: UUID? = nil) async throws -> DownloadUse {
         try requireOpen()
         let key = target.checksum.value + ":" + String(target.expectedByteCount)
+        let transient = purpose.transient
         // A native recovery must join its current physical publisher before
         // retiring that publisher's raw inbox. Ordinary cache readers do not
         // dispose native source ownership and can still use ready bytes.
         let joinsNativePublisher = restoringNativeJobID != nil && flights[key]?.finished == false
         if !joinsNativePublisher, let existing = try journal.cacheFile(identity: identity),
            let lease = try? await files.borrowVerified(id: existing, checksum: target.checksum, bytes: target.expectedByteCount) {
-            do { try journal.completeCachedForegroundDownloads(identity: key, fileID: existing, idleOwner: flights[key]?.finished != false ? foregroundOwner : nil); return .init(fileID: existing, lease: lease) }
-            catch { await lease.release(); throw error }
+            do {
+                if !transient {
+                    try journal.completeCachedForegroundDownloads(identity: key, fileID: existing,
+                        idleOwner: flights[key]?.finished != false ? foregroundOwner : nil)
+                }
+                return .init(fileID: existing, lease: lease)
+            } catch { await lease.release(); throw error }
         }
         try requireOpen()
         if !joinsNativePublisher, let matching = try journal.matchingFile(checksum: target.checksum, byteCount: target.expectedByteCount),
            let lease = try? await files.borrowVerified(id: matching.id, checksum: target.checksum, bytes: target.expectedByteCount) {
-            do { try journal.completeCachedForegroundDownloads(identity: key, fileID: matching.id, idleOwner: flights[key]?.finished != false ? foregroundOwner : nil); return .init(fileID: matching.id, lease: lease) }
-            catch { await lease.release(); throw error }
+            do {
+                if !transient {
+                    try journal.completeCachedForegroundDownloads(identity: key, fileID: matching.id,
+                        idleOwner: flights[key]?.finished != false ? foregroundOwner : nil)
+                }
+                return .init(fileID: matching.id, lease: lease)
+            } catch { await lease.release(); throw error }
         }
         try requireOpen()
         // Failed/cancelled results may still have older consumers unwinding.
         // Do not join that obsolete result or replace its per-key user count.
-        if flights[key]?.finished == true {
+        if flights[key]?.finished == true || flights[key]?.cancelling == true {
             try await waitForFinishedFlight(key)
             throw AdmissionReady(ticket: nil)
         }
@@ -480,7 +660,7 @@ public actor ResourceDownloadCache {
         let flight: SharedOperation<LocalResourceFileID>
         if let existing = flights[key] {
             let priority = NetworkWorkScope.context?.priority ?? .interactive
-            if let job = existing.jobID {
+            if !transient, let job = existing.jobID {
                 try journal.promoteForegroundDownload(job, owner: foregroundOwner, priority: priority)
             }
             existing.demand.promote(to: priority)
@@ -491,10 +671,10 @@ public actor ResourceDownloadCache {
             let demand = ByteTransferDemand(priority: NetworkWorkScope.context?.priority ?? .interactive)
             flight = SharedOperation {
                 try await ByteTransferWorkScope.$demand.withValue(demand) {
-                    try await self.transfer(key: key, mediaID: mediaID, message: message, target: target, allowBackground: allowBackground, restoringNativeJobID: restoringNativeJobID)
+                    try await self.transfer(key: key, mediaID: mediaID, message: message, target: target, purpose: purpose, allowBackground: allowBackground, restoringNativeJobID: restoringNativeJobID)
                 }
             }
-            flights[key] = .init(operation: flight, demand: demand)
+            flights[key] = .init(operation: flight, demand: demand, transient: transient)
             releaseCapacity(ticket)
             wakeCapacityWaiters()
         }
@@ -503,14 +683,20 @@ public actor ResourceDownloadCache {
             let id = try await flight.value
             try requireOpen()
             let lease = try await files.borrowVerified(id: id, checksum: target.checksum, bytes: target.expectedByteCount)
+            if !transient, flights[key]?.transient == true {
+                do { try journal.completeCachedForegroundDownloads(identity: key, fileID: id, idleOwner: foregroundOwner) }
+                catch { await lease.release(); throw error }
+            }
             let requiresFreshAuthorization = flights[key]?.requiresFreshAuthorization ?? false
             await finishFlightUser(key)
             return .init(fileID: id, lease: lease, requiresFreshAuthorization: requiresFreshAuthorization)
         } catch { await finishFlightUser(key); throw error }
     }
 
-    private func transfer(key: String, mediaID: MediaID, message: MediaMessageLocation?, target: ClientMediaTransferTarget, allowBackground: Bool, restoringNativeJobID: UUID?) async throws -> LocalResourceFileID {
+    private func transfer(key: String, mediaID: MediaID, message: MediaMessageLocation?, target: ClientMediaTransferTarget, purpose: DownloadPurpose, allowBackground: Bool, restoringNativeJobID: UUID?) async throws -> LocalResourceFileID {
+        let transient = purpose.transient
         var foreground: ResourceTransferStaging?
+        var discardInterruptedTransfer = transient
         var backgroundFile: BackgroundDownloadedFile?
         var foregroundJob: UUID?
         do {
@@ -520,27 +706,80 @@ public actor ResourceDownloadCache {
             if let matching = try journal.matchingFile(checksum: target.checksum, byteCount: target.expectedByteCount),
                let lease = try? await files.borrowVerified(id: matching.id, checksum: target.checksum, bytes: target.expectedByteCount) {
                 flights[key]?.publication = lease
-                try journal.completeCachedForegroundDownloads(identity: key, fileID: matching.id)
+                if !transient { try journal.completeCachedForegroundDownloads(identity: key, fileID: matching.id) }
                 await finishFlightTransfer(key)
                 return matching.id
             }
+            if case .rendition = purpose, let local = try await files.reuseUploadedRendition(mediaID: mediaID, target: target) {
+                flights[key]?.publication = local.lease
+                await finishFlightTransfer(key)
+                return local.id
+            }
             let reservation: ResourceTransferStaging
-            if allowBackground, let background, target.backgroundDownloadAuthorization != nil {
+            let nativeRange = transient ? nil : try journal.activeBackgroundRange(identity: key)
+            if transient {
+                // No message job is created for a rendition or a favorite.
+                // A manifest-backed favorite can still reuse verified blocks.
+                if case .favorite(let id) = purpose, target.blockManifest != nil {
+                    reservation = try await files.reserveSharedMedia(identity: key, bytes: target.expectedByteCount)
+                    foreground = reservation
+                    discardInterruptedTransfer = false
+                    try journal.requireFavoriteAccess(id, mediaID: mediaID, bytes: target.expectedByteCount)
+                    try await network.rangeTransfer?.recoverStaging(target: target, destination: reservation.fileURL)
+                } else {
+                    reservation = try await files.reserveTransient(identity: "rendition:" + key, bytes: target.expectedByteCount)
+                    foreground = reservation
+                }
+                try requireOpen()
+                do { try await network.download(target: target, to: reservation.fileURL) }
+                catch ClientMediaTransferError.targetExpired {
+                    guard case .favorite(let id) = purpose, let manifest = target.blockManifest else {
+                        throw ClientMediaTransferError.targetExpired
+                    }
+                    try journal.requireFavoriteAccess(id, mediaID: mediaID, bytes: target.expectedByteCount)
+                    let fresh = try await network.authorizedFavoriteTarget(mediaID: mediaID, favoriteID: id)
+                    guard fresh.blockManifest == manifest else { throw RangeDownloadError.versionChanged }
+                    try journal.requireFavoriteAccess(id, mediaID: mediaID, bytes: target.expectedByteCount)
+                    try await network.download(target: fresh.restrictingNetwork(to: target.networkConstraints), to: reservation.fileURL)
+                }
+            } else if allowBackground, let background, target.backgroundDownloadAuthorization != nil,
+                      nativeRange == nil, restoringNativeJobID != nil || target.blockManifest == nil {
                 flights[key]?.requiresFreshAuthorization = true
                 let result = try await background.download(mediaID: mediaID, message: message, initialTarget: target, restoringJobID: restoringNativeJobID)
                 backgroundFile = result; reservation = result.reservation
             } else {
-                let job = try journal.beginForegroundDownload(identity: key, mediaID: mediaID, message: message,
+                let job = try nativeRange?.id ?? journal.beginForegroundDownload(identity: key, mediaID: mediaID, message: message,
                     bytes: target.expectedByteCount, checksum: target.checksum, owner: foregroundOwner,
                     priority: flights[key]?.demand.priority ?? NetworkWorkScope.context?.priority ?? .interactive)
                 foregroundJob = job
                 flights[key]?.jobID = job
-                reservation = try await files.reserveTransient(identity: key, bytes: target.expectedByteCount)
+                if target.blockManifest != nil {
+                    reservation = try await files.reserveSharedMedia(identity: key, bytes: target.expectedByteCount)
+                } else {
+                    reservation = try await files.reserveTransient(identity: key, bytes: target.expectedByteCount)
+                }
                 foreground = reservation
                 try requireOpen()
+                try await network.rangeTransfer?.recoverStaging(target: target, destination: reservation.fileURL)
+                if let background, let message, let writer = network.rangeTransfer,
+                   target.blockManifest != nil, target.backgroundDownloadAuthorization != nil,
+                   target.url.scheme?.lowercased() == "https",
+                   nativeRange != nil || flights[key]?.demand.priority != .background {
+                    let delegated = try await receiveMissingRanges(job: job, mediaID: mediaID, message: message,
+                        target: target, reservation: reservation, background: background, writer: writer,
+                        restoring: nativeRange?.request)
+                    if delegated { flights[key]?.requiresFreshAuthorization = true }
+                } else if nativeRange != nil {
+                    throw ResourceStorageError.unavailable
+                }
                 try await ResourceDownloadProgressScope.$context.withValue(.init(job: job, hub: progress)) {
                     try await ResourceTransferWaitScope.$context.withValue(.init(transfer: .download(job), hub: progress)) {
-                        try await self.network.download(target: target, to: reservation.fileURL)
+                        do { try await self.network.download(target: target, to: reservation.fileURL) }
+                        catch ClientMediaTransferError.targetExpired where target.blockManifest != nil {
+                            let fresh = try await self.network.authorizedTarget(mediaID: mediaID, message: message)
+                            guard target.blockManifest == fresh.blockManifest else { throw RangeDownloadError.versionChanged }
+                            try await self.network.download(target: fresh.restrictingNetwork(to: target.networkConstraints), to: reservation.fileURL)
+                        }
                     }
                 }
                 try requireOpen()
@@ -559,9 +798,10 @@ public actor ResourceDownloadCache {
         } catch {
             // Return the physical writer's claim before exposing an idle job
             // that management commands can cancel or resume.
-            if let foreground { try? await files.releaseTransient(foreground.id, discard: false) }
+            if let foreground { try? await files.releaseTransient(foreground.id, discard: discardInterruptedTransfer) }
             if let backgroundFile { try? await background?.didNotPublish(backgroundFile) }
             if let foregroundJob {
+                try? journal.detachRangeOwner(foregroundJob, owner: foregroundOwner)
                 if let control = try? journal.pauseForegroundDownload(foregroundJob, owner: foregroundOwner, issue: Self.downloadIssue(error)), control == .cancel {
                     try? await files.cancelForegroundDownload(foregroundJob)
                 }
@@ -574,9 +814,92 @@ public actor ResourceDownloadCache {
         }
     }
 
+    /// A range is delegated only after the OS received an explicit capability.
+    /// The same logical job alternates between the two writer owners. A crash
+    /// can replay a verified inbox, never append a fragment to another version.
+    private func receiveMissingRanges(job: UUID, mediaID: MediaID, message: MediaMessageLocation,
+                                      target: ClientMediaTransferTarget, reservation: ResourceTransferStaging,
+                                      background: BackgroundDownloadCoordinator, writer: URLSessionMediaByteTransfer,
+                                      restoring: BackgroundRangeRequest?) async throws -> Bool {
+        guard let manifest = target.blockManifest else { throw ClientMediaTransferError.invalidTarget }
+        var restoring = restoring
+        var received = false
+        var current = target
+        while true {
+            try requireOpen()
+            try journal.requireMessageAccess(message, mediaID: mediaID)
+            let initial: ClientMediaTransferTarget
+            let request: BackgroundRangeRequest
+            if let saved = restoring {
+                guard saved.matches(manifest) else { throw RangeDownloadError.versionChanged }
+                // The native mapping may already be downloaded. It needs
+                // the current object authority, not a second range request.
+                request = saved
+                initial = current
+                restoring = nil
+            } else {
+                // Playback readers use the same foreground block coordinator.
+                // Delegate only while this writer owns the staging file alone.
+                guard await files.hasExclusiveSharedMediaClaim(reservation.id),
+                      let gap = try await writer.missingRanges(target: current, destination: reservation.fileURL).first else { break }
+                let interval = try ResourceByteRange(lowerBound: gap.lowerBound, upperBound: gap.upperBound - 1)
+                do {
+                    initial = try await network.authorizedRangeTarget(mediaID: mediaID, message: message,
+                        range: interval, generation: UUID(), manifest: manifest).restrictingNetwork(to: target.networkConstraints)
+                } catch BackgroundTransferError.unsupported {
+                    break
+                } catch ClientMediaTransferError.invalidTarget {
+                    // A provider without delegated intervals uses authenticated
+                    // foreground blocks. It must never restart an entire GET.
+                    break
+                } catch ClientMediaTransferError.serverStatus(let code) where [400,404,405,501].contains(code) {
+                    break
+                }
+                guard let grant = initial.backgroundDownloadAuthorization,
+                      let grantRange = BackgroundRangeRequest(grant), grantRange.matches(manifest),
+                      grantRange.interval == interval else { throw BackgroundTransferError.invalidAuthorization }
+                request = grantRange
+                try requireOpen()
+                try journal.requireMessageAccess(message, mediaID: mediaID)
+                guard await files.hasExclusiveSharedMediaClaim(reservation.id) else { break }
+                do { try await background.handOffRange(jobID: job, owner: foregroundOwner, target: initial) }
+                catch BackgroundTransferError.capacityExceeded { break }
+            }
+            let receipt = try await background.download(mediaID: mediaID, message: message, initialTarget: initial, restoringJobID: job)
+            guard receipt.range == request else { throw BackgroundTransferError.mappingConflict }
+            do {
+                try requireOpen()
+                try journal.requireMessageAccess(message, mediaID: mediaID)
+                let generation = try journal.currentAccessGeneration()
+                let fresh = try await network.authorizedTarget(mediaID: mediaID, message: message)
+                guard fresh.blockManifest == manifest else { throw RangeDownloadError.versionChanged }
+                try requirePlaybackAccess(mediaID: mediaID, message: message, generation: generation, expiresAt: fresh.expiresAt)
+                current = fresh.restrictingNetwork(to: target.networkConstraints)
+                try await writer.commitBackground(target: current, range: request.interval, destination: reservation.fileURL,
+                    inbox: receipt.fileURL)
+                try requirePlaybackAccess(mediaID: mediaID, message: message, generation: generation, expiresAt: current.expiresAt)
+            } catch {
+                // A refused or mismatched receipt must not be retried forever
+                // as a downloaded job. A transport outage leaves it recoverable.
+                let issue = Self.downloadIssue(error)
+                if issue == .integrity || issue == .unavailable {
+                    try await background.rejectRange(receipt, issue: issue)
+                }
+                throw error
+            }
+            try await background.didCommitRange(receipt, owner: foregroundOwner)
+            received = true
+        }
+        return received
+    }
+
     private func finishFlightUser(_ key: String) async {
         guard var flight = flights[key] else { return }
         flight.users -= 1
+        if flight.transient, flight.users == 0, !flight.finished {
+            flight.cancelling = true
+            flight.operation.cancel()
+        }
         flights[key] = flight
         await releaseFinishedFlight(key)
     }
@@ -599,7 +922,7 @@ public actor ResourceDownloadCache {
     private func waitForFinishedFlight(_ key: String) async throws {
         let observation = ResourceTransferWaitScope.context?.begin(.transferSlot)
         defer { observation?.end() }
-        guard flights[key]?.finished == true else { return }
+        guard flights[key]?.finished == true || flights[key]?.cancelling == true else { return }
         let id = UUID(), signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         finishedFlightWaiters[key, default: [:]][id] = signal.continuation
         defer {
@@ -608,7 +931,7 @@ public actor ResourceDownloadCache {
             signal.continuation.finish()
         }
         var iterator = signal.stream.makeAsyncIterator()
-        while flights[key]?.finished == true {
+        while flights[key]?.finished == true || flights[key]?.cancelling == true {
             try requireOpen()
             guard await iterator.next() != nil else { throw CancellationError() }
         }
@@ -632,7 +955,7 @@ public actor ResourceDownloadCache {
         var iterator = signal.stream.makeAsyncIterator()
         while true {
             try requireOpen()
-            if flights[key]?.finished == false { return nil }
+            if flights[key]?.finished == false && flights[key]?.cancelling == false { return nil }
             if nextCapacityWaiter() == id, flights[key] == nil,
                !capacityReservations.values.contains(key), flights.count + capacityReservations.count < 4 {
                 capacityReservations[id] = key
@@ -667,22 +990,25 @@ public actor ResourceDownloadCache {
     fileprivate func borrow(_ id: UUID) async throws -> ResourceFileLease {
         try requireOpen()
         guard var grant = grants[id], identities[grant.family] == grant.identity else { throw ResourceStorageError.unavailable }
-        if !grant.isAvatar { try journal.requireMessageAccess(grant.message, mediaID: grant.mediaID) }
+        try grant.requireLocalAccess(journal)
         if case .avatar(let authorization) = grant.authority {
             try await authorization.requireValid()
             guard grant.generation == (try journal.currentAccessGeneration()) else { throw ResourceStorageError.unavailable }
-        } else if grant.generation != (try journal.currentAccessGeneration()) || grant.messageDeadline.map({ $0 <= Date() }) != false {
+        } else if grant.generation != (try journal.currentAccessGeneration()) || grant.deadline.map({ $0 <= Date() }) != false {
             let generation = try journal.currentAccessGeneration()
             let target: ClientMediaTransferTarget
-            if let size = grant.previewSize, let message = grant.message {
+            if let favoriteID = grant.favoriteID {
+                target = try await network.authorizedFavoriteTarget(mediaID: grant.mediaID, favoriteID: favoriteID)
+            } else if let size = grant.previewSize, let message = grant.message {
                 target = try await network.imagePreviewTarget(mediaID: grant.mediaID, message: message, size: size)
             } else { target = try await network.authorizedTarget(mediaID: grant.mediaID, message: grant.message) }
             try requireOpen()
             guard grants[id] != nil, identities[grant.family] == grant.identity, generation == (try journal.currentAccessGeneration()), target.checksum == grant.checksum,
-                  target.expectedByteCount == grant.bytes, target.expiresAt > Date() else { throw ResourceStorageError.unavailable }
-            try journal.requireMessageAccess(grant.message, mediaID: grant.mediaID)
+                  target.expectedByteCount == grant.bytes, target.preview?.key == grant.previewVariant, target.expiresAt > Date() else { throw ResourceStorageError.unavailable }
+            try grant.requireLocalAccess(journal)
+            let authority: ReadAuthority = grant.favoriteID.map { .favorite($0, target.expiresAt) } ?? .message(target.expiresAt)
             grant = .init(mediaID: grant.mediaID, fileID: grant.fileID, checksum: grant.checksum, bytes: grant.bytes,
-                message: grant.message, authority: .message(target.expiresAt), previewSize: grant.previewSize, generation: generation, family: grant.family, identity: grant.identity)
+                message: grant.message, authority: authority, previewSize: grant.previewSize, previewVariant: grant.previewVariant, generation: generation, family: grant.family, identity: grant.identity)
             grants[id] = grant
         }
         let lease = try await files.borrow(grant.fileID)
@@ -693,6 +1019,13 @@ public actor ResourceDownloadCache {
             try requireOpen()
             guard grants[id] != nil, identities[grant.family] == grant.identity,
                   grant.generation == (try journal.currentAccessGeneration()) else { throw ResourceStorageError.unavailable }
+            try grant.requireLocalAccess(journal)
+            if let deadline = grant.deadline, deadline <= Date() { throw ResourceStorageError.unavailable }
+            if let favoriteID = grant.favoriteID {
+                rememberAuthorization(grant, fileURL: lease.fileURL, key: .init(favoriteID: favoriteID, mediaID: grant.mediaID))
+            } else if let message = grant.message {
+                rememberAuthorization(grant, fileURL: lease.fileURL, key: .init(message: message, mediaID: grant.mediaID, size: grant.previewSize))
+            }
             return lease
         } catch { await lease.release(); throw error }
     }
@@ -721,8 +1054,12 @@ public actor ResourceDownloadCache {
     public func discard(_ mediaID: MediaID) async throws {
         try requireOpen()
         if mediaUsers[mediaID] != nil { revisions[mediaID] = UUID() }
-        previewAuthorizations = previewAuthorizations.filter { $0.key.mediaID != mediaID }
-        previewRecency.removeAll { $0.mediaID == mediaID }
+        for (id, playback) in playbackCancellations where playback.mediaID == mediaID {
+            playbackCancellations[id] = nil
+            playback.cancel()
+        }
+        authorizations = authorizations.filter { $0.key.mediaID != mediaID }
+        authorizationRecency.removeAll { $0.mediaID == mediaID }
         let removedFamilies = Set(grants.values.filter { $0.mediaID == mediaID }.map(\.family))
         grants = grants.filter { $0.value.mediaID != mediaID }
         for family in removedFamilies { pruneIdentity(family) }
@@ -747,7 +1084,9 @@ public actor ResourceDownloadCache {
 
     public func close() async {
         closed = true; grants.removeAll(); identities.removeAll(); avatarVersions.removeAll()
-        previewAuthorizations.removeAll(); previewRecency.removeAll()
+        authorizations.removeAll(); authorizationRecency.removeAll()
+        for playback in playbackCancellations.values { playback.cancel() }
+        playbackCancellations.removeAll()
         recoveryWake?.finish()
         for waiter in capacityWaiters.values { waiter.continuation.finish() }
         capacityWaiters.removeAll(); capacityOrder.removeAll(); capacityReservations.removeAll()
@@ -896,11 +1235,41 @@ public actor ResourceDownloadCache {
         }
     }
 
-    private func restrictNetwork(_ target: ClientMediaTransferTarget, automatic: Bool) throws -> ClientMediaTransferTarget {
+    func restrictNetwork(_ target: ClientMediaTransferTarget, automatic: Bool) throws -> ClientMediaTransferTarget {
         try target.restrictingNetwork(to: journal.downloadNetworkPreferences().constraints(automatic: automatic))
     }
 
-    private func requireOpen() throws {
+    /// Never start a second writer for a block already owned by the OS.
+    /// Readers of other intervals can still seek immediately.
+    func waitForBackgroundRange(target: ClientMediaTransferTarget, range: Range<Int64>) async throws {
+        let key = target.checksum.value + ":" + String(target.expectedByteCount)
+        if let entry = try journal.activeBackgroundRange(identity: key) {
+            try requireOpen()
+            let interval = entry.request.interval
+            guard interval.lowerBound < range.upperBound && interval.upperBound >= range.lowerBound else { return }
+            guard let manifest = target.blockManifest, entry.request.matches(manifest) else { throw RangeDownloadError.versionChanged }
+            try await journal.waitUntilRangeReleased(identity: key, generation: entry.request.generation)
+        }
+    }
+
+    func registerPlayback(id: UUID, mediaID: MediaID, cancel: @escaping @Sendable () -> Void) throws {
+        try requireOpen()
+        guard playbackCancellations[id] == nil else { throw ResourceStorageError.conflict }
+        guard playbackCancellations.count < 16 else { throw ResourceStorageError.capacityExceeded }
+        playbackCancellations[id] = (mediaID, cancel)
+    }
+
+    func unregisterPlayback(id: UUID) { playbackCancellations[id] = nil }
+
+    func requirePlaybackAccess(mediaID: MediaID, message: MediaMessageLocation, generation: Data, expiresAt: Date) throws {
+        try requireOpen()
+        try journal.requireMessageAccess(message, mediaID: mediaID)
+        guard generation == (try journal.currentAccessGeneration()), expiresAt > Date() else {
+            throw ResourceStorageError.unavailable
+        }
+    }
+
+    func requireOpen() throws {
         try Task.checkCancellation()
         guard !closed else { throw ResourceStorageError.closed }
     }

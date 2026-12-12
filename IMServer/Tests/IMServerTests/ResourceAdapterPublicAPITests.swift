@@ -112,17 +112,8 @@ struct ResourceAdapterPublicAPITests {
         #expect(receipt.input == facts)
         #expect(receipt.result == .passed)
         #expect(receipt.engineVersion == "external-engine-v3")
-        let registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: binding)
-        let transform: any ResourceTransformer = ExternalTransformer(facts: facts)
-        let outputs = try await transform.transform(input: facts, recipe: .avatar,
-            outputs: [128: reference], registry: registry)
-        #expect(outputs.first?.size == 128)
-        #expect(outputs.first?.facts == facts)
         #expect(throws: ResourceProviderError.configurationInvalid) {
             _ = try ResourceScanReceipt(input: facts, policyVersion: "", engineVersion: "v1", result: .passed)
-        }
-        #expect(throws: ResourceProviderError.configurationInvalid) {
-            _ = try ResourceTransformOutput(size: 0, facts: facts, sourceDimensions: .init(width: 1, height: 1))
         }
     }
 }
@@ -210,16 +201,6 @@ private struct ExternalScanner: ResourceScanner {
     func scan(_ input: StoredObjectFacts, storage: any ObjectStorage) async throws -> ResourceScanReceipt {
         guard try await storage.inspect(input.reference) == input else { throw ResourceProviderError.integrityMismatch }
         return try .init(input: input, policyVersion: "policy-v1", engineVersion: "external-engine-v3", result: .passed)
-    }
-}
-private struct ExternalTransformer: ResourceTransformer {
-    let facts: StoredObjectFacts
-    func transform(input: StoredObjectFacts, recipe: ResourceRecipe,
-                   outputs: [Int: StoredObjectReference], registry: ResourceStorageRegistry) async throws -> [ResourceTransformOutput] {
-        try outputs.map { size, reference in
-            guard reference == facts.reference else { throw ResourceProviderError.integrityMismatch }
-            return try .init(size: size, facts: facts, sourceDimensions: .init(width: 300, height: 160))
-        }
     }
 }
 private struct PublicAPIStorage: ObjectStorage {

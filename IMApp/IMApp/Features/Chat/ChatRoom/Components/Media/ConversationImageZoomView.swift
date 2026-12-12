@@ -21,8 +21,7 @@ struct ConversationImageZoomView: UIViewRepresentable {
 
     func updateUIView(_ view: ImageScrollView, context: Context) {
         guard view.imageView.image !== image else { return }
-        view.imageView.image = image
-        view.resetImageLayout()
+        view.replaceImage(image)
     }
 
     static func dismantleUIView(_ view: ImageScrollView, coordinator: Coordinator) {
@@ -76,6 +75,22 @@ struct ConversationImageZoomView: UIViewRepresentable {
             super.layoutSubviews()
             guard bounds.size != fittedBounds else { return }
             resetImageLayout()
+        }
+
+        func replaceImage(_ image: UIImage) {
+            let scale = zoomScale
+            let x = (contentOffset.x + bounds.width / 2) / max(1, contentSize.width)
+            let y = (contentOffset.y + bounds.height / 2) / max(1, contentSize.height)
+            imageView.image = image
+            resetImageLayout()
+            guard scale > minimumZoomScale else { return }
+            setZoomScale(scale, animated: false)
+            centerImage()
+            let offsetX = min(contentSize.width - bounds.width + contentInset.right,
+                              max(-contentInset.left, x * contentSize.width - bounds.width / 2))
+            let offsetY = min(contentSize.height - bounds.height + contentInset.bottom,
+                              max(-contentInset.top, y * contentSize.height - bounds.height / 2))
+            setContentOffset(CGPoint(x: offsetX, y: offsetY), animated: false)
         }
 
         func resetImageLayout() {

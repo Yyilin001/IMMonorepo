@@ -342,6 +342,11 @@ struct MessageSearchTests {
         let senderFiles = try await store.messageSearch.searchMessages(.init(query: "", scope: .room(roomID), contentFilter: .media, senderUserID: fileSender))
         #expect(senderFiles.hits.map(\.messageID) == [fileMessage])
         #expect(senderFiles.hits.first?.mediaPresentations.first?.kind == .file)
+        let byName = try await store.messageSearch.searchMessages(.init(query: "附件", scope: .room(roomID), contentFilter: .file))
+        let hit = try #require(byName.hits.first)
+        #expect(byName.hits.count == 1 && hit.messageID == fileMessage)
+        #expect(hit.text.isEmpty && hit.matchRanges.isEmpty)
+        #expect(hit.matchedAttachmentIDs == Set(hit.mediaPresentations.map(\.mediaID)))
     }
 
     @Test("visualMedia and link filters support category browsing and keyword queries")

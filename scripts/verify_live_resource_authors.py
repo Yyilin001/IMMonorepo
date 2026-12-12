@@ -342,7 +342,7 @@ def main():
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('IM_', 'IM_'))}
     with (output / 'build.log').open('w') as log:
-        products = ['IMAccountServerApp', 'IMServerApp', 'IMResourceImageWorker']
+        products = ['IMAccountServerApp', 'IMServerApp']
         if args.extended_acceptance:
             products.append('IMOperatorServerApp')
         for product in products:
@@ -350,7 +350,7 @@ def main():
                            cwd=ROOT / 'IMServer', env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
     binary = Path(subprocess.check_output(['swift', 'build', '--configuration', args.configuration, '--show-bin-path'], cwd=ROOT / 'IMServer',
                                          env=environment, text=True).strip())
-    print('Current native Account, Gateway and image worker built.', flush=True)
+    print('Current native Account and Gateway built.', flush=True)
     processes, logs = [], []
     process_records = []
     counts = collections.Counter()
@@ -631,7 +631,7 @@ def main():
                     IM_RESOURCE_STORAGE_BINDINGS_JSON=json.dumps([{'id': 'local-filesystem', 'revision': 1, 'directory': str(private / 'media')}]),
                     IM_RESOURCE_WORK_DIRECTORY=str(private / 'media'), IM_RESOURCE_PUBLIC_BASE_URL=base_url,
                     IM_RESOURCE_MAXIMUM_BYTES='52428800',
-                    IM_RESOURCE_IMAGE_WORKER=str(binary / 'IMResourceImageWorker'), IM_LOG_LEVEL='warning')
+                    IM_LOG_LEVEL='warning')
                 if args.oss:
                     bucket, region = os.environ['IM_OSS_BUCKET'], os.environ['IM_OSS_REGION']
                     prefix = args.oss_test_parent + 'native-' + uuid.uuid4().hex + '/'

@@ -127,6 +127,24 @@ extension GRDBLocalSyncStore {
         AND NOT EXISTS(SELECT 1 FROM profile_intents i WHERE i.upload_job_id=j.job_id AND i.source_released=0)
         """
 
+    /// A successful PUT is a local progress receipt. Only the next authoritative
+    /// status response may supply the parts sent with a finalize request.
+    func recordUploadedPart(id: UUID, owner: UUID, generation: Int64, number: Int, bytes: Int64) throws {
+        try databasePool.write { db in
+            guard let job = try Self.readResourceTransfer(id, db: db), job.session?.generation == generation,
+                  job.control == .run, !job.cancellationRequested, job.stage == .transferring,
+                  job.request.clientModes.contains(.httpPartPut), bytes > 0, bytes <= job.request.byteCount,
+                  try String.fetchOne(db, sql: "SELECT execution_owner FROM resource_transfer_jobs WHERE job_id=?",
+                                      arguments: [id.uuidString]) == owner.uuidString
+            else { throw ResourceJournalError.conflict }
+            try db.execute(sql: """
+                INSERT INTO resource_upload_part_receipts(job_id,part_number,generation,byte_count)
+                VALUES(?,?,?,?) ON CONFLICT(job_id,part_number) DO UPDATE
+                SET generation=excluded.generation,byte_count=excluded.byte_count
+                """, arguments: [id.uuidString, number, generation, bytes])
+        }
+    }
+
     public func saveResourceSession(_ session: ResourceUploadSession, for id: UUID) throws {
         try databasePool.write { db in
             guard let job = try Self.readResourceTransfer(id, db: db),
@@ -145,7 +163,14 @@ extension GRDBLocalSyncStore {
                 else { stage = .transferring }
             }
             guard job.stage != .ready || [.ready, .cancelled, .rejected, .expired].contains(stage) else { throw ResourceJournalError.conflict }
+            try db.execute(sql: "DELETE FROM resource_upload_part_receipts WHERE job_id=?", arguments: [id.uuidString])
             let next: ResourceTransferJob.Action = (stage == .transferring) ? .upload : .status
+            if stage == .ready, case .messageAttachment = job.request.usage, job.request.clientPreviews != nil {
+                for slot in ResourcePreviewSlot.allCases {
+                    try db.execute(sql: "INSERT OR IGNORE INTO resource_preview_jobs(job_id,slot) VALUES(?,?)",
+                                   arguments: [id.uuidString, slot.rawValue])
+                }
+            }
             try db.execute(sql: "UPDATE resource_transfer_jobs SET session=?,stage=?,bindable_until=?,retry_at=MAX(server_retry_not_before,?),server_retry_not_before=MAX(server_retry_not_before,?),next_action=? WHERE job_id=?", arguments: [try JSONEncoder().encode(session), stage.rawValue, session.bindableUntil?.timeIntervalSince1970, session.retryNotBefore?.timeIntervalSince1970 ?? 0, session.retryNotBefore?.timeIntervalSince1970 ?? 0, next.rawValue, id.uuidString])
         }
     }

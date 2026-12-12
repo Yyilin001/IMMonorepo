@@ -333,7 +333,13 @@ actor MessageSearchWriter {
 
         init(_ source: MessageSearchDocument) throws {
             self.source = source
-            tokens = try SubstringSearchText.encodeForIndex(source.text)
+            let body = try SubstringSearchText.encodeForIndex(source.text)
+            let names = try GRDBLocalSyncStore.decodeMediaPresentations(source.mediaPresentations)
+                .compactMap { $0.resourceDescriptor?.displayName.value }
+                .map { try SubstringSearchText.encodeForIndex($0) }
+            // Queries emit only x-prefixed character tokens. The marker keeps
+            // phrases from crossing body/name or adjacent filename boundaries.
+            tokens = ([body] + names).filter { !$0.isEmpty }.joined(separator: " fieldbreak ")
         }
     }
 

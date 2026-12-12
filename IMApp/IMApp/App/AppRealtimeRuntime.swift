@@ -981,6 +981,7 @@ struct AppRealtimeRuntime {
     let groupAvatarIntents: GroupAvatarIntentEngine
     let groupAvatarManager: GroupAvatarManagementService
     let mediaDownloader: any ConversationMediaDownloading
+    let resourceDirectory: HTTPRoomResourceDirectoryClient
     let mediaDownloadResolver: HTTPMediaDownloadTargetResolver
     let mediaCacheMaintenance: ForegroundConversationMediaDownloader
     let activeHybridGroupSynchronizer: any ActiveHybridGroupSynchronizing
@@ -1296,6 +1297,8 @@ struct AppRealtimeRuntime {
         } else { resources = .init(accountID: actorUserID, store: localStore, library: resourceCenter,
             uploads: resourceEngine, downloads: cache, groupAvatars: groupAvatarManager.business) }
         self.resources = resources
+        resourceDirectory = try HTTPRoomResourceDirectoryClient(baseURL: configuration.accountBaseURL,
+            credentials: accountHTTP, transport: accountHTTP)
         let durableSender = DurableConversationSendService(store: localStore, engine: resourceEngine, resources: resourceCenter, messageOperations:messageSendOperations, messages: messages, resourceBusiness: resources,
             imports: resourceImports, groupAvatars: groupAvatarIntents, groupAvatarManager: groupAvatarManager)
         attachmentUploader = ForegroundConversationAttachmentUploader(durable: durableSender)

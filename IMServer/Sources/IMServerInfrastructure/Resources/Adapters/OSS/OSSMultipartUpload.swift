@@ -38,7 +38,7 @@ extension OSSUploadTransport: MultipartUploadTransport {
                        requestedParts: [Int], expiresAt: Date,
                        grant: (Int) throws -> ResourceBackgroundAuthorization?) async throws -> [ResourceTransferPlan] {
         let count = try partCount(byteCount)
-        guard requestedParts.count <= 16, Set(requestedParts).count == requestedParts.count,
+        guard requestedParts.count <= ResourceUploadTargetsRequest.maximumTargetBatch, Set(requestedParts).count == requestedParts.count,
               requestedParts.allSatisfy({ (1...count).contains($0) }) else { throw ResourceProviderError.preconditionFailed }
         var plans: [ResourceTransferPlan] = []
         for number in requestedParts.isEmpty ? Array(1...count) : requestedParts {

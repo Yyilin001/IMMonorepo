@@ -71,7 +71,7 @@ public struct ResourceTransferHeader: Equatable, Codable, Sendable {
 /// Codable 只用于传输边界，解码始终重复构造校验。目标来源允许列表、当前期限和能力协商
 /// 仍由服务端装配及客户端网络边界检查；此值不证明用户已获业务权限。
 public struct ResourceTransferPlan: Equatable, Codable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
     public let version: Int
     public let mode: ResourceTransferMode
     public let url: URL
@@ -83,6 +83,7 @@ public struct ResourceTransferPlan: Equatable, Codable, Sendable {
     public let byteRange: ResourceByteRange?
     public let partNumber: Int?
     public let checksum: ResourceChecksum?
+    public let blockManifest: ResourceBlockManifest?
     public let backgroundAuthorization: ResourceBackgroundAuthorization?
     public let backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization?
 
@@ -94,17 +95,18 @@ public struct ResourceTransferPlan: Equatable, Codable, Sendable {
                 formFileField: String? = nil, expiresAt: Date, expectedByteCount: Int64,
                 byteRange: ResourceByteRange? = nil, partNumber: Int? = nil,
                 checksum: ResourceChecksum? = nil, backgroundAuthorization: ResourceBackgroundAuthorization? = nil,
-                backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization? = nil) throws {
+                backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization? = nil,
+                blockManifest: ResourceBlockManifest? = nil) throws {
         try self.init(version: version, mode: mode, url: url, headers: headers, formFields: formFields,
                       formFileField: formFileField, expiresAtUnixMilliseconds: ResourceTime.milliseconds(expiresAt),
-                      expectedByteCount: expectedByteCount, byteRange: byteRange, partNumber: partNumber, checksum: checksum, backgroundAuthorization: backgroundAuthorization, backgroundDownloadAuthorization: backgroundDownloadAuthorization)
+                      expectedByteCount: expectedByteCount, byteRange: byteRange, partNumber: partNumber, checksum: checksum, backgroundAuthorization: backgroundAuthorization, backgroundDownloadAuthorization: backgroundDownloadAuthorization, blockManifest: blockManifest)
     }
 
     private init(version: Int, mode: ResourceTransferMode, url: URL,
                  headers: [ResourceTransferHeader], formFields: [String: String], formFileField: String?,
                  expiresAtUnixMilliseconds: Int64, expectedByteCount: Int64,
                  byteRange: ResourceByteRange?, partNumber: Int?, checksum: ResourceChecksum?, backgroundAuthorization: ResourceBackgroundAuthorization?,
-                 backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization?) throws {
+                 backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization?, blockManifest: ResourceBlockManifest?) throws {
         guard version == Self.currentVersion, url.scheme?.lowercased() == "https",
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.fragment == nil,
               url.absoluteString.utf8.count <= 8_192, expectedByteCount >= 0,
@@ -146,9 +148,23 @@ public struct ResourceTransferPlan: Equatable, Codable, Sendable {
                       expectedByteCount == bytes, checksum == hash else { throw ResourceValidationError.invalidTransferPlan }
             }
         }
+        if let manifest = blockManifest {
+            guard !mode.isUpload, checksum == manifest.checksum,
+                  byteRange.map(manifest.containsWholeBlocks) ?? (expectedByteCount == manifest.byteCount)
+            else { throw ResourceValidationError.invalidTransferPlan }
+        }
+        self.blockManifest = blockManifest
         if let grant = backgroundDownloadAuthorization {
-            guard backgroundAuthorization == nil, mode == .httpGet,
-                  expectedByteCount == grant.expectedByteCount, checksum == grant.checksum,
+            if let interval = grant.byteRange {
+                guard mode == .httpRangeGet, byteRange == interval,
+                      let manifest = blockManifest, manifest.digest == grant.manifestDigest,
+                      grant.expectedByteCount == manifest.byteCount
+                else { throw ResourceValidationError.invalidTransferPlan }
+            } else {
+                guard mode == .httpGet, expectedByteCount == grant.expectedByteCount
+                else { throw ResourceValidationError.invalidTransferPlan }
+            }
+            guard backgroundAuthorization == nil, checksum == grant.checksum,
                   expiresAtUnixMilliseconds == grant.expiresAtMilliseconds,
                   headers.allSatisfy({ $0.kind == .content && $0.name.lowercased() != "authorization" })
             else { throw ResourceValidationError.invalidTransferPlan }
@@ -176,7 +192,7 @@ public struct ResourceTransferPlan: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, mode, url, headers, formFields, formFileField, expiresAtUnixMilliseconds
-        case expectedByteCount, byteRange, partNumber, checksum, backgroundAuthorization, backgroundDownloadAuthorization
+        case expectedByteCount, byteRange, partNumber, checksum, backgroundAuthorization, backgroundDownloadAuthorization, blockManifest
     }
 
     public init(from decoder: any Decoder) throws {
@@ -188,6 +204,7 @@ public struct ResourceTransferPlan: Equatable, Codable, Sendable {
                       expectedByteCount: values.decode(Int64.self, forKey: .expectedByteCount),
                       byteRange: values.decodeIfPresent(ResourceByteRange.self, forKey: .byteRange),
                       partNumber: values.decodeIfPresent(Int.self, forKey: .partNumber), checksum: values.decodeIfPresent(ResourceChecksum.self, forKey: .checksum), backgroundAuthorization: values.decodeIfPresent(ResourceBackgroundAuthorization.self, forKey: .backgroundAuthorization),
-                      backgroundDownloadAuthorization: values.decodeIfPresent(ResourceBackgroundDownloadAuthorization.self, forKey: .backgroundDownloadAuthorization))
+                      backgroundDownloadAuthorization: values.decodeIfPresent(ResourceBackgroundDownloadAuthorization.self, forKey: .backgroundDownloadAuthorization),
+                      blockManifest: values.decodeIfPresent(ResourceBlockManifest.self, forKey: .blockManifest))
     }
 }

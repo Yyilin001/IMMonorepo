@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install native verification dependencies
-        run: apt-get update && apt-get install --yes --no-install-recommends ripgrep postgresql-client libpq-dev pkg-config protobuf-compiler python3 imagemagick ffmpeg openssl
+        run: apt-get update && apt-get install --yes --no-install-recommends ripgrep postgresql-client libpq-dev pkg-config protobuf-compiler python3 ffmpeg openssl
       - name: Run package tests
         env:
           # This job runs inside a Swift container and cannot launch sibling
@@ -64,7 +64,7 @@ jobs:
           bash ./scripts/run_swift_tests.sh --server-packages
       - name: Build Linux release products
         run: |
-          for product in IMAccountServerApp IMOperatorServerApp IMServerApp IMResourceImageWorker IMLocalGatewayProbe IMGatewayLoadGenerator; do
+          for product in IMAccountServerApp IMOperatorServerApp IMServerApp IMLocalGatewayProbe IMGatewayLoadGenerator; do
             swift build --disable-automatic-resolution --jobs 4 -c release --package-path IMServer --product "$product"
           done
       - name: Run PostgreSQL integration tests
@@ -150,6 +150,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      - name: Verify pinned MediaRangeCore sources
+        run: python3 scripts/sync_media_range_core.py && swift test --package-path IMClientKit/Vendor/MediaRangeCore
       # The full suite includes URLProtocol request copying and Apple backup metadata.
       - run: bash ./scripts/run_clientkit_native_tests.sh --disable-automatic-resolution --no-parallel
 

@@ -27,6 +27,29 @@ public struct ResourceClientPreviews: Equatable, Codable, Sendable {
         posterDimensions = poster
     }
 
+    public var isAvatar: Bool {
+        thumbnailDimensions.width == 128 && thumbnailDimensions.height == 128 &&
+            posterDimensions.width == 256 && posterDimensions.height == 256
+    }
+
+    /// Validate each rendition independently so a bad poster does not invalidate the thumbnail.
+    public static func accepts(_ bytes: Data, size: Int, original: ResourcePixelDimensions) -> Bool {
+        let isSmall = size == 128 || size == 320
+        guard bytes.count <= (isSmall ? maximumThumbnailBytes : maximumPosterBytes),
+              let dimensions = frame(in: bytes, limit: size) else { return false }
+        switch size {
+        case 128, 256:
+            return original.width == 256 && original.height == 256 &&
+                dimensions.width == size && dimensions.height == size
+        case 320, 1280:
+            let originalEdge = max(original.width, original.height)
+            let edge = max(dimensions.width, dimensions.height)
+            return edge <= originalEdge && (size == 320 || originalEdge <= 320 || edge > 320) &&
+                matchesAspect(dimensions, of: original)
+        default: return false
+        }
+    }
+
     public func matches(_ original: ResourcePixelDimensions) -> Bool {
         let originalEdge = max(original.width, original.height)
         let thumbnailEdge = max(thumbnailDimensions.width, thumbnailDimensions.height)
@@ -125,20 +148,60 @@ public struct ResourcePreviewManifest: Equatable, Codable, Sendable {
     }
 }
 
+/// The declaration binds both slots to the immutable original, while each
+/// submission carries at most one JPEG or one request for confirmation.
+public enum ResourcePreviewSlot: String, Codable, CaseIterable, Sendable {
+    case thumbnail, poster
+
+    public var maximumBytes: Int {
+        self == .thumbnail ? ResourceClientPreviews.maximumThumbnailBytes : ResourceClientPreviews.maximumPosterBytes
+    }
+}
+
+extension ResourceClientPreviews {
+    public subscript(slot: ResourcePreviewSlot) -> Data {
+        slot == .thumbnail ? thumbnailJPEG : posterJPEG
+    }
+}
+
+extension ResourcePreviewManifest {
+    public subscript(slot: ResourcePreviewSlot) -> Part {
+        slot == .thumbnail ? thumbnail : poster
+    }
+}
+
 public struct ResourcePreviewSubmission: Codable, Sendable {
     public let locator: ResourceUploadLocator
     public let generation: Int64
-    public let previews: ResourceClientPreviews?
+    public let slot: ResourcePreviewSlot
+    public let bytes: Data?
+    public let confirm: Bool
 
-    public init(session: ResourceUploadSession, previews: ResourceClientPreviews? = nil) {
-        locator = session.locator
-        generation = session.generation
-        self.previews = previews
+    public init(session: ResourceUploadSession, slot: ResourcePreviewSlot, bytes: Data? = nil, confirm: Bool = false) {
+        self.locator = session.locator
+        self.generation = session.generation
+        self.slot = slot
+        self.bytes = bytes
+        self.confirm = confirm
+    }
+
+    private enum CodingKeys: String, CodingKey { case locator, generation, slot, bytes, confirm }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        locator = try values.decode(ResourceUploadLocator.self, forKey: .locator)
+        generation = try values.decode(Int64.self, forKey: .generation)
+        slot = try values.decode(ResourcePreviewSlot.self, forKey: .slot)
+        bytes = try values.decodeIfPresent(Data.self, forKey: .bytes)
+        confirm = try values.decode(Bool.self, forKey: .confirm)
+        guard generation > 0 else { throw ResourceValidationError.invalidUploadRequest }
+        if let bytes, confirm || !(1...slot.maximumBytes).contains(bytes.count) {
+            throw ResourceValidationError.invalidUploadRequest
+        }
     }
 }
 
 public enum ResourcePreviewTargets: Codable, Sendable {
-    case direct(thumbnail: ResourceTransferPlan, poster: ResourceTransferPlan)
+    case direct(ResourceTransferPlan)
     case supply
     case stored
 }

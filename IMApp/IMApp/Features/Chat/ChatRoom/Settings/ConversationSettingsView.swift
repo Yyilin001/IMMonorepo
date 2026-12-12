@@ -8,6 +8,7 @@ struct ConversationSettingsView: View {
     let store: ConversationDetailStore
     var groupInvitationStore: GroupInvitationStore? = nil
     @Environment(\.userInteractionContext) private var context
+    @Environment(\.accountResourceLibrary) private var resourceLibrary
     @State private var avatarPageID = UUID()
     @State private var presentedSheet: PresentedSheet?
     @State private var isUpdating = false
@@ -36,9 +37,17 @@ struct ConversationSettingsView: View {
     var body: some View {
         Form {
             identitySection
-            if store.canSearchMessages {
+            if store.canSearchMessages || resourceLibrary != nil {
                 Section("聊天内容") {
-                    if let navigation = context?.navigation {
+                    if let resourceLibrary, let room = try? RoomID(store.roomID) {
+                        NavigationLink {
+                            AccountResourceDirectory(library: resourceLibrary, room: room)
+                        } label: {
+                            rowLabel("聊天文件", symbol: "folder", color: .blue)
+                        }
+                        .accessibilityIdentifier("im.chat-settings.files")
+                    }
+                    if store.canSearchMessages, let navigation = context?.navigation {
                         Button {
                             navigation.push(ConversationDetailDestination.chatSearch(roomID: store.roomID))
                         } label: {
@@ -53,7 +62,7 @@ struct ConversationSettingsView: View {
                         }
                         .buttonStyle(PlatformListRowButtonStyle())
                         .accessibilityIdentifier("im.message.search.current-room")
-                    } else {
+                    } else if store.canSearchMessages {
                         NavigationLink(value: ConversationDetailDestination.chatSearch(roomID: store.roomID)) {
                             rowLabel("搜索聊天记录", symbol: "magnifyingglass", color: .indigo)
                         }

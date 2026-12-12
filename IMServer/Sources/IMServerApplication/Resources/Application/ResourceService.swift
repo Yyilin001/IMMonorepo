@@ -41,24 +41,24 @@ public struct ResourceService: Sendable {
         return try .init(uploadModes: Self.sessionModes(transport), maximumBytes: limit,
             allowedUsages: supportsAvatars ? [.messageAttachment,.userAvatar,.groupAvatar] : [.messageAttachment],
             maximumParts: (transport as? any MultipartUploadTransport)?.maximumParts ?? 0, backgroundTransfer: transport is any BackgroundUploadTransport,
-            maximumImageBytes: maximumImageBytes.map { min($0, limit) })
+            maximumImageBytes: maximumImageBytes.map { min($0, limit) },
+            supportsRange: registry.storage(for: registry.defaultBinding) is any RangeDownloadStorage)
     }
     public func create(_ request: ResourceUploadRequest, actor: UserID, device: DeviceID) async throws -> ResourceUploadSession {
         guard request.clientPreviews == nil else { throw ResourceValidationError.invalidUploadRequest }
+        switch request.usage {
+        case .messageAttachment: break
+        case .groupAvatar, .userAvatar:
+            guard request.previewManifest != nil else { throw ResourceValidationError.invalidUploadRequest }
+        }
         let home = request.usage.home(actorUserID: actor)
         let store = try await resolve(home, request.usage, actor, device)
         let now = Date()
         let row = try await store.create(request: request, home: home, actor: actor, device: device,
             allocate: {
-                if !supportsAvatars {
-                    guard case .messageAttachment = request.usage else { throw ResourceProviderError.unsupportedCapability }
-                }
-                if request.contentType.hasPrefix("image/"), let maximumImageBytes {
-                    guard request.byteCount <= maximumImageBytes else { throw ResourceProviderError.unsupportedCapability }
-                }
-                guard let transport = transports[registry.defaultBinding],
-                      Self.sessionModes(transport).contains(where: request.clientModes.contains),
-                      request.byteCount <= min(maximumBytes, transport.capabilities.maximumBytes)
+                let policy = try capabilities()
+                guard let limit = policy.maximumUploadBytes(for: .init(request.usage), contentType: request.contentType),
+                      policy.uploadModes.contains(where: request.clientModes.contains), request.byteCount <= limit
                 else { throw ResourceProviderError.unsupportedCapability }
                 let placement = try allocate(registry.defaultBinding)
                 guard placement.binding == registry.defaultBinding else { throw ResourceProviderError.configurationInvalid }
@@ -78,32 +78,72 @@ public struct ResourceService: Sendable {
     public func previews(_ input: ResourcePreviewSubmission, actor: UserID, device: DeviceID) async throws -> ResourcePreviewTargets {
         let (store, row, request) = try await context(input.locator, actor: actor, device: device)
         let deadline = min(row.expiresAt, store.authorizationExpiresAt ?? row.expiresAt, Date().addingTimeInterval(120))
-        guard row.generation == input.generation, [.created, .uploading].contains(row.phase), deadline > Date(),
+        guard row.generation == input.generation, row.acceptsPreviews, deadline > Date(),
               let manifest = request.previewManifest, let dimensions = request.clientImageDimensions,
               let reservations = store as? any ResourcePreviewReserving
         else { throw ResourceProviderError.preconditionFailed }
         let storage = try registry.storage(for: row.placement.binding)
-        if let previews = input.previews {
-            guard !(storage is any DirectPreviewUploading), previews.matches(dimensions),
-                  try ResourcePreviewManifest(previews) == manifest else { throw ResourceProviderError.integrityMismatch }
-        } else if !(storage is any DirectPreviewUploading) { return .supply }
-
-        let outputs = try await reservations.reservePreviews(for: row, actor: uuid(actor), device: uuid(device), allocate: allocate)
-        guard let thumbnail = outputs[320], let poster = outputs[1280],
-              thumbnail.binding == row.placement.binding, poster.binding == row.placement.binding,
-              Set([thumbnail.placementID, poster.placementID, row.placement.placementID]).count == 3
+        let part = manifest[input.slot]
+        let size = input.slot.size(avatar: row.isAvatar)
+        if let bytes = input.bytes {
+            guard !input.confirm, !(storage is any DirectPreviewUploading) else { throw ResourceValidationError.invalidUploadRequest }
+            try ResourcePreviewWriter.validate(bytes, part: part, size: size, dimensions: dimensions)
+        }
+        let owner = try uuid(actor), client = try uuid(device)
+        func reserve(_ action: ResourcePreviewReservationAction) async throws -> ResourcePreviewReservation {
+            try await reservations.reservePreview(input.slot, action: action, for: row, actor: owner, device: client, allocate: allocate)
+        }
+        func replace(_ reference: StoredObjectReference) async throws -> StoredObjectReference {
+            // Retain the old key in the journal until the tombstone is durable.
+            try await storage.delete(reference)
+            guard case .vacant(let next) = try await reserve(.replaceFenced(reference)), next != reference
+            else { throw ResourceProviderError.preconditionFailed }
+            return next
+        }
+        let destination: StoredObjectReference
+        var verified: StoredObjectFacts?
+        switch try await reserve(.acquire) {
+        case .stored: return .stored
+        case .vacant(let reference): destination = reference
+        case .replacing(let old): destination = try await replace(old)
+        case .pending(let reference):
+            // A PUT or local write may have succeeded before its response was lost.
+            // Only a verified read can convert that unknown outcome into .stored.
+            do {
+                verified = try await ResourcePreviewWriter.readVerified(reference, part: part, size: size,
+                    dimensions: dimensions, storage: storage)
+                destination = reference
+            } catch ResourceProviderError.notFound {
+                destination = reference
+            } catch ResourceProviderError.integrityMismatch {
+                _ = try await reserve(.invalidate(reference))
+                destination = try await replace(reference)
+            }
+        }
+        guard destination.binding == row.placement.binding, destination.placementID != row.placement.placementID
         else { throw ResourceProviderError.configurationInvalid }
+        if verified == nil, let bytes = input.bytes {
+            verified = try await ResourcePreviewWriter.store(bytes, part: part, reference: destination, storage: storage)
+        }
         let result: ResourcePreviewTargets
-        if let direct = storage as? any DirectPreviewUploading {
-            result = .direct(
-                thumbnail: try await direct.previewPlan(thumbnail, part: manifest.thumbnail, expiresAt: deadline),
-                poster: try await direct.previewPlan(poster, part: manifest.poster, expiresAt: deadline))
-        } else if let previews = input.previews {
-            _ = try await ResourcePreviewWriter.storePreviews(previews, outputs: outputs, registry: registry)
+        if let verified {
+            try await reservations.publishImportedPreviews([input.slot.size(avatar: false): verified],
+                for: row, actor: owner, device: client)
             result = .stored
-        } else { throw ResourceProviderError.preconditionFailed }
+        } else if input.confirm {
+            // Missing or damaged bytes require a fresh plan, never a successful receipt.
+            throw ResourceProviderError.temporarilyUnavailable
+        } else if let direct = storage as? any DirectPreviewUploading {
+            let plan = try await direct.previewPlan(destination, part: part, expiresAt: deadline)
+            guard plan.mode == .httpPut, plan.expectedByteCount == part.byteCount, plan.checksum == part.checksum,
+                  plan.expiresAt <= deadline, plan.expiresAt > Date(), plan.backgroundAuthorization == nil
+            else { throw ResourceProviderError.integrityMismatch }
+            result = .direct(plan)
+        } else {
+            result = .supply
+        }
         let current = try await store.upload(session: row.sessionID, actor: uuid(actor), device: uuid(device))
-        guard current.generation == row.generation, [.created, .uploading].contains(current.phase), deadline > Date()
+        guard current.generation == row.generation, current.acceptsPreviews, deadline > Date()
         else { throw ResourceProviderError.preconditionFailed }
         return result
     }
@@ -154,6 +194,13 @@ public struct ResourceService: Sendable {
                   plan.expiresAt <= deadline, plan.byteRange == nil, plan.partNumber == nil else { throw ResourceProviderError.integrityMismatch }
             plans = [plan]
         }
+        if mode == .httpPartPut {
+            let numbers = Set(plans.compactMap(\.partNumber))
+            guard numbers.count == plans.count,
+                  input.partNumbers.isEmpty ? plans.count <= 1 : numbers.isSubset(of: input.partNumbers),
+                  plans.allSatisfy({ $0.byteRange.map { $0.upperBound < request.byteCount } == true })
+            else { throw ResourceProviderError.integrityMismatch }
+        }
         // Recheck after signing, including device/owner changes that occurred during adapter I/O.
         let current = try await store.upload(session: row.sessionID, actor: uuid(actor), device: uuid(device))
         try Task.checkCancellation()
@@ -163,6 +210,12 @@ public struct ResourceService: Sendable {
         return plans
     }
     public func finalize(_ input: ResourceUploadFinalizeRequest, actor: UserID, device: DeviceID) async throws -> ResourceUploadSession {
+        try await finalize(input, actor: actor, device: device, importedManifest: nil)
+    }
+
+    /// Only a held, authorized import can supply an index for a native copy.
+    func finalize(_ input: ResourceUploadFinalizeRequest, actor: UserID, device: DeviceID,
+                  importedManifest: ResourceBlockManifest?) async throws -> ResourceUploadSession {
         let locator = input.locator
         let (store, before, request) = try await context(locator, actor: actor, device: device)
         guard let selectedTransport = transports[before.placement.binding] else { throw ResourceProviderError.configurationInvalid }
@@ -202,7 +255,9 @@ public struct ResourceService: Sendable {
         guard facts.reference == claim.placement, facts.byteCount == request.byteCount, facts.sha256 == digest
         else { throw ResourceProviderError.integrityMismatch }
         let publisher = try await resolve(locator.home, request.usage, actor, device)
-        try await publisher.publishUpload(claim, facts: facts, actor: uuid(actor), device: uuid(device), now: Date())
+        let publication = try StoredObjectFacts(reference: facts.reference, byteCount: facts.byteCount,
+            sha256: facts.sha256, blockManifest: facts.blockManifest ?? importedManifest)
+        try await publisher.publishUpload(claim, facts: publication, actor: uuid(actor), device: uuid(device), now: Date())
         onUploadPublished?()
         // Publication atomically schedules durable staging cleanup. Its provider I/O
         // must not turn an already completed upload into a failed finalize response.
@@ -272,5 +327,20 @@ public struct ResourceService: Sendable {
     private func uuid<T>(_ identifier: Identifier<T>) throws -> UUID where T: IdentifierTag {
         guard let value = UUID(uuidString: identifier.rawValue) else { throw ResourceProviderError.configurationInvalid }
         return value
+    }
+}
+
+extension ResourceUploadSnapshot {
+    package var isAvatar: Bool {
+        if case .messageAttachment = request.usage { return false }
+        return true
+    }
+
+    var acceptsPreviews: Bool {
+        switch phase {
+        case .created, .uploading: mediaPhase == .pendingUpload
+        case .completed: !isAvatar && (mediaPhase == .scanning || mediaPhase == .available)
+        default: false
+        }
     }
 }

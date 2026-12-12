@@ -24,10 +24,8 @@ package struct ResourceMaintenanceStore: Sendable {
     }
 
     package func scanWorker(registry: ResourceStorageRegistry, scanner: any ResourceScanner,
-                            transformer: (any ResourceTransformer)?, mediaProbe: (any ResourceMediaProbing)?,
-                            allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference) throws -> MediaScanWorker {
-        let variants = ResourceVariantProcessor(database: database, registry: registry, transformer: transformer,
-            allocate: allocate)
+                            mediaProbe: (any ResourceMediaProbing)?) throws -> MediaScanWorker {
+        let variants = ResourceVariantProcessor(database: database, registry: registry)
         let provider = PlacementMediaScanner(database: database, registry: registry, scanner: scanner,
             variants: variants, mediaProbe: mediaProbe)
         return try MediaScanWorker(store: PostgresMediaScanStore(database: database), provider: provider,

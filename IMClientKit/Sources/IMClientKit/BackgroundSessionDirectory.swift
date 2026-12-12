@@ -34,7 +34,7 @@ package struct BackgroundSessionDirectory: Sendable {
     package static func production() throws -> Self {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .standardizedFileURL.resolvingSymlinksInPath()
-        let base = support.appending(path: "IMBackgroundTransfers")
+        let base = support.appending(path: AccountStorageRoots.backgroundName)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try SystemResourceFileProtectionWriter().apply(.untilFirstAuthentication, to: base)
         try LocalBackupExclusion.apply(to: base)

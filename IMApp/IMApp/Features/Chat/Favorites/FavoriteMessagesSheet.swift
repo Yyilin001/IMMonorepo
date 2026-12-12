@@ -129,6 +129,9 @@ private struct FavoriteDetail: View {
     let store: ConversationListStore
     @Environment(\.dismiss) private var dismiss
     @State private var opening: FavoriteAttachment?
+    @State private var export: FavoriteAttachment?
+    @State private var shareLease: ConversationMediaFileLease?
+    @State private var exportFailure: String?
     @State private var model = FavoriteDetailModel()
     @State private var confirmDelete = false
 
@@ -148,13 +151,28 @@ private struct FavoriteDetail: View {
             if !item.snapshot.attachments.isEmpty {
                 Section("附件") {
                     ForEach(item.snapshot.attachments, id: \.mediaID) { attachment in
-                        Button { opening = attachment } label: {
-                            Label(attachment.name, systemImage: "paperclip")
+                        HStack {
+                            Button { opening = attachment } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(attachment.name).lineLimit(2)
+                                        Text(ResourceDisplay.bytes(attachment.byteCount)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                } icon: {
+                                    Image(systemName: ResourceDisplay.symbol(MediaPresentation.kind(forContentType: attachment.contentType)))
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            Spacer()
+                            Button("分享原件", systemImage: "square.and.arrow.up") { export = attachment }
+                                .buttonStyle(.borderless)
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
-                        .buttonStyle(PlatformListRowButtonStyle())
-                        .disabled(item.state != .saved || opening != nil)
+                        .disabled(item.state != .saved || opening != nil || export != nil)
                     }
-                    if opening != nil { ProgressView("读取附件…") }
+                    if opening != nil || export != nil { ProgressView("正在读取附件") }
+                    if let exportFailure { Text(exportFailure).font(.footnote) }
 
                 }
             }
@@ -179,6 +197,25 @@ private struct FavoriteDetail: View {
                 try await store.favoriteFile(attachment, in: favoriteID)
             }
         }
+        .task(id: export) {
+            guard let export else { return }
+            defer { self.export = nil }
+            exportFailure = nil
+            do {
+                let value = try await store.favoriteFile(export, in: item.snapshot.id)
+                guard !Task.isCancelled, item.state == .saved else { await value.release(); return }
+                shareLease = value
+            } catch is CancellationError {} catch { exportFailure = ResourceFailure.message(error) }
+        }
+        .onChange(of: item.state) { _, state in
+            if state != .saved {
+                opening = nil
+                export = nil
+                shareLease = nil
+                Task { await model.closePreview() }
+            }
+        }
+        .sheet(item: $shareLease) { LocalMediaShareSheet(lease: $0) }
         .quickLookPreview(previewBinding)
     }
 

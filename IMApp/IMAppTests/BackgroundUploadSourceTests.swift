@@ -17,7 +17,7 @@ struct BackgroundUploadSourceTests {
         let fixture = try await OriginalResourceTestFixture(root: root.appending(path: "account"), protection: writer)
         let body = Data((0..<4096).map { UInt8($0 % 251) })
         let source = root.appending(path: "source.bin"); try body.write(to: source)
-        let selected = try await fixture.stager.stageImportedFile(at: source, purpose: .personalAvatar)
+        let selected = try await fixture.stager.stageImportedFile(at: source, purpose: .messageDraft(.init(uuid: UUID())))
         let use = try await fixture.stager.borrow(.selection(selected.localAssetID))
         let id = UUID(), session = UUID()
         let files = await fixture.resources.files
@@ -46,7 +46,7 @@ struct BackgroundUploadSourceTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = try await OriginalResourceTestFixture(root: root.appending(path: "account"))
         let body = Data(repeating: 4, count: 4096)
-        let asset = try await fixture.resources.importLocal(data: body, displayName: .init("source.bin"), contentType: .init("application/octet-stream"), purpose: .personalAvatar)
+        let asset = try await fixture.resources.importLocal(data: body, displayName: .init("source.bin"), contentType: .init("application/octet-stream"), purpose: .messageDraft(.init(uuid: UUID())))
         let use = try await fixture.stager.borrow(.selection(asset.id))
         let id = UUID(), session = UUID()
         let files = await fixture.resources.files

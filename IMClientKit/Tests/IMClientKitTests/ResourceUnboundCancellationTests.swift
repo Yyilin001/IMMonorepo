@@ -11,6 +11,11 @@ import Testing
 struct ResourceUnboundCancellationTests {
     @Test(arguments: [false, true]) func uploadCancellationUsesOriginalIdentityAndReleasesSourceOnlyAfterAuthority(completionWins: Bool) async throws {
         let f = try await Fixture(), upload = try await f.upload(), gate = UnboundUploadControl(completionWins: completionWins)
+        // A claimed create with a lost response must use the same operation
+        // to find its original session before cancellation can be confirmed.
+        let owner = UUID()
+        _ = try #require(try await f.store.claimResourceStep(id: upload.id, owner: owner, now: Date()))
+        try await f.store.failResourceStep(id: upload.id, owner: owner, code: "transport", retryAt: Date())
         let engine = ResourceTransferEngine(store: f.store, control: gate, executor: gate, resources: f.center)
         try await f.center.attachUploads(engine)
         let row = try #require(try await f.store.managedResourceTransfers(.init()).entries.first)
@@ -85,6 +90,8 @@ struct ResourceUnboundCancellationTests {
 
     @Test func repeatedCancellationDoesNotReopenBudgetOrShortenServerCooldown() async throws {
         let f = try await Fixture(), upload = try await f.upload(), owner = UUID()
+        _ = try #require(try await f.store.claimResourceStep(id: upload.id, owner: owner, now: Date()))
+        try await f.store.failResourceStep(id: upload.id, owner: owner, code: "transport", retryAt: Date())
         _ = try await f.store.requestResourceCancellation(id: upload.id)
         _ = try await f.store.claimResourceStep(id: upload.id, owner: owner, now: Date())
         try await f.store.failResourceStep(id: upload.id, owner: owner, code: "transport", retryAt: nil, serverRetryNotBefore: Date().addingTimeInterval(3600))

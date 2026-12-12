@@ -2439,14 +2439,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-106'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-106'::text))
+    schema_id text DEFAULT 'im-current-107'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-107'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-106');
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-107');
 
 CREATE TABLE im.special_account_message_audit (
     message_id uuid NOT NULL,
@@ -3716,6 +3716,7 @@ CREATE TABLE im.resource_catalog (
     pixel_width integer,
     pixel_height integer,
     duration_ms bigint CHECK(duration_ms BETWEEN 1 AND 2678400000),
+    block_manifest bytea CHECK(octet_length(block_manifest) BETWEEN 1 AND 32768),
     storage_purged_at timestamptz,
     CHECK ((pixel_width IS NULL AND pixel_height IS NULL) OR
            (pixel_width IS NOT NULL AND pixel_height IS NOT NULL AND pixel_width BETWEEN 1 AND 16384
@@ -3814,10 +3815,10 @@ CREATE TABLE im.resource_variants (
     reference_json jsonb NOT NULL,
     byte_count bigint,
     sha256 bytea,
-    state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','ready','deleted')),
+    state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','verified','ready','replacing','deleted')),
     created_at timestamptz NOT NULL,
     PRIMARY KEY(media_id,generation,recipe,recipe_version,size),
-    CHECK(state <> 'ready' OR (byte_count IS NOT NULL AND sha256 IS NOT NULL AND byte_count > 0 AND octet_length(sha256)=32))
+    CHECK(state NOT IN ('verified','ready') OR (byte_count IS NOT NULL AND sha256 IS NOT NULL AND byte_count > 0 AND octet_length(sha256)=32))
 );
 CREATE INDEX resource_variants_media_state_idx ON im.resource_variants(media_id,state);
 CREATE TABLE im.resource_imports (

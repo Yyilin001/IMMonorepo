@@ -11,6 +11,148 @@ import Synchronization
 
 @Suite("Account-owned background download lifecycle", .timeLimit(.minutes(1)))
 struct BackgroundDownloadCoordinatorTests {
+    @Test func backgroundGapsShareOriginalJobAndRetainVerifiedMiddleBlock() async throws {
+        let width = Int(ResourceBlockManifest.blockByteCount)
+        var payload = Data(repeating: 11, count: width)
+        payload.append(Data(repeating: 22, count: width))
+        payload.append(Data(repeating: 33, count: 107))
+        let f = try await Fixture(rangePayload: payload)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.index()
+        let manifest = try #require(f.target.blockManifest)
+        let key = manifest.checksum.value + ":" + String(manifest.byteCount)
+        let staging = try await f.files.reserveSharedMedia(identity: key, bytes: manifest.byteCount)
+        try VerifiedMediaRange(destination: staging.fileURL, manifest: manifest)
+            .commit(payload.subdata(in: width..<(2 * width)), range: Int64(width)..<Int64(2 * width))
+        try await f.files.releaseTransient(staging.id, discard: false)
+        let owner = try f.owner(), activity = Task { try await owner.run() }
+        try await f.center.attachBackgroundDownloads(owner)
+        let cache = try await f.center.downloadCache(using: .init(targetResolver: f.resolver, byteTransfer: URLSessionMediaByteTransfer()))
+        guard case .queued(.download(let jobID)) = try await f.center.prepareMessageDownload(mediaID: f.media, message: f.message)
+        else { throw ResourceStorageError.invalidRecord }
+        let request = Task { try await cache.download(.init(mediaID: f.media), message: f.message) }
+        let expected = [try ResourceByteRange(lowerBound: 0, upperBound: Int64(width - 1)),
+                        try ResourceByteRange(lowerBound: Int64(2 * width), upperBound: manifest.byteCount - 1)]
+        for (index, interval) in expected.enumerated() {
+            try await f.driver.waitForResume(index + 1)
+            let job = try #require(try await f.store.backgroundDownloads(accountID: f.account).first)
+            #expect(job.id == jobID && job.range?.interval == interval)
+            guard case .transferring(let task) = job.state else { throw ResourceStorageError.invalidRecord }
+            #expect(task.expectedByteCount == interval.byteCount && task.objectByteCount == manifest.byteCount)
+            #expect(task.range?.manifestDigest == manifest.digest)
+            try await f.driver.finish()
+        }
+        let file = try await request.value
+        let lease = try await file.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == payload)
+        await lease.release()
+        #expect(await f.driver.createCount == 2)
+        #expect(await f.resolver.ranges == expected)
+        #expect(try await f.store.backgroundDownloads(accountID: f.account).isEmpty)
+        let finished = try await f.store.managedResourceTransfers(.init(group: .finished))
+        #expect(finished.entries.map(\.id) == [.download(jobID)])
+        #expect(finished.entries.first?.confirmedBytes == manifest.byteCount)
+        #expect(try await f.files.snapshot().backgroundReservedBytes == 0)
+        #expect(try await f.files.snapshot().transferReservedBytes == 0)
+        await owner.close()
+        _ = await activity.result
+        await f.center.close()
+        try await f.store.close()
+    }
+
+    @Test(arguments: [false, true])
+    func nativeRangeCannotPublishAfterCancellationOrRevocation(cancel: Bool) async throws {
+        let payload = Data(repeating: 11, count: Int(ResourceBlockManifest.blockByteCount) + 53)
+        let f = try await Fixture(rangePayload: payload)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.index()
+        let owner = try f.owner(), activity = Task { try await owner.run() }
+        try await f.center.attachBackgroundDownloads(owner)
+        let cache = try await f.center.downloadCache(using: .init(targetResolver: f.resolver, byteTransfer: URLSessionMediaByteTransfer()))
+        let download = Task { try await cache.download(.init(mediaID: f.media), message: f.message) }
+        try await f.driver.waitForResume()
+        let job = try #require(try await f.store.backgroundDownloads(accountID: f.account).first)
+        #expect(job.range != nil)
+        if cancel {
+            try await f.center.cancelTransfer(.download(job.id))
+            await #expect(throws: CancellationError.self) { try await download.value }
+            try await f.waitForPhase(.download(job.id), .cancelled)
+            #expect(try await f.files.snapshot().transferReservedBytes == 0)
+        } else {
+            await f.resolver.deny()
+            try await f.driver.finish()
+            await #expect(throws: ClientMediaTransferError.authorizationDenied) { try await download.value }
+        }
+        #expect(try await f.store.backgroundDownloads(accountID: f.account).isEmpty)
+        #expect(try await f.files.snapshot().backgroundReservedBytes == 0)
+        #expect(try await cache.originalAvailability(.init(mediaID: f.media), message: f.message) == .missing)
+        await f.center.close()
+        _ = await activity.result
+        try await f.store.close()
+    }
+
+    @Test func coldOwnerReplaysOneNativeTailIntoPreviouslyVerifiedBlocks() async throws {
+        let width = Int(ResourceBlockManifest.blockByteCount)
+        var payload = Data(repeating: 17, count: width)
+        payload.append(Data(repeating: 31, count: 53))
+        let f = try await Fixture(rangePayload: payload)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await f.index()
+        let binding = try await f.store.boundInstallationBinding()
+        let manifest = try #require(f.target.blockManifest)
+        let key = manifest.checksum.value + ":" + String(manifest.byteCount)
+        let writer = UUID(), mapping = UUID(), generation = UUID()
+        let journal = await f.store.resourceFileJournal()
+        let jobID = try journal.beginForegroundDownload(identity: key, mediaID: f.media, message: f.message,
+            bytes: manifest.byteCount, checksum: manifest.checksum, owner: writer)
+        let staging = try await f.files.reserveSharedMedia(identity: key, bytes: manifest.byteCount)
+        try VerifiedMediaRange(destination: staging.fileURL, manifest: manifest)
+            .commit(payload.subdata(in: 0..<width), range: 0..<Int64(width))
+        let interval = try ResourceByteRange(lowerBound: Int64(width), upperBound: manifest.byteCount - 1)
+        let target = try await f.resolver.resolveRangeTarget(mediaID: f.media, message: f.message,
+            range: interval, generation: generation, manifest: manifest)
+        try await f.store.handOffBackgroundRange(id: jobID, owner: writer, accountID: f.account, target: target)
+        let reservation = try await f.files.reserveBackgroundDownload(mapping: mapping, session: f.session, target: target)
+        let identifier = try await f.driver.create(target: target, mappingID: mapping)
+        let grant = try #require(target.backgroundDownloadAuthorization)
+        let task = try BackgroundDownloadTask(id: mapping, sessionID: f.session, identifier: identifier, grantID: grant.id,
+            expectedByteCount: interval.byteCount, checksum: manifest.checksum,
+            originDigest: #require(BackgroundResultInbox.originDigest(target.url)), expiresAtMilliseconds: grant.expiresAtMilliseconds,
+            range: BackgroundRangeRequest(grant), objectByteCount: manifest.byteCount)
+        try await f.store.installBackgroundDownloadTask(id: jobID, task: task, accountID: f.account)
+        try await f.files.installBackgroundDownload(reservation, task: task)
+        try await f.driver.resume(identifier)
+        try await f.files.releaseTransient(staging.id, discard: false)
+        try await f.files.releaseTransient(reservation.id, discard: false)
+        await f.center.close()
+        try await f.store.close()
+        // The OS can finish before a new account runtime is installed.
+        try await f.driver.finish()
+
+        let store = try GRDBLocalSyncStore(databaseURL: f.root.appendingPathComponent("db.sqlite"),
+            installationBinding: binding, userID: f.account)
+        let center = try await ResourceCenter.make(scope: f.scope, store: store)
+        let files = await center.files
+        let coordinator = try BackgroundDownloadCoordinator(sessionID: f.session, accountID: f.account, store: store,
+            scheduler: f.scheduler, resolver: f.resolver, driver: f.driver, files: files, root: files.backgroundDirectory)
+        let activity = Task { try await coordinator.run() }
+        try await center.attachBackgroundDownloads(coordinator)
+        let cache = try await center.downloadCache(using: .init(targetResolver: f.resolver, byteTransfer: URLSessionMediaByteTransfer()))
+        let recovered = try await cache.download(.init(mediaID: f.media), message: f.message)
+        let lease = try await recovered.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == payload)
+        await lease.release()
+        #expect(await f.driver.createCount == 1)
+        #expect(await f.resolver.ranges == [interval])
+        #expect(try await store.managedResourceTransfers(.init(group: .finished)).entries.map(\.id) == [.download(jobID)])
+        #expect(try await files.snapshot().backgroundReservedBytes == 0)
+        #expect(try await files.snapshot().transferReservedBytes == 0)
+        await coordinator.close()
+        _ = await activity.result
+        await center.close()
+        try await store.close()
+    }
+
     @Test func coldOwnerAdoptsOnlyExactInstalledDownloadAndReadsItsExistingCounters() async throws {
         let f = try await Fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -684,17 +826,23 @@ struct BackgroundDownloadCoordinatorTests {
         let files: ResourceFileStore
         let center: ResourceCenter, scope: AccountStorageScope
         init(autoDrain: Bool = true, lifetime: TimeInterval = 60, holdCreate: Bool = false,
-             schedulerConfiguration: AccountWorkScheduler.Configuration = .init(byteTransferLimit: 1)) async throws {
+             schedulerConfiguration: AccountWorkScheduler.Configuration = .init(byteTransferLimit: 1),
+             rangePayload: Data? = nil) async throws {
             root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             session = UUID(); account = .init(uuid: UUID()); media = .init(uuid: UUID())
             message = .init(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
             store = try .init(databaseURL: root.appendingPathComponent("db.sqlite"), installationBinding: .init(value: UUID()), userID: account)
             scheduler = .init(configuration: schedulerConfiguration)
             let now = Date(), expiry = now.addingTimeInterval(lifetime)
-            let digest = try ResourceChecksum(value: SHA256.hash(data: Self.bytes).map { String(format: "%02x", $0) }.joined())
+            let payload = rangePayload ?? Self.bytes
+            let digest = try ResourceChecksum(value: SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined())
+            var hash = ResourceBlockHasher()
+            try hash.update(payload)
+            let manifest = try rangePayload.map { _ in try hash.manifest(verifiedChecksum: digest) }
             target = try .init(downloadPlan: .init(mode: .httpGet, url: URL(string: "https://objects.invalid/download?cap=private")!,
-                expiresAt: expiry, expectedByteCount: Int64(Self.bytes.count), checksum: digest,
-                backgroundDownloadAuthorization: .init(id: UUID(), expectedByteCount: Int64(Self.bytes.count), checksum: digest, issuedAt: now, expiresAt: expiry)))
+                expiresAt: expiry, expectedByteCount: Int64(payload.count), checksum: digest,
+                backgroundDownloadAuthorization: .init(id: UUID(), expectedByteCount: Int64(payload.count), checksum: digest,
+                    issuedAt: now, expiresAt: expiry), blockManifest: manifest))
             scope = AccountStorageScope(incarnation: UUID(), accountID: account,
                 directory: root.appending(path: "account"), cacheDirectory: root.appending(path: "cache"))
             center = try await .make(scope: scope, store: store)
@@ -702,7 +850,7 @@ struct BackgroundDownloadCoordinatorTests {
             inbox = try .init(root: scope.backgroundDirectory.appendingPathComponent("downloads"), sessionID: session)
             resolver = .init(target: target)
             let boundStore = store, boundAccount = account, boundMedia = media
-            driver = .init(inbox: inbox, byteInbox: .init(root: scope.backgroundDirectory, sessionID: session), autoDrain: autoDrain, bytes: Self.bytes, holdCreate: holdCreate) { id, task in
+            driver = .init(inbox: inbox, byteInbox: .init(root: scope.backgroundDirectory, sessionID: session), autoDrain: autoDrain, bytes: payload, holdCreate: holdCreate) { id, task in
                 guard let job = try? await boundStore.backgroundDownloads(accountID: boundAccount).first(where: {
                     if case .transferring(let value) = $0.state { return value.id == id && value.identifier == task }; return false
                 }) else { return false }
@@ -756,6 +904,18 @@ private actor DownloadResolver: ClientMediaDownloadTargetResolver {
     var calls = 0, allowed = true
     var denied: Set<MediaID> = []
     var replacement: ClientMediaTransferTarget?
+    var ranges: [ResourceByteRange] = []
+    func resolveRangeTarget(mediaID: MediaID, message: MediaMessageLocation?, range: ResourceByteRange,
+                            generation: UUID, manifest: ResourceBlockManifest) async throws -> ClientMediaTransferTarget {
+        guard let initial = target.backgroundDownloadAuthorization else { throw ClientMediaTransferError.invalidTarget }
+        ranges.append(range)
+        let grant = try ResourceBackgroundDownloadAuthorization(id: UUID(), expectedByteCount: initial.expectedByteCount,
+            checksum: initial.checksum, issuedAt: Date(), expiresAt: target.expiresAt, byteRange: range,
+            requestGeneration: generation, manifestDigest: manifest.digest)
+        return try ClientMediaTransferTarget(downloadPlan: .init(mode: .httpRangeGet, url: target.url,
+            expiresAt: target.expiresAt, expectedByteCount: range.byteCount, byteRange: range, checksum: initial.checksum,
+            backgroundDownloadAuthorization: grant, blockManifest: manifest))
+    }
     private var holdNext = false, holding = false
     private var held: CheckedContinuation<Void, Never>?
     func replace(_ target: ClientMediaTransferTarget) { replacement = target }
@@ -873,10 +1033,14 @@ private actor DownloadDriver: BackgroundDownloadSessionDriving, BackgroundProtec
         for task in tasks {
             let id = try #require(task.mappingID)
             let file = inbox.directory.appendingPathComponent("provider-\(UUID())")
-            try bytes.write(to: file)
-            try byteInbox.receive(file, mapping: id, identifier: task.identifier, origin: origin)
-            try inbox.write(.init(mappingID: id, taskIdentifier: task.identifier, statusCode: 200, errorCode: nil, sentBytes: 0,
-                originDigest: origin, receivedBytes: Int64(bytes.count)))
+            let range = try byteInbox.permit(id).grant.byteRange
+            let data = range.map { bytes.subdata(in: Int($0.lowerBound)..<Int($0.upperBound + 1)) } ?? bytes
+            let status = range == nil ? 200 : 206
+            try data.write(to: file)
+            try byteInbox.receive(file, mapping: id, identifier: task.identifier, origin: origin, status: status,
+                contentRange: range.map { "bytes \($0.lowerBound)-\($0.upperBound)/\(bytes.count)" })
+            try inbox.write(.init(mappingID: id, taskIdentifier: task.identifier, statusCode: status, errorCode: nil, sentBytes: 0,
+                originDigest: origin, receivedBytes: Int64(data.count)))
         }
         await wake()
     }

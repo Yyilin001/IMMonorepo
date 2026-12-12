@@ -38,7 +38,12 @@ public struct VaporMediaEdgeRoutes: Sendable {
                     rawMediaID: rawMediaID,
                     rawRoomID: request.query[String.self, at: "room_id"],
                     rawMessageID: request.query[String.self, at: "message_id"],
-                    rawImageSize: request.query[String.self, at: "image_size"]
+                    rawImageSize: request.query[String.self, at: "image_size"],
+                    rawFavoriteID: request.query[String.self, at: "favorite_id"],
+                    rangeStart: request.query[String.self, at: "range_start"],
+                    rangeEnd: request.query[String.self, at: "range_end"],
+                    rangeGeneration: request.query[String.self, at: "range_generation"],
+                    manifestDigest: request.query[String.self, at: "manifest_digest"]
                 )
             } catch let error as MediaEdgeHTTPHandlerError {
                 switch error {
@@ -47,6 +52,14 @@ public struct VaporMediaEdgeRoutes: Sendable {
                 case .invalidProviderTarget, .messageOwnerUnavailable:
                     throw Abort(.serviceUnavailable)
                 }
+            } catch ResourceProviderError.preconditionFailed {
+                throw Abort(.preconditionFailed)
+            } catch ResourceProviderError.unsupportedCapability {
+                throw Abort(.unprocessableContent)
+            } catch ResourceProviderError.notFound {
+                throw Abort(.notFound)
+            } catch ResourceProviderError.throttled(let delay) {
+                throw Abort(.tooManyRequests, headers: [.retryAfter: String(Int(min(900, max(1, delay.isFinite ? delay.rounded(.up) : 1))))])
             } catch is MediaStoreError {
                 // 不要区分对象不存在与已认证调用方不再有权访问该对象。
                 throw Abort(.notFound)

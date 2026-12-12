@@ -21,14 +21,15 @@ final class FavoriteDetailModel {
     ) async {
         do {
             let file = try await load(attachment, favoriteID)
-            try Task.checkCancellation()
+            guard !Task.isCancelled else { await file.release(); return }
             await closePreview()
+            guard !Task.isCancelled else { await file.release(); return }
             lease = file
             previewURL = file.fileURL
             feedback = nil
         } catch is CancellationError {
         } catch {
-            feedback = "无法读取附件，请稍后重试。"
+            feedback = ResourceFailure.message(error)
         }
     }
 

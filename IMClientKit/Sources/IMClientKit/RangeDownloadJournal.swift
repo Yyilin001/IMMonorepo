@@ -5,7 +5,7 @@ import FoundationNetworking
 import Crypto
 
 public enum RangeDownloadError: Error, Equatable, Sendable {
-    case invalidRange, versionChanged, invalidJournal, responseTooLarge
+    case invalidRange, versionChanged, invalidJournal, responseTooLarge, rangeUnsupported
 }
 
 /// No provider URL, headers or authorization is persisted.

@@ -155,6 +155,7 @@ struct AccountHomeView: View {
     let openPrivacy: () -> Void
     let openSecurity: () -> Void
     let openFavorites: () -> Void
+    let openResources: () -> Void
     let openSettings: () -> Void
 
     private var profileHeader: some View {
@@ -199,6 +200,12 @@ struct AccountHomeView: View {
                     .buttonStyle(PlatformListRowButtonStyle())
                     .listRowBackground(selectedRoute == .favorites ? VisualStyle.accent.opacity(0.14) : nil)
                     .accessibilityIdentifier("im.message.favorites")
+                    Button(action: openResources) {
+                        SettingsLabel(title: "文件与存储", symbol: "folder", tint: .blue)
+                    }
+                    .buttonStyle(PlatformListRowButtonStyle())
+                    .listRowBackground(selectedRoute == .resources ? VisualStyle.accent.opacity(0.14) : nil)
+                    .accessibilityIdentifier("im.resources.open")
                 }
                 Section("账号与隐私") {
                     Button(action: openPrivacy) {

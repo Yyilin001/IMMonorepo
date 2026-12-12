@@ -404,7 +404,6 @@ private struct GroupManagementBoundary: GroupAvatarManaging, ConversationAttachm
     func pending(roomID: RoomID) -> [GroupAvatarIntent] { [] }
     func pendingIntent(roomID: RoomID, operationID: GroupAvatarOperationID) -> GroupAvatarIntent? { nil }
     func change(roomID: RoomID, expectedRevision: UInt64, image: StagedConversationAttachment?) throws { throw CancellationError() }
-    func changeUsingResource(roomID: RoomID, expectedRevision: UInt64, selection: AvatarResourceSelection) throws { throw CancellationError() }
     func act(roomID: RoomID, operationID: GroupAvatarOperationID, action: GroupAvatarManagementAction) throws { throw CancellationError() }
     func stageNormalizedPhoto(_ photo: NormalizedPhoto, purpose: LocalResourceAssetPurpose) throws -> StagedConversationAttachment { throw CancellationError() }
     func stageImportedFile(at sourceURL: URL, purpose: LocalResourceAssetPurpose) throws -> StagedConversationAttachment { throw CancellationError() }

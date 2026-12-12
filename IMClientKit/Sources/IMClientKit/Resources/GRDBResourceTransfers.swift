@@ -84,6 +84,17 @@ extension GRDBLocalSyncStore {
             guard !overflow, sum <= job.request.byteCount else { throw ResourceJournalError.invalidRecord }
             confirmed = sum
         }
+        if let session = job.session, job.stage == .transferring || job.stage == .paused {
+            let known = Set(session.confirmedParts.map(\.number))
+            let local = try Row.fetchAll(db, sql: """
+                SELECT part_number,byte_count FROM resource_upload_part_receipts WHERE job_id=? AND generation=?
+                """, arguments: [id.uuidString, session.generation])
+            for row in local where !known.contains(row["part_number"] as Int) {
+                let bytes: Int64 = row["byte_count"]
+                guard bytes <= job.request.byteCount - confirmed else { throw ResourceJournalError.invalidRecord }
+                confirmed += bytes
+            }
+        }
         let purpose: ResourceTransferPurpose
         switch job.request.usage { case .messageAttachment: purpose = .attachment; case .userAvatar: purpose = .personalAvatar; case .groupAvatar: purpose = .groupAvatar }
         let retryable = job.stage == .paused && job.needsAttention && job.control == .run && !job.cancellationRequested && !busy

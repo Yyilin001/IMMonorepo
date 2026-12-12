@@ -1,5 +1,28 @@
 # 资源系统实施进度与验收缺口
 
+## 2026-12-12 联合改造
+
+本轮采用协议 59、资源能力 3、传输计划 2 和 PostgreSQL 基线 107。原生客户端在独立的 `accounts-v59` 目录创建 GRDB 库和文件缓存，系统回调索引使用 `IMBackgroundTransfers-v59`。各端按同一合同切换，旧库和在途任务不自动迁入。本节记录相对[联合改造方案](resource-system-redesign.md)的选择。下文有日期的早期记录保留对应阶段的结论。
+
+| 场景 | 实现与验证入口 |
+| --- | --- |
+| 内核依赖 | HttpProxy 根包导出代理和独立的 [MediaRangeCore](../../IMClientKit/Vendor/MediaRangeCore/Sources/MediaRangeCore/RangeCoordinator.swift)。IM 只构建内核源码快照。修改上游后先跑两个产品的测试和接口检查，再执行 `python3 scripts/sync_media_range_core.py --update`、`python3 scripts/sync_media_range_core.py --compare`。无上游工作区的 CI 直接核对清单并运行快照测试。 |
+| 分块与授权 | 服务端复用原件完整性校验的字节流生成 [1 MiB 分块清单](../../IMCore/Sources/IMCore/ResourceBlockManifest.swift)。512 MiB 的上限对应至多 16 KiB 原始块摘要，随短期读计划返回。消息不携带清单，客户端不另传摘要文件。前台用对象计划按块读取。系统接管某个区间时必须取得独立的精确区间授权。 |
+| 播放和下载 | [读取适配器](../../IMClientKit/Sources/IMClientKit/VerifiedMediaRange.swift)校验区间与每块摘要并持久化覆盖。[播放会话](../../IMClientKit/Sources/IMClientKit/ResourcePlaybackSession.swift)在消费前重新核对授权，任务取消时释放自己的读者。无可信清单时仅在完整校验后使用。整件下载的连续前缀不能作为可播放区间。 |
+| 发送和撤销 | 普通消息原件就绪后可发送。缩略图与大预览按上传任务和档位[独立调度](../../IMClientKit/Sources/IMClientKit/ResourcePreviewWork.swift)，每档最多五次，迟到结果按尝试次数过滤。头像等两档确认才可切换。未发起的上传在本机取消，已认领且结果未知的创建按原操作 ID 核对。 |
+| 查看和存储 | 在聊天中先查看预览，用户明确请求原件后才取原图。大图和动图原件交给系统 Quick Look。文件与存储按账号显示目录、传输和占用，资源表及其索引的页占用可单独计量。无法读取统计时显示未知。 |
+
+[区间回归](../../IMClientKit/Tests/IMClientKitTests/RangeDownloadTests.swift)使用可记录请求的传输替身和实际文件系统。在 50 MiB 样本上读完头 8 MiB 和尾 4 MiB，重建传输对象并换签后只请求中间 38 MiB。全文校验后再调用下载，正文请求数不变。此结果验证了请求范围与数据完整性。首帧、弱网、真机锁屏和强退恢复、真实 OSS 与扫描服务仍需在相应环境验收。
+
+### 本轮验证范围
+
+- HttpProxy 在普通模式与 `SWIFTNIO_STRICT=1` 下分别运行代理 118 项、内核 5 项。两份公开接口快照、源码边界、DocC 和示例 App 的 8 项模拟器测试均通过。IM 中的内核快照已和上游工作区逐文件对照。
+- IMCore 211 项通过。IMServer 使用 12 个一次性 PostgreSQL 库执行资源相关套件，127 项中 125 项通过，真实 OSS 和扫描引擎两项按环境开关跳过。
+- IMClientKit 全量串行运行 1,619 项，27 项跳过。后续按变更补验资源与范围、索引与关闭、账号隔离与上传合同，各轮相互重叠。资源与范围一轮共 402 项，16 项需要现场服务或独立磁盘环境。已执行用例均通过。
+- iOS 使用签名模拟器运行 IMAppTests。专项 UI 测试覆盖音频播放前后台切换、播放和系统分享期间的文件保留与关闭、头像操作中断后重启恢复。尚未开展真实设备的大图峰值内存、无障碍全流程和不同网络下的延迟分位数验收。
+
+## 早期实施记录
+
 资源主体记录：2026-09-27；作者分发状态更新：2026-10-31。本阶段实现基于 `9ba7264c`，随资源系统代码一并提交。状态：实施中，尚未满足完整资源系统的交付条件，也没有生产容量批准。
 
 完整范围仍以[资源系统实施方案](resource-system-design.md)为准。下面区分运行时已经接入的路径、实际测试证据和仍需完成的工作；不能把本地适配器通过解释为任意运营商已经通过验收。

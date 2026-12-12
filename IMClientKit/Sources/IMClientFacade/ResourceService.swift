@@ -70,21 +70,19 @@ public final class ResourceService: Sendable {
     }
     public func runSendPreparation() async throws {
         try await lifetime.run { [self] in
-            try await store.runResourcePreparation {
-                try await self.handoffPreparedSends()
-                try await self.uploads.releaseFinishedSources()
+            try await withThrowingTaskGroup(of: Void.self) { tasks in
+                tasks.addTask { try await self.store.runResourcePreparation(.handoff) { try await self.handoffPreparedSends() } }
+                tasks.addTask { try await self.store.runResourcePreparation(.release) { try await self.uploads.releaseFinishedSources() } }
+                defer { tasks.cancelAll() }
+                _ = try await tasks.next()
             }
         }
     }
     public func cancelSend(_ id: UUID) async throws {
-        try await lifetime.run { [store, uploads] in
-            if let intent = try await store.preparingSendIntent(id: id) {
-                try await store.cancelSendIntent(id)
-                for job in intent.attachmentJobIDs {
-                    try Task.checkCancellation()
-                    if try await store.resourceImport(id: job) != nil { try await store.requestImportCancellation(id: job) }
-                    else { try await uploads.cancel(id: job) }
-                }
+        try await lifetime.runDurableWrite { [store, uploads] in
+            if try await store.preparingSendIntent(id: id) != nil {
+                let cancelledUploads = try await store.cancelSendIntent(id)
+                for job in cancelledUploads { try await uploads.cancel(id: job) }
             } else {
                 try await store.abandonProvenUnsentSendIntent(id)
             }

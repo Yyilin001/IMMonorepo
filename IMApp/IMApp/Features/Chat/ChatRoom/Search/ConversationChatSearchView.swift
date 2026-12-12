@@ -274,6 +274,8 @@ private struct ConversationChatSearchContent: View {
     @Bindable var searchStore: ConversationSearchStore
     let onSelectMessage: (MessageSearchHit) -> Void
 
+    @Environment(\.accountResourceLibrary) private var library
+    @State private var selectedResource: ChatSearchVisualMediaItem?
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var profilePageID = UUID()
     @State private var isShowingSenderPicker = false
@@ -323,6 +325,27 @@ private struct ConversationChatSearchContent: View {
         }
         .task(id: searchTaskKey) {
             await searchStore.searchIfNeeded(debounce: !searchStore.query.isEmpty)
+        }
+        .sheet(item: $selectedResource) { selected in
+            if let library {
+                NavigationStack {
+                    AccountResourceDetail(library: library,
+                        key: .init(home: .room(selected.hit.roomID), mediaID: selected.presentation.mediaID),
+                        preferredSource: .init(roomID: selected.hit.roomID, messageID: selected.hit.messageID),
+                        openOnAppear: selected.presentation.kind != .image && selected.presentation.kind != .animatedImage)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { selectedResource = nil }
+                            }
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("定位到消息") {
+                                    selectedResource = nil
+                                    onSelectMessage(selected.hit)
+                                }
+                            }
+                        }
+                }
+            }
         }
         .sheet(isPresented: $isShowingSenderPicker) {
             ChatSearchSenderPickerSheet(
@@ -601,7 +624,7 @@ private struct ConversationChatSearchContent: View {
                             LazyVGrid(columns: columns, spacing: 3) {
                                 ForEach(section.items) { item in
                                     Button {
-                                        onSelectMessage(item.hit)
+                                        open(item)
                                     } label: {
                                         ChatSearchMediaGridTile(
                                             item: item,
@@ -611,7 +634,7 @@ private struct ConversationChatSearchContent: View {
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(item.presentation.kind == .video ? "视频消息" : "图片消息")
-                                    .accessibilityHint("定位到聊天中的这条消息")
+                                    .accessibilityHint("打开附件，长按可定位到消息")
                                     .accessibilityIdentifier("im.message.search.result.\(item.hit.messageID.rawValue)")
                                     .contextMenu {
                                         Button("定位到聊天位置", systemImage: "arrow.uturn.left") {
@@ -690,22 +713,45 @@ private struct ConversationChatSearchContent: View {
         return "共找到 \(countText) 条记录"
     }
 
+    private func open(_ item: ChatSearchVisualMediaItem) {
+        guard library != nil else { onSelectMessage(item.hit); return }
+        selectedResource = item
+    }
+
+    private func matchingAttachments(_ hit: MessageSearchHit) -> [ChatSearchVisualMediaItem] {
+        hit.mediaPresentations.enumerated().compactMap { index, item in
+            if !hit.matchedAttachmentIDs.isEmpty && !hit.matchedAttachmentIDs.contains(item.mediaID) { return nil }
+            switch activeCategory {
+            case .file: guard item.kind == .file else { return nil }
+            case .audio: guard item.kind == .audio else { return nil }
+            case .visualMedia: guard [.image, .animatedImage, .video].contains(item.kind) else { return nil }
+            case .all: guard hit.text.isEmpty || !hit.matchedAttachmentIDs.isEmpty else { return nil }
+            case .link: return nil
+            }
+            return ChatSearchVisualMediaItem(hit: hit, presentation: item, index: index)
+        }
+    }
+
     @ViewBuilder
     private func resultRow(for hit: MessageSearchHit) -> some View {
         let key = authorKey(for: hit)
         let isOutgoing = hit.senderUserID == searchStore.currentActorUserID
 
         Group {
-            switch activeCategory {
-            case .file:
-                ChatSearchFileRow(
-                    hit: hit,
-                    authorKey: key,
-                    isOutgoing: isOutgoing,
-                    secondaryText: secondaryText,
-                    onTap: { onSelectMessage(hit) }
-                )
-            case .link:
+            let attachments = matchingAttachments(hit)
+            if !attachments.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(attachments) { item in
+                        if item.presentation.kind == .audio {
+                            ChatSearchAudioRow(hit: hit, authorKey: key, isOutgoing: isOutgoing,
+                                secondaryText: secondaryText, audioPresentation: item.presentation, onTap: { open(item) })
+                        } else {
+                            ChatSearchFileRow(hit: hit, authorKey: key, isOutgoing: isOutgoing,
+                                secondaryText: secondaryText, filePresentation: item.presentation, onTap: { open(item) })
+                        }
+                    }
+                }
+            } else if activeCategory == .link {
                 ChatSearchLinkRow(
                     hit: hit,
                     authorKey: key,
@@ -713,15 +759,7 @@ private struct ConversationChatSearchContent: View {
                     secondaryText: secondaryText,
                     onTap: { onSelectMessage(hit) }
                 )
-            case .audio:
-                ChatSearchAudioRow(
-                    hit: hit,
-                    authorKey: key,
-                    isOutgoing: isOutgoing,
-                    secondaryText: secondaryText,
-                    onTap: { onSelectMessage(hit) }
-                )
-            case .all, .visualMedia:
+            } else {
                 Button {
                     onSelectMessage(hit)
                 } label: {
@@ -960,11 +998,8 @@ private struct ChatSearchFileRow: View {
     let authorKey: ProfileViewLookupKey?
     let isOutgoing: Bool
     let secondaryText: Color
+    let filePresentation: MediaPresentation?
     let onTap: () -> Void
-
-    private var filePresentation: MediaPresentation? {
-        hit.mediaPresentations.first(where: { $0.kind == .file }) ?? hit.mediaPresentations.first
-    }
 
     var body: some View {
         Button(action: onTap) {
@@ -1105,11 +1140,8 @@ private struct ChatSearchAudioRow: View {
     let authorKey: ProfileViewLookupKey?
     let isOutgoing: Bool
     let secondaryText: Color
+    let audioPresentation: MediaPresentation?
     let onTap: () -> Void
-
-    private var audioPresentation: MediaPresentation? {
-        hit.mediaPresentations.first(where: { $0.kind == .audio }) ?? hit.mediaPresentations.first
-    }
 
     var body: some View {
         Button(action: onTap) {

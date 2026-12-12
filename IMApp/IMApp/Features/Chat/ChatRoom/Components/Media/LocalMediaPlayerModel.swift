@@ -1,4 +1,5 @@
 import AVFoundation
+import IMClientKit
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -17,6 +18,13 @@ final class LocalMediaPlayerModel {
 
     private(set) var player: AVPlayer?
     private(set) var isPlaying = false
+    private(set) var buffering = false
+    private(set) var failed = false
+    @ObservationIgnored private var loader: MediaAssetLoader?
+    @ObservationIgnored private var accessTask: Task<Void, Never>?
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var resumePlaying = false
+    @ObservationIgnored private var suspended = false
 
     @ObservationIgnored
     private var lease: ConversationMediaFileLease?
@@ -40,7 +48,7 @@ final class LocalMediaPlayerModel {
             }
             stop()
             self.lease = lease
-            player = AVPlayer(url: lease.fileURL)
+            install(AVPlayer(url: lease.fileURL))
             return .ready
         } catch is CancellationError {
             return .cancelled
@@ -51,20 +59,77 @@ final class LocalMediaPlayerModel {
         }
     }
 
+    func prepareStream(_ session: ResourcePlaybackSession, contentType: String) async -> PrepareOutcome {
+        do {
+            try Task.checkCancellation()
+            let source = try MediaAssetLoader(session: session, contentType: contentType)
+            stop()
+            loader = source
+            let item = AVPlayerItem(asset: source.asset)
+            item.preferredForwardBufferDuration = 6
+            install(AVPlayer(playerItem: item))
+            accessTask = Task { [weak self] in
+                for await _ in session.invalidated {
+                    guard !Task.isCancelled else { return }
+                    self?.stop()
+                    self?.failed = true
+                }
+            }
+            return .ready
+        } catch {
+            await session.close()
+            return Task.isCancelled ? .cancelled : .failed
+        }
+    }
+
+    private func install(_ player: AVPlayer) {
+        self.player = player
+        failed = false
+        statusTask = Task { [weak self, weak player] in
+            while !Task.isCancelled {
+                guard let player, let item = player.currentItem else { return }
+                self?.isPlaying = player.timeControlStatus == .playing
+                self?.buffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                if item.status == .failed || player.status == .failed {
+                    self?.stop()
+                    self?.failed = true
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    func suspend() {
+        guard !suspended else { return }
+        suspended = true
+        resumePlaying = player?.timeControlStatus == .playing || player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        player?.pause()
+        isPlaying = false
+    }
+
+    func resume() {
+        guard suspended else { return }
+        suspended = false
+        if resumePlaying { play() }
+    }
+
     func play() {
         guard let player else { return }
+        if let item = player.currentItem, item.duration.isNumeric, item.currentTime() >= item.duration {
+            player.seek(to: .zero)
+        }
         player.play()
         isPlaying = true
     }
 
     func togglePlayback() {
         guard let player else { return }
-        if player.timeControlStatus == .playing || isPlaying {
+        if player.timeControlStatus != .paused {
             player.pause()
             isPlaying = false
         } else {
-            player.play()
-            isPlaying = true
+            play()
         }
     }
 
@@ -78,6 +143,15 @@ final class LocalMediaPlayerModel {
     }
 
     func stop() {
+        statusTask?.cancel()
+        statusTask = nil
+        accessTask?.cancel()
+        accessTask = nil
+        loader?.stop()
+        loader = nil
+        suspended = false
+        resumePlaying = false
+        buffering = false
         player?.pause()
         player?.currentItem?.asset.cancelLoading()
         player?.replaceCurrentItem(with: nil)

@@ -29,7 +29,7 @@ flowchart LR
 | `UploadTransport` | [上传端口](../../IMServer/Sources/IMServerApplication/Resources/Ports/UploadTransport.swift) | 声明有限模式和大小；签发临时计划；提供已上传字节；支持导入及取消暂存；不得自行把业务资源标记为 ready |
 | `ResourceDelivery` | [分发端口](../../IMServer/Sources/IMServerApplication/Resources/Ports/ResourceDelivery.swift) | 只接受上层已授权的精确事实及截止时间；返回 GET 计划，不延长期限或替换内容；缓存命中也要鉴权 |
 | `ResourceScanner` | [扫描端口](../../IMServer/Sources/IMServerApplication/Resources/Ports/ResourceScanner.swift) | 返回绑定原输入的结果，以及可追踪的 policy/engine version；构造器对外公开，外部模块无需 `@testable` |
-| `ResourceTransformer` | [处理端口](../../IMServer/Sources/IMServerApplication/Resources/Ports/ResourceTransformer.swift) | 只执行受支持配方，写入预分配的输出身份；回执与输出一一对应；业务发布仍由 owner 事务完成 |
+| `ResourcePreviewReserving` | [预览端口](../../IMServer/Sources/IMServerApplication/Resources/Ports/ResourcePreviewUpload.swift) | 在上传前分配变体身份。服务端按声明逐档核验客户端生成的 JPEG，头像两档原子发布 |
 
 `ResourceService`、`ResourceVariantProcessor`、`ResourceForwardMediaCopier`、`BoundMediaProvider` 接收上述协议或窄闭包。新增适配器应放在独立实现目录；云 SDK、原生签名、原生错误解释只存在于该目录及应用装配入口。当前无需为了扩展而拆出新的服务进程或增加全局 service locator。
 
@@ -57,25 +57,27 @@ flowchart LR
 
 ### 传输计划
 
+[资源能力 v3](../../IMCore/Sources/IMCore/ResourceCapabilities.swift) 按顺序匹配聊天图片、视频、音频和一般文件的 MIME 规则。头像单独限制为 JPEG 且不超过 256 KiB。单条消息最多 10 个附件。客户端与服务端在新建会话时使用同一个 `maximumUploadBytes` 判定。默认适配器能处理区间请求时，`rangeBlockBytes` 给出块宽，具体对象是否可用仍以下载计划携带的可信清单为准。
+
 [Core 传输计划](../../IMCore/Sources/IMCore/ResourceTransferPlan.swift)描述版本、模式、HTTPS URL、声明式 headers/form fields、大小、SHA-256 与期限。业务代码不依据域名或 `x-某厂商-*` 前缀识别后端。
 
 - HTTP 头通过通用语法与安全边界校验；只有显式 `.objectCapability` 头可以携带对象级 Authorization。业务登录 token 不得出现在对象 URL、headers 或 form fields 中。
 - 服务端检查返回计划与已授权事实完全一致，并在签发后复核会话/授权；适配器不能把上层的 120 秒截止扩大到 1 小时。
-- 客户端从内存读取计划，不写入 journal。旧附件 envelope 携带新计划时，外层 URL、headers、大小与期限必须一致，避免两套字段选择不同内容。
+- 客户端只在内存中读取传输计划。能力版本为 3，传输计划版本为 2，实时协议版本为 59。批量申请上传目标时，`partNumbers` 最多 16 个，返回尚未上传的编号。
 - 下载落盘前校验大小和 SHA-256；失败只清理本次临时文件，不能覆盖已有缓存。
 - 当前本地参考上传适配器声明 `.httpPut` 与 `.httpPartPut`，总对象上限 256 MiB；分片为 8 MiB、最多 32 片。前台分片与账户资源恢复已装配。带逐片 `backgroundAuthorization` 的计划才可交给 iOS 后台上传；普通前台计划、form POST 或只自报 capability 的适配器不能获得后台资格。客户端已实现有界 Range 下载，服务端是否兑现 Range/验证器仍须按具体字节入口核对。
 
-## Range 验证器与本地参考实现成本
+## 分块校验与区间授权
 
-客户端的 [Range journal](../../IMClientKit/Sources/IMClientKit/RangeDownloadJournal.swift) 与[下载执行器](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)保存资源事实、偏移及强 ETag，不保存临时 URL。续传携 `Range` 和已有强 ETag 的 `If-Range`。`206` 必须匹配请求起点、原总长和连续偏移；已保存的 ETag 变化则废弃进度。`200` 表示服务端返回完整对象，客户端先清空旧进度再写入；`416` 只有 `Content-Range: bytes */原总长` 且本地已到完整长度才可进入最终校验。最终大小与全文 SHA-256 校验通过前不发布缓存。
+[分块清单](../../IMCore/Sources/IMCore/ResourceBlockManifest.swift)按 1 MiB 分块，尾块按实际大小。服务端在本地不可变对象写入或 OSS 暂存全文校验期间计算分块 SHA-256。清单携带全文长度、全文 SHA-256、按偏移排序的分块摘要及清单摘要。传输中的块摘要数组使用连续 32 字节摘要的 Base64 表示，最多 512 项。清单随同一代原件的发布事务写入 `resource_catalog.block_manifest`，复制到独立目标时核对全文身份。清单不进入消息和实时事件。丢失发布回执后若只能从 HEAD 恢复全文身份，则只开放完整下载。
 
-[本地文件下载路由](../../IMServer/Sources/IMServerHTTP/VaporLocalFilesystemMediaRoutes.swift)现使用全文 SHA-256 的强 ETag。在 FileIO 解析 Range 前比较 `If-Range`；不匹配（含弱验证器或日期形式）时移除 Range，返回完整 `200`，避免旧偏移超出新对象长度而误报 `416`。该路由禁用 FileIO 的 `If-None-Match` 捷径，鉴权后的响应仍为 `no-store`。这是 `/api/local-media/download/:mediaID` 的明确行为；新资源事实入口的实现和顺序读取成本见下文，外部 CDN 仍须独立兑现合同。
+已认证的 `GET /api/resource-downloads/{mediaID}` 返回短期完整下载计划。支持按偏移读取且有可信清单时返回 `blockManifest`。前台可以在此计划上按需请求单区间，核对 `206`、Content-Range 和实际内容长度。使用强 ETag 作为版本条件，每块通过摘要校验后才交给使用者。完整文件还需检查全文摘要。禁止把 `200` 当作非零偏移的响应。
 
-当前 [strongETag](../../IMServer/Sources/IMServerInfrastructure/LocalFilesystemMediaProvider.swift)每次请求都扫描全文，使用 128 KiB 块及可取消的独立 utility 任务；取消后等待该任务结束。内存有界，但一次小 Range 请求也承担 O(对象大小) 的磁盘读取和 SHA-256 成本，多个分片请求会重复扫描。尚无持久摘要缓存，也没有吞吐或延迟测量。真实部署应在不可变对象写入校验时保存可信内容摘要，按精确对象版本返回验证器，并单独验证代理/CDN 的 Range、撤权和缓存行为；不能以文件时间或原生 multipart ETag 替代全文内容事实。
+收藏引用在同一端点显式提供 `favorite_id`（账号收藏记录的 UUID），与房间和消息参数互斥。只有该账号仍持有这条有效收藏并且它引用当前资源，才可取得计划。签发前后分别校验，不允许回退到另一条收藏或消息引用。收藏预览可以传 `image_size`，其归属为当前账号。
 
-[资源事实字节入口](../../IMServer/Sources/IMServerHTTP/VaporResourceByteRoutes.swift) `/api/resource-bytes/:placementID` 是当前头像和附件 delivery plan 实际签发的 URL。它先验证能力期限，并将签名声明与不可变对象的 `inspect` 大小及 SHA-256 事实核对，再返回该全文摘要的强 ETag 和 `Accept-Ranges: bytes`。支持单个闭区间、起点到末尾及后缀 Range；有效范围返回 `206` 与精确 `Content-Range`/长度，无可选字节的范围返回 `416` 与 `bytes */总长`。不支持的单位、多段及格式错误 Range 按完整 `200` 处理；`If-Range` 必须精确匹配强 ETag，弱验证器、日期或其他不匹配值返回完整 `200`，不触发偏移越界 `416`。该入口不走 `304` 或公开缓存捷径，仍为 `private, no-store`。
+后台区间通过同一个已认证端点重新申请。四个查询参数必须同时提供。`range_start` 和 `range_end` 是块对齐的闭区间，最后一块可截止到文件末尾。`range_generation` 是本次执行的 UUID，`manifest_digest` 是清单摘要的 64 位小写十六进制表示。消息来源照常携带 `room_id` 和 `message_id`，预览请求不接受这些区间参数。签发前后需要复核来源。返回 `http_range_get` 计划的长度是本次响应体长度，授权的 `expectedByteCount` 是全文长度。授权与计划必须指向同一清单、摘要、区间及执行代际。
 
-此入口沿 [顺序 storage read 端口](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/SignedResourceDelivery.swift)读取，没有高效 seek：每次 Range 都丢弃前缀，输出交集，并继续排空尾部到 EOF，通过现有全文 SHA-256/大小校验后才正常结束。大对象每块最多 64 KiB；16 个物理流许可在 EOF、错误、取消或响应放弃时释放，显式关闭等待正在进行的读取结束，`416` 返回前关闭已打开但未读取的流。每次读取前后检查能力期限，超期中止响应；失败或取消的部分响应不代表完整校验通过，客户端仍须最终校验全文才发布缓存。小对象缓存仅保存先前完整校验过的最多 512 KiB 内容，按相同期限与范围输出。一次小范围请求仍可能读取并校验整个源对象，具体 `inspect` 也可能扫描全文；不能据此宣称 Range 降低本地磁盘或 hash 成本。此实现尚待统一回归，未声称真实 CDN 或平台测量已完成。
+[本地字节入口](../../IMServer/Sources/IMServerHTTP/VaporResourceByteRoutes.swift)使用受保护的对象能力。区间授权只允许已签发范围，整件、错误区间和失配的 If-Range 都不能扩大读取权限。本地适配器从固定文件句柄按偏移读取，顺序存储不提供分块计划。OSS 对 `range` 和 `x-resource-range-scope` 两个请求头共同签名，后者绑定请求来源与代际。客户端必须保留随计划返回的头，并根据计划构造 Range。真实 OSS 对附加头的强制校验及设备后台调度仍需联调。
 
 ## 默认后端切换与存量解析
 
@@ -110,7 +112,7 @@ flowchart LR
 | --- | --- | --- |
 | 新增对象存储运营商 | 新 storage/upload 适配器、专属配置、装配与合同测试 | 业务 Resource/Media ID、home、已登记对象身份、幂等和生命周期 |
 | 仅更换 CDN | delivery 适配器、私有源站映射、密钥和边缘配置 | 存储 placement、上层权限、大小/摘要与期限上限；旧能力按原合同结束 |
-| 更换扫描或转码服务 | scanner/transformer 适配器、受限 worker 配置 | 输入版本、policy/recipe、预登记输出及 owner 发布事务 |
+| 更换扫描服务 | scanner 适配器及资源上限 | 输入版本、策略及所有者发布事务 |
 | 某实现缺少分片、Range 或热点保护 | 能力声明与部署准入；必要时增加有界代理 | 对应用途保持关闭；不要求客户端猜运营商或静默绕过约束 |
 | 移动已有对象 | 持久迁移任务与 placement 状态机 | 先复制核验，再切读；晚签发、在途使用与旧对象删除互斥 |
 
@@ -210,7 +212,7 @@ App 私聊页面也使用统一的资料与字节管线：对端私聊权限、�
 
 ## 实际验收与仍需完成的迁移
 
-当前测试包含：不可变写入/精确删除；旧后端在默认切换后继续解析；暂存已删除时从封存对象下载；外部模块构造扫描/处理回执；通用对象凭据与业务 token 隔离；100 个小图冷请求合并；缓存身份冲突；慢回源和热缓存的能力过期；下载摘要错误不发布文件。
+当前测试包含：不可变写入/精确删除；旧后端在默认切换后继续解析；暂存已删除时从封存对象下载；外部模块构造扫描回执；通用对象凭据与业务 token 隔离；100 个小图冷请求合并；缓存身份冲突；慢回源和热缓存的能力过期；下载摘要错误不发布文件。
 
 普通转发已接入不可变存储复制：同一分片内跨 room 的新资源也走持久导出/收件箱，同 room 可复用已授权的源引用。已提交的旧 pair 操作仍按原接受回执重放；仅有旧预留、尚未接受的新资源操作可以进入导入路径。源导出已经提交后，源消息撤回不会取消这份持久复制授权；目标接受仍复核当前权限。已绑定资源的转发不受最初上传绑定期限限制，新副本仍受其绑定期限限制。
 
@@ -222,8 +224,14 @@ App 私聊页面也使用统一的资料与字节管线：对端私聊权限、�
 
 ## 聊天附件的预览和时长
 
-发送端生成双档 JPEG，并在上传前测量音视频时长。服务端将时长作为有界的显示提示，范围为 1 毫秒到 31 天。缺失时保持空值。接收端解码和播放时以实际内容为准。聊天媒体上传和跨分片转发均不依赖 `ffprobe` 或服务端图片转换程序。头像仍单独使用头像处理策略。
+发送端生成双档 JPEG，并在上传前测量音视频时长。服务端将时长作为有界的显示提示，范围为 1 毫秒到 31 天。缺失时保持空值。接收端解码和播放时以实际内容为准。聊天媒体上传和跨分片转发均不依赖 `ffprobe` 或服务端图片转换程序。个人与群头像必须由客户端产出正方形 128、256 双档 JPEG，原件与 256 档的摘要及长度一致。两档都通过验证后才可发布。把已有文件用作头像时，客户端先读取并重新制备。
 
-同一操作的重试按声明中的摘要、大小和其他准入字段校验。原件及两档预览使用不同对象身份。预览在签发上传计划前登记，扫描只在原 generation 仍有效时发布。转发从冻结导出的源分片读取已发布的预览和媒体信息，在目标分片登记独立副本，先完成预览再复制原件。原件复制回执丢失后，重试可直接核对已登记的目标对象。
+同一操作的重试按声明中的摘要、大小和其他准入字段校验。原件及两档预览使用不同对象身份。[预览请求](../../IMCore/Sources/IMCore/ResourceClientPreviews.swift) 保留双档摘要声明，每次调用 `POST /api/resource-uploads/previews` 时只操作一个 `slot`。请求同时携带上传会话 `locator` 和 `generation`。
+
+- 查询时指定 `thumbnail` 或 `poster`，`confirm` 为 false。已核验的档位返回 `stored`。其他档位按存储能力返回 `supply` 或单个 `direct` 计划。前者只提交当前档的 `bytes`，后者在完成 PUT 后对同一档设置 `confirm=true`，不附带字节。
+- 目标在签发前登记。响应丢失时，服务端先读取并核验该档的既有字节，防止重复上传。发现对象与声明不符时，仅将这个未发布目标标为 `replacing`，封存旧键后才分配新键。进程重启可以重做封存。旧请求不能修改新目标。与声明摘要一致但 JPEG 结构不合法的内容会被拒绝。
+- 聊天预览按档独立发布。缺失或错误预览不阻止原件发布，原会话在有效期内可补传。第一档头像核验后保留为 `verified`，第二档核验后在同一事务将两档变为 `ready`，最终绑定仍要求原件通过扫描。
+
+转发从冻结导出的源分片读取已发布的预览和媒体信息，在目标分片登记独立副本，先完成预览再复制原件。原件复制回执丢失后，重试可直接核对已登记的目标对象。
 
 Account 按数据库连接 URL 去重启动各库的扫描、恢复、暂存清理和删除任务。相同物理库使用同一条连接 URL。Gateway 汇总各库待处理数量和最长等待时长。对象和暂存内容完成清理后才填写 `storage_purged_at`，此后历史会话不再要求保留原存储配置。仍用于活动对象、变体和未释放导入的配置必须保留。

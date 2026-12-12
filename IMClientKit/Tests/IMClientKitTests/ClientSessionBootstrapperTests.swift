@@ -8,6 +8,15 @@ import Testing
 
 @Suite("client session bootstrap")
 struct ClientSessionBootstrapperTests {
+    @Test func accountAndBackgroundStorageUseTheSameNewGeneration() throws {
+        let database = URL(fileURLWithPath: "/support/sync.sqlite")
+        let roots = AccountStorageRoots(databaseURL: database, cachesDirectory: URL(fileURLWithPath: "/cache"))
+        #expect(roots.persistent.path == "/support/sync.sqlite.accounts-v59")
+        #expect(roots.cache.path == "/cache/sync.sqlite.accounts-v59")
+        #expect(roots.persistent == AccountStorageRoots.persistentDirectory(for: database))
+        #expect(try BackgroundTransferCoordinator.defaultRoot().lastPathComponent == "IMBackgroundTransfers-v59")
+    }
+
     @Test("late issued authority is durably relinquished after cancellation, logout or replacement", arguments: ["cancel", "logout", "replacement", "adopted"])
     func relinquishesLateIssuedResult(ending: String) async throws {
         let url = temporarySessionBootstrapDatabaseURL()

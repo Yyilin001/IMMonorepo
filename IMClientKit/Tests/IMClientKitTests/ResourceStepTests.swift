@@ -237,7 +237,18 @@ struct ResourceStepTests {
         let executor = StepExecutor()
         let engine = ResourceTransferEngine(store: f.store, control: control, executor: executor, resources: f.resources)
         _ = try await engine.prepare(id: f.id, request: f.request, localAssetID: .init(f.id))
-        for _ in 0..<5 { _ = try await engine.resume(id: f.id) }
+        for _ in 0..<2 { _ = try await engine.resume(id: f.id) }
+        let receipts = try await f.store.databasePool.read {
+            try Int.fetchAll($0, sql: "SELECT byte_count FROM resource_upload_part_receipts WHERE job_id=?", arguments: [f.id.uuidString])
+        }
+        #expect(receipts == [3])
+        let pending = try #require(try await f.store.resourceTransfer(id: f.id))
+        #expect(pending.nextAction == .status && pending.session?.confirmedParts.isEmpty == true)
+        for _ in 0..<3 { _ = try await engine.resume(id: f.id) }
+        let cleared = try await f.store.databasePool.read {
+            try Int.fetchOne($0, sql: "SELECT count(*) FROM resource_upload_part_receipts")
+        }
+        #expect(cleared == 0)
         let job = try #require(await f.store.resourceTransfer(id: f.id))
         #expect(job.stage == .processing)
         #expect(job.totalAttempts == 5)

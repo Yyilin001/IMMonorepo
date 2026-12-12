@@ -32,11 +32,13 @@ extension LocalResourceUploadTransport: MultipartUploadTransport, BackgroundUplo
     private func makePartPlans(mediaID:MediaID,contentType:String,byteCount:Int64,checksum:ResourceChecksum,
         requestedParts:[Int],expiresAt:Date,grant:(Int) throws -> ResourceBackgroundAuthorization?) async throws -> [ResourceTransferPlan] {
         let count = try partCount(byteCount)
-        guard requestedParts.count <= 16, requestedParts.allSatisfy({ (1...count).contains($0) }) else { throw ResourceProviderError.preconditionFailed }
-        let confirmed = Set(try await confirmedParts(mediaID: mediaID,byteCount: byteCount,checksum: checksum).map(\.number))
-        let requested = requestedParts.isEmpty ? Array((1...count).filter { !confirmed.contains($0) }.prefix(1)) : requestedParts.filter { !confirmed.contains($0) }
+        guard requestedParts.count <= ResourceUploadTargetsRequest.maximumTargetBatch,
+              Set(requestedParts).count == requestedParts.count,
+              requestedParts.allSatisfy({ (1...count).contains($0) }) else { throw ResourceProviderError.preconditionFailed }
         var plans: [ResourceTransferPlan] = []
-        for number in requested {
+        for number in requestedParts.isEmpty ? Array(1...count) : requestedParts {
+            guard try await confirmedPart(mediaID: mediaID, byteCount: byteCount, checksum: checksum, number: number) == nil
+            else { continue }
             let start = Int64(number - 1) * Self.partBytes
             let length = min(Self.partBytes,byteCount - start)
             let id = partID(mediaID:mediaID,checksum:checksum,number:number)
@@ -45,20 +47,30 @@ extension LocalResourceUploadTransport: MultipartUploadTransport, BackgroundUplo
             if let authorization { target = try await provider.issueBackgroundUploadTarget(mediaID:id,contentType:contentType,byteCount:length,authorization:authorization) }
             else { target = try await provider.issueUploadTarget(mediaID:id,contentType:contentType,byteCount:length,expiresAt:expiresAt) }
             plans.append(try .init(mode:.httpPartPut,url:target.url,headers:target.headers.map { try .init(name:$0.key,value:$0.value) },expiresAt:expiresAt,expectedByteCount:length,byteRange:.init(lowerBound:start,upperBound:start + length - 1),partNumber:number,backgroundAuthorization:authorization))
+            if requestedParts.isEmpty { break }
         }
         return plans
     }
+
+    private func confirmedPart(mediaID: MediaID, byteCount: Int64, checksum: ResourceChecksum,
+                               number: Int) async throws -> ResourceUploadPart? {
+        try Task.checkCancellation()
+        let id = partID(mediaID: mediaID, checksum: checksum, number: number)
+        do {
+            let target = try await provider.issueDownloadTarget(mediaID: id, expiresAt: Date().addingTimeInterval(60))
+            let object = try await provider.downloadedObject(mediaID: id, targetURL: target.url)
+            let expected = min(Self.partBytes, byteCount - Int64(number - 1) * Self.partBytes)
+            guard object.byteCount == expected else { throw ResourceProviderError.integrityMismatch }
+            return try .init(number: number, byteCount: expected, receipt: id.rawValue)
+        } catch LocalFilesystemMediaProviderError.objectUnavailable { return nil }
+    }
+
     public func confirmedParts(mediaID: MediaID, byteCount: Int64, checksum: ResourceChecksum) async throws -> [ResourceUploadPart] {
         var parts:[ResourceUploadPart] = []
         for number in 1...(try partCount(byteCount)) {
-            let id = partID(mediaID:mediaID,checksum:checksum,number:number)
-            do {
-                let target = try await provider.issueDownloadTarget(mediaID:id,expiresAt:Date().addingTimeInterval(60))
-                let object = try await provider.downloadedObject(mediaID:id,targetURL:target.url)
-                let expected = min(Self.partBytes,byteCount - Int64(number - 1) * Self.partBytes)
-                guard object.byteCount == expected else { throw ResourceProviderError.integrityMismatch }
-                parts.append(try .init(number:number,byteCount:expected,receipt:id.rawValue))
-            } catch LocalFilesystemMediaProviderError.objectUnavailable { continue }
+            if let part = try await confirmedPart(mediaID: mediaID, byteCount: byteCount, checksum: checksum, number: number) {
+                parts.append(part)
+            }
         }
         return parts
     }

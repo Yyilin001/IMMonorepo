@@ -42,9 +42,11 @@ struct ResourceGroupAvatarPostgresTests {
                     if scenario.hasSuffix("after") { try await change() }
                     return proof
                 }))
+            let images = try avatarTestPreviews()
             let request = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: .init(uuid: UUID()),
-                usage: .groupAvatar(f.room), contentType: "image/png", byteCount: 8,
-                checksum: .init(value: String(repeating: "a", count: 64)))
+                usage: .groupAvatar(f.room), contentType: "image/jpeg", byteCount: Int64(images.posterJPEG.count),
+                checksum: ResourcePreviewManifest(images).poster.checksum, clientImageDimensions: images.posterDimensions,
+                clientPreviews: images).uploadDeclaration()
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("avatar-upload-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             let binding = try StorageBinding(id: "avatar-upload", configurationRevision: 1)

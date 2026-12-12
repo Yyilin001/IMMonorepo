@@ -66,12 +66,14 @@ extension GRDBLocalSyncStore {
   }
 
   public func favorite(id: UUID) throws -> LocalFavorite? {
-    try databasePool.read { db in
-      try Row.fetchOne(
-        db, sql: "SELECT * FROM (" + Self.favoriteViewSQL + ") WHERE id=?",
-        arguments: [id.uuidString]
-      ).map(Self.decodeFavorite)
-    }
+    try databasePool.read { db in try Self.favorite(id: id, db: db) }
+  }
+
+  static func favorite(id: UUID, db: Database) throws -> LocalFavorite? {
+    try Row.fetchOne(
+      db, sql: "SELECT * FROM (" + Self.favoriteViewSQL + ") WHERE id=?",
+      arguments: [id.uuidString]
+    ).map(Self.decodeFavorite)
   }
 
   private static func encodeStoredFavorite(_ snapshot: FavoriteSnapshot) throws -> Data {

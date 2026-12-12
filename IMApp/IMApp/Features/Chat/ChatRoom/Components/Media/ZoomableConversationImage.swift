@@ -4,11 +4,13 @@ import IMCore
 import SwiftUI
 
 struct ZoomableConversationImage: View {
+    @Environment(ConversationDetailStore.self) private var conversation: ConversationDetailStore?
     @State private var zoomPath = NavigationPath()
 
     let image: PlatformImage?
     var originalSize: String? = nil
     var loadOriginal: (@MainActor () async -> PlatformImage?)? = nil
+    var loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil
     @Namespace private var transition
     @State private var selection: Selection?
 
@@ -36,10 +38,14 @@ struct ZoomableConversationImage: View {
             NavigationStack(path: $zoomPath) {
                 ConversationOriginalImageView(
                     preview: selected.image,
+                    originalSize: originalSize,
                     loadOriginal: loadOriginal,
+                    loadNativeOriginal: loadNativeOriginal,
                     onClose: { selection = nil }
                 )
                     .ignoresSafeArea()
+                    .onAppear { conversation?.setMediaPresented(true, id: selected.id) }
+                    .onDisappear { conversation?.setMediaPresented(false, id: selected.id) }
                     .background(.black)
                     .navigationTitle("图片")
                     .platformInlineNavigationTitle()
@@ -60,9 +66,13 @@ struct ZoomableConversationImage: View {
             NavigationStack(path: $zoomPath) {
                 ConversationOriginalImageView(
                     preview: selected.image,
+                    originalSize: originalSize,
                     loadOriginal: loadOriginal,
+                    loadNativeOriginal: loadNativeOriginal,
                     onClose: { selection = nil }
                 )
+                    .onAppear { conversation?.setMediaPresented(true, id: selected.id) }
+                    .onDisappear { conversation?.setMediaPresented(false, id: selected.id) }
                     .background(.black)
                     .navigationTitle("图片")
                     .toolbar {
@@ -82,10 +92,14 @@ struct ZoomableConversationImage: View {
 /// presentation's task and never changes the chat row's dimensions or pixels.
 private struct ConversationOriginalImageView: View {
     let preview: PlatformImage?
+    let originalSize: String?
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
+    let loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
     let onClose: () -> Void
+    @State private var nativeOriginal: ResourcePresentation?
     @State private var original: PlatformImage?
     @State private var failed = false
+    @State private var loading = false
     @State private var retry = 0
     #if os(macOS)
     private let retryAlignment = Alignment.top // 底部留给缩放和导出工具栏。
@@ -95,10 +109,24 @@ private struct ConversationOriginalImageView: View {
 
     var body: some View {
         DuoTabletopMediaContainer {
-            if let image = original ?? preview {
+            if let nativeOriginal {
+                ResourceQuickLook(presentation: nativeOriginal)
+                    .accessibilityIdentifier("im.message.image.native-original")
+            } else if let image = original ?? preview {
                 ConversationImageZoomView(image: image)
                     .overlay(alignment: retryAlignment) {
-                        if failed { Button("重试加载原图") { retry += 1 }.padding().tint(.white) }
+                        if loadOriginal != nil && original == nil {
+                            if loading {
+                                ProgressView("正在读取原件").padding().foregroundStyle(.white).tint(.white)
+                            } else {
+                                Button(failed ? "重试原件" : "查看原件 · \(originalSize ?? "大小未知")",
+                                       systemImage: failed ? "arrow.clockwise" : "arrow.down.circle") { retry += 1 }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.black.opacity(0.7))
+                                    .accessibilityIdentifier("im.message.image.original")
+                                    .padding(.bottom, 48)
+                            }
+                        }
                     }
             } else if failed {
                 Button("重试加载原图") { retry += 1 }.padding().tint(.white)
@@ -107,7 +135,7 @@ private struct ConversationOriginalImageView: View {
             }
         } secondary: {
             VStack(spacing: 14) {
-                Text(original != nil ? "已加载原图" : (failed ? "原图加载失败" : "正在预览图片"))
+                Text(original != nil || nativeOriginal != nil ? "已加载原图" : (failed ? "原图加载失败" : "正在预览图片"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.75))
                 HStack(spacing: 16) {
@@ -124,8 +152,18 @@ private struct ConversationOriginalImageView: View {
             .background(Color.black.opacity(0.92))
         }
             .task(id: retry) {
-                guard let loadOriginal else { return }
+                // A nil preview means the explicit original action was tapped in the row.
+                guard let loadOriginal, preview == nil || retry > 0 else { return }
+                loading = true
+                defer { loading = false }
                 failed = false
+                if let loadNativeOriginal {
+                    let presentation = await loadNativeOriginal()
+                    guard !Task.isCancelled else { return }
+                    nativeOriginal = presentation
+                    failed = presentation == nil
+                    return
+                }
                 let value = await loadOriginal()
                 guard !Task.isCancelled else { return }
                 original = value; failed = value == nil

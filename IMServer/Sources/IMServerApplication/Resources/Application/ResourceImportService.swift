@@ -66,6 +66,8 @@ public struct ResourceImportService: Sendable {
     }
 
     public func create(_ request: ResourceImportRequest, actor: UserID, device: DeviceID) async throws -> ResourceImportStatus {
+        // Avatar crops require explicit client preparation and two exact renditions.
+        guard case .messageAttachment = request.targetUsage else { throw ResourceProviderError.unsupportedCapability }
         try await persistence.create(request, actor: actor, device: device)
         let locator = ResourceImportLocator(home: request.targetUsage.home(actorUserID: actor), operationID: request.operationID)
         return try await resume(locator, actor: actor, device: device)
@@ -103,7 +105,7 @@ public struct ResourceImportService: Sendable {
         let target = try await store.upload(session: try session.locator.sessionID.requireUUID(), actor: try actor.requireUUID(), device: try device.requireUUID())
         guard let transport = transports[target.placement.binding] else { throw ResourceProviderError.configurationInvalid }
         if !source.previews.isEmpty {
-            guard Set(source.previews.keys) == [320, 1280], let reservations = store as? any ResourcePreviewReserving
+            guard Set(source.previews.keys).isSubset(of: [320, 1280]), let reservations = store as? any ResourcePreviewReserving
             else { throw ResourceProviderError.integrityMismatch }
             let refs = try await reservations.reservePreviews(for: target, actor: actor.requireUUID(),
                 device: device.requireUUID(), allocate: resources.allocate)
@@ -123,7 +125,7 @@ public struct ResourceImportService: Sendable {
                 byteCount: source.facts.byteCount, bytes: bytes)
         }
         try await source.recheck()
-        let completed = try await resources.finalize(.init(locator: session.locator, generation: session.generation), actor: actor, device: device)
+        let completed = try await resources.finalize(.init(locator: session.locator, generation: session.generation), actor: actor, device: device, importedManifest: source.facts.blockManifest)
         let state = Self.importState(completed)
         try await persistence.mark(locator, actor: actor, device: device, state: state)
         try await persistence.releaseSource(request, actor: actor)

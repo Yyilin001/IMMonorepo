@@ -64,6 +64,7 @@ public actor ResourceTransferEngine {
     private var ownerID = UUID()
     private var recovered = false
     private var recoveryRunning = false
+    private var previewTask: Task<Void, Never>?
     private var recoveryFailure: (any Error)?
     private var recoveryWake: AsyncStream<Void>.Continuation?
     private let now: @Sendable () -> Date
@@ -174,6 +175,8 @@ public actor ResourceTransferEngine {
 
     public func close() async {
         closed = true
+        previewTask?.cancel()
+        await previewTask?.value
         recoveryWake?.finish()
         async let drainOperations: Void = operations.close()
         await capabilities?.close()
@@ -206,6 +209,8 @@ public actor ResourceTransferEngine {
         } catch {
             // A scheduler waiter cancels independently of its shared step.
             // The account activity must explicitly cancel and drain that I/O.
+            previewTask?.cancel()
+            await previewTask?.value
             let running = Array(flights.values)
             for flight in running { flight.cancel() }
             for flight in running { _ = await flight.result }
@@ -217,21 +222,48 @@ public actor ResourceTransferEngine {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         if let recoveryFailure { throw recoveryFailure }
-        guard flights.count < 2 else { return nil }
+        let nextPreview = previewTask == nil && control is any ResourcePreviewUploading ? try await store.nextPreviewAttempt() : nil
+        guard flights.count < 2 else { return nextPreview }
         let due = try await store.nextResourceAttempt(excluding: Set(flights.keys))
         if let recoveryFailure { throw recoveryFailure }
-        return flights.count < 2 ? due : nil
+        return [flights.count < 2 ? due : nil, nextPreview].compactMap { $0 }.min()
     }
 
     private func startDueSteps() async throws {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         if let recoveryFailure { throw recoveryFailure }
+        if previewTask == nil, let client = control as? any ResourcePreviewUploading,
+           let work = try await store.claimPreview(now: now()), !closed {
+            previewTask = Task { await self.publishPreview(work, using: client) }
+        }
         let due = try await store.dueResourceTransfers(now: now(), excluding: Set(flights.keys))
         for id in due {
             guard flights.count < 2 else { break }
             if flights[id] == nil { _ = try flight(id: id) }
         }
+    }
+
+    private func publishPreview(_ work: ResourcePreviewWork, using client: any ResourcePreviewUploading) async {
+        defer { previewTask = nil; recoveryWake?.yield(()) }
+        let job = work.job
+        var completed = false
+        var retryAt = now().addingTimeInterval(30)
+        do {
+            guard let previews = job.request.clientPreviews, let manifest = job.request.previewManifest,
+                  let session = job.session, session.state == .completed, case .messageAttachment = job.request.usage
+            else { throw ResourceJournalError.invalidRecord }
+            try Task.checkCancellation()
+            try await NetworkWorkScope.$context.withValue(.init(service: "resources", priority: .background)) {
+                try await client.uploadPreview(work.slot, previews: previews, manifest: manifest, session: session)
+            }
+            completed = true
+        } catch let error as HTTPFailure {
+            retryAt = max(retryAt, error.retryAfter ?? retryAt)
+        } catch is CancellationError { return }
+        catch { /* Retry within the independent five-attempt budget. */ }
+        do { try await store.finishPreview(work, completed: completed, retryAt: retryAt) }
+        catch { recoveryFailure = error }
     }
 
     private func performFlight(id: UUID) async throws -> ResourceTransferJob {
@@ -296,95 +328,159 @@ public actor ResourceTransferEngine {
 
     private func executeAction(_ job: ResourceTransferJob) async throws {
         let id = job.id
-            switch job.nextAction {
-            case .awaitingBackground:
-                throw BackgroundTransferError.mappingConflict
-            case .create:
-                let session = try await control.create(job.request)
-                try await save(session, id: id)
-                try await finish(session: session, job: job)
-            case .status:
-                guard let saved = job.session else { throw ResourceJournalError.invalidRecord }
-                let session = try await control.status(saved.locator)
-                try await save(session, id: id)
-                try await finish(session: session, job: job)
-            case .upload:
-                let lease = try await resources.borrowLocalOriginal(for: .upload(job.id))
-                do { try await upload(job, lease: lease); await lease.release() }
-                catch { await lease.release(); throw error }
-            case .finalize:
-                guard let session = job.session else { throw ResourceJournalError.invalidRecord }
-                let result = try await control.finalize(session)
-                try await save(result, id: id)
-                try await finish(session: result, job: job)
-            case .cancel:
-                let session: ResourceUploadSession
-                if let saved = job.session { session = try await control.status(saved.locator) }
-                else { session = try await control.create(job.request.uploadDeclaration()) }
-                try Task.checkCancellation()
-                guard !closed else { throw CancellationError() }
-                let result = session.state == .completed ? session : try await control.cancel(session)
-                try Task.checkCancellation()
-                guard !closed else { throw CancellationError() }
-                try await store.confirmResourceCancellation(id: id, session: result)
-                try await store.finishResourceStep(id: id, owner: ownerID, next: .cancel, retryAt: now())
+        switch job.nextAction {
+        case .awaitingBackground:
+            throw BackgroundTransferError.mappingConflict
+        case .create:
+            let request: ResourceUploadRequest
+            if case .messageAttachment = job.request.usage, control is any ResourcePreviewUploading {
+                request = try job.request.uploadDeclaration()
+            } else { request = job.request }
+            let session = try await control.create(request)
+            try await save(session, id: id)
+            try await finish(session: session, job: job)
+        case .status:
+            guard let saved = job.session else { throw ResourceJournalError.invalidRecord }
+            let session = try await control.status(saved.locator)
+            try await save(session, id: id)
+            try await finish(session: session, job: job)
+        case .upload:
+            let lease = try await resources.borrowLocalOriginal(for: .upload(job.id))
+            do { try await upload(job, lease: lease); await lease.release() }
+            catch { await lease.release(); throw error }
+        case .finalize:
+            guard let session = job.session else { throw ResourceJournalError.invalidRecord }
+            let result = try await control.finalize(session)
+            try await save(result, id: id)
+            try await finish(session: result, job: job)
+        case .cancel:
+            let session: ResourceUploadSession
+            if let saved = job.session {
+                session = try await control.status(saved.locator)
+            } else {
+                // This claim counts as one attempt. Only an earlier claimed
+                // create can leave the original operation's outcome unknown.
+                guard job.totalAttempts > 1 else { throw ResourceJournalError.invalidRecord }
+                session = try await control.create(job.request.uploadDeclaration())
             }
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            let terminal = [.completed, .cancelled, .failed, .expired].contains(session.state)
+            let result = terminal ? session : try await control.cancel(session)
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            try await store.confirmResourceCancellation(id: id, session: result)
+            try await store.finishResourceStep(id: id, owner: ownerID, next: .cancel, retryAt: now())
+        }
     }
 
     private func upload(_ job: ResourceTransferJob, lease: ResourceFileLease) async throws {
         let id = job.id, file = lease.fileURL
+        if let session = job.session, let controller = control as? any MultipartPlanning, let capabilities {
+            try await capabilities.refreshIfNeeded()
+            if let layout = await capabilities.multipartLayout(for: job.request),
+               NetworkWorkScope.context?.priority == .interactive {
+                try await uploadBatch(job: job, session: session, lease: lease, controller: controller,
+                                      width: layout.width, limit: layout.limit)
+                return
+            }
+        }
         guard let session = job.session else { throw ResourceJournalError.invalidRecord }
-                let target: ResourceTransferPlan?
-                if background != nil, case .messageAttachment = job.request.usage,
-                   let controller = control as? any BackgroundResourceUploadControlling {
-                    try await capabilities?.refreshIfNeeded()
-                    if await capabilities?.allowsBackground() == true { target = try await controller.backgroundTarget(session) }
-                    else { target = try await control.target(session) }
-                } else { target = try await control.target(session) }
-                guard let plan = target else {
-                    try Task.checkCancellation()
-                    guard !closed else { throw CancellationError() }
-                    guard job.request.clientModes.contains(.httpPartPut) else { throw ClientMediaTransferError.invalidTarget }
-                    var confirmedBytes: Int64 = 0
-                    for part in session.confirmedParts {
-                        guard part.byteCount <= job.request.byteCount - confirmedBytes else { throw ClientMediaTransferError.invalidTarget }
-                        confirmedBytes += part.byteCount
-                    }
-                    guard confirmedBytes == job.request.byteCount else { throw ClientMediaTransferError.invalidTarget }
-                    try await store.finishResourceStep(id: id, owner: ownerID, next: .finalize, retryAt: now())
-                    return
-                }
-                try Task.checkCancellation()
-                try validateUploadPlan(plan, for: job.request)
-                if plan.backgroundAuthorization != nil {
-                    guard let background else { throw BackgroundTransferError.unsupported }
-                    try await background.enqueue(job: job, resourceOwner: ownerID, plan: plan, source: lease)
-                    return
-                }
-                do {
-                    if plan.mode == .httpPartPut {
-                        guard let range = plan.byteRange else { throw ClientMediaTransferError.invalidTarget }
-                        let part = try await resources.makeUploadPart(from: lease, range: range)
-                        do {
-                            if let checksum = plan.checksum {
-                                guard try ResourceFileDigest.sha256(fileURL: part.fileURL, expectedByteCount: plan.expectedByteCount) == checksum.value else {
-                                    throw ClientMediaTransferError.checksumMismatch
-                                }
-                            }
-                            try await uploadAttempt(id: id, file: part.fileURL, plan: plan)
-                            try await part.release()
-                        }
-                        catch { try? await part.release(); throw error }
-                    } else { try await uploadAttempt(id: id, file: file, plan: plan) }
-                } catch let failure as HTTPFailure {
-                    // An immutable single-object upload may already exist after a
-                    // lost success response. Only the control plane can verify its
-                    // size and digest; a conflict itself is never proof of success.
-                    guard plan.mode == .httpPut, failure.kind == .httpStatus,
-                          failure.service == "mediaProvider", failure.statusCode == 409 else { throw failure }
-                }
-                try Task.checkCancellation()
-                try await store.finishResourceStep(id: id, owner: ownerID, next: plan.mode == .httpPartPut ? .status : .finalize, retryAt: now())
+        let target: ResourceTransferPlan?
+        if background != nil, case .messageAttachment = job.request.usage,
+           let controller = control as? any BackgroundResourceUploadControlling {
+            try await capabilities?.refreshIfNeeded()
+            if await capabilities?.allowsBackground() == true { target = try await controller.backgroundTarget(session) }
+            else { target = try await control.target(session) }
+        } else { target = try await control.target(session) }
+        guard let plan = target else {
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            guard job.request.clientModes.contains(.httpPartPut) else { throw ClientMediaTransferError.invalidTarget }
+            var confirmedBytes: Int64 = 0
+            for part in session.confirmedParts {
+                guard part.byteCount <= job.request.byteCount - confirmedBytes else { throw ClientMediaTransferError.invalidTarget }
+                confirmedBytes += part.byteCount
+            }
+            guard confirmedBytes == job.request.byteCount else { throw ClientMediaTransferError.invalidTarget }
+            try await store.finishResourceStep(id: id, owner: ownerID, next: .finalize, retryAt: now())
+            return
+        }
+        try Task.checkCancellation()
+        try validateUploadPlan(plan, for: job.request)
+        if plan.backgroundAuthorization != nil {
+            guard let background else { throw BackgroundTransferError.unsupported }
+            try await background.enqueue(job: job, resourceOwner: ownerID, plan: plan, source: lease)
+            return
+        }
+        do {
+            if plan.mode == .httpPartPut {
+                try await uploadPart(id: id, lease: lease, plan: plan, generation: session.generation)
+            } else { try await uploadAttempt(id: id, file: file, plan: plan) }
+        } catch let failure as HTTPFailure {
+            // An immutable single-object upload may already exist after a
+            // lost success response. Only the control plane can verify its
+            // size and digest; a conflict itself is never proof of success.
+            guard plan.mode == .httpPut, failure.kind == .httpStatus,
+                  failure.service == "mediaProvider", failure.statusCode == 409 else { throw failure }
+        }
+        try Task.checkCancellation()
+        try await store.finishResourceStep(id: id, owner: ownerID, next: plan.mode == .httpPartPut ? .status : .finalize, retryAt: now())
+    }
+
+    private func uploadBatch(job: ResourceTransferJob, session: ResourceUploadSession, lease: ResourceFileLease,
+                             controller: any MultipartPlanning, width: Int64, limit: Int) async throws {
+        let total = job.request.byteCount
+        let count = Int((total - 1) / width + 1)
+        let confirmed = Set(session.confirmedParts.map(\.number))
+        guard session.confirmedParts.allSatisfy({
+            $0.number <= count && $0.byteCount == min(width, total - Int64($0.number - 1) * width)
+        }) else { throw ClientMediaTransferError.invalidTarget }
+        let numbers = Array((1...count).filter { !confirmed.contains($0) }.prefix(limit))
+        if numbers.isEmpty {
+            try await store.finishResourceStep(id: job.id, owner: ownerID, next: .finalize, retryAt: now())
+            return
+        }
+        let plans = try await controller.multipartTargets(session, numbers: numbers)
+        // Validate the entire batch before reading any source bytes.
+        for plan in plans {
+            try validateUploadPlan(plan, for: job.request)
+            guard let number = plan.partNumber, numbers.contains(number), let range = plan.byteRange,
+                  range.lowerBound == Int64(number - 1) * width,
+                  range.upperBound == min(Int64(number) * width, total) - 1
+            else { throw ClientMediaTransferError.invalidTarget }
+        }
+        var previous: (bytes: Int64, seconds: TimeInterval)?
+        for plan in plans {
+            try Task.checkCancellation()
+            guard !closed, let current = try await store.resourceTransfer(id: job.id),
+                  current.control == .run, !current.cancellationRequested else { throw CancellationError() }
+            // A short remaining grant is renewed by a new authoritative status
+            // round. Never reuse an expired signed URL after suspension.
+            let started = now()
+            guard ResourceByteBudget.canStartNextPart(bytes: plan.expectedByteCount,
+                remaining: plan.expiresAt.timeIntervalSince(started), previous: previous)
+            else { break }
+            try await uploadPart(id: job.id, lease: lease, plan: plan, generation: session.generation)
+            previous = (plan.expectedByteCount, now().timeIntervalSince(started))
+        }
+        try await store.finishResourceStep(id: job.id, owner: ownerID, next: .status, retryAt: now())
+    }
+
+    private func uploadPart(id: UUID, lease: ResourceFileLease, plan: ResourceTransferPlan, generation: Int64) async throws {
+        guard let range = plan.byteRange, let number = plan.partNumber else { throw ClientMediaTransferError.invalidTarget }
+        let part = try await resources.makeUploadPart(from: lease, range: range)
+        do {
+            if let checksum = plan.checksum,
+               try ResourceFileDigest.sha256(fileURL: part.fileURL, expectedByteCount: plan.expectedByteCount) != checksum.value {
+                throw ClientMediaTransferError.checksumMismatch
+            }
+            try await uploadAttempt(id: id, file: part.fileURL, plan: plan)
+            try Task.checkCancellation()
+            try await store.recordUploadedPart(id: id, owner: ownerID, generation: generation,
+                                               number: number, bytes: plan.expectedByteCount)
+            try await part.release()
+        } catch { try? await part.release(); throw error }
     }
 
     private func validateUploadPlan(_ plan: ResourceTransferPlan, for request: ResourceUploadRequest) throws {

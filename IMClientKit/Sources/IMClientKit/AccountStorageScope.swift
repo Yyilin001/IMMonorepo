@@ -2,6 +2,19 @@ import Foundation
 import IMCore
 
 public struct AccountStorageRoots: Equatable, Sendable {
+    // One generation for the account database, its bytes and the native
+    // callback index. Keep the credential deletion marker at its stable URL.
+    static let generation = "v59"
+    static let backgroundName = "IMBackgroundTransfers-" + generation
+    public static func persistentDirectory(for databaseURL: URL) -> URL {
+        databaseURL.appendingPathExtension("accounts-" + generation)
+    }
+
+    public init(databaseURL: URL, cachesDirectory: URL) {
+        let root = Self.persistentDirectory(for: databaseURL)
+        self.init(persistent: root, cache: cachesDirectory.appending(path: root.lastPathComponent, directoryHint: .isDirectory))
+    }
+
     public let persistent: URL
     public let cache: URL
     public init(persistent: URL, cache: URL) {

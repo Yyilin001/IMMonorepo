@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import MediaRangeCore
 import IMClientPlatform
 
 /// Synchronous OS-callback boundary of FileStore. Its small AFU permit is
@@ -18,7 +19,7 @@ package struct ResourceBackgroundDownloadInbox: Sendable {
         package let grant: ResourceBackgroundDownloadAuthorization
         package let originDigest: String
         package var state: State
-        var expectedBytes: Int64 { grant.expectedByteCount }
+        var expectedBytes: Int64 { grant.byteRange?.byteCount ?? grant.expectedByteCount }
         var checksum: ResourceChecksum { grant.checksum }
         var expiresAtMilliseconds: Int64 { grant.expiresAtMilliseconds }
     }
@@ -63,10 +64,19 @@ package struct ResourceBackgroundDownloadInbox: Sendable {
     /// Called synchronously before URLSession releases its temporary URL.
     /// No hashing or authorization occurs while locked; full verification and
     /// a fresh access grant remain prerequisites for account publication.
-    package func receive(_ location: URL, mapping: UUID, identifier: Int, origin: String?) throws {
+    package func receive(_ location: URL, mapping: UUID, identifier: Int, origin: String?,
+                         status: Int = 200, contentRange: String? = nil, contentEncoding: String? = nil,
+                         contentLength: Int64? = nil) throws {
         try Self.io.withLock { _ in
             var permit = try read(mapping)
             guard permit.state == .installed(identifier), origin == permit.originDigest else { throw BackgroundTransferError.mappingConflict }
+            if let interval = permit.grant.byteRange {
+                try PartialResponse.validate(status: status, contentRange: contentRange, contentEncoding: contentEncoding,
+                    contentLength: contentLength, requested: interval.lowerBound..<(interval.upperBound + 1),
+                    total: permit.grant.expectedByteCount)
+            } else {
+                guard status == 200 else { throw BackgroundTransferError.mappingConflict }
+            }
             let facts = try location.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
             guard facts.isRegularFile == true, facts.isSymbolicLink == false, let size = facts.fileSize,
                   Int64(size) == permit.expectedBytes else { throw ClientMediaTransferError.byteCountMismatch }

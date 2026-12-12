@@ -45,7 +45,12 @@ public struct MediaEdgeHTTPHandler: Sendable {
         rawMediaID: String,
         rawRoomID: String? = nil,
         rawMessageID: String? = nil,
-        rawImageSize: String? = nil
+        rawImageSize: String? = nil,
+        rawFavoriteID: String? = nil,
+        rangeStart: String? = nil,
+        rangeEnd: String? = nil,
+        rangeGeneration: String? = nil,
+        manifestDigest: String? = nil
     ) async throws -> MediaDownloadTargetEnvelope {
         guard rawMediaID.utf8.count <= 128 else { throw MediaEdgeHTTPHandlerError.invalidMediaID }
         let mediaID: MediaID
@@ -64,12 +69,44 @@ public struct MediaEdgeHTTPHandler: Sendable {
             message = .init(roomID: .init(uuid: roomUUID), messageID: .init(uuid: messageUUID))
         default: throw MediaEdgeHTTPHandlerError.invalidMessageLocation
         }
-        if let rawImageSize {
-            guard let raw = Int(rawImageSize), let size = MediaImagePreviewSize(rawValue: raw), let message
+        let favoriteID: UUID?
+        if let rawFavoriteID {
+            guard message == nil, rawFavoriteID.utf8.count == 36, let id = UUID(uuidString: rawFavoriteID)
             else { throw MediaEdgeHTTPHandlerError.invalidMessageLocation }
+            favoriteID = id
+        } else { favoriteID = nil }
+        let range: ResourceReadRange?
+        switch (rangeStart, rangeEnd, rangeGeneration, manifestDigest) {
+        case (nil, nil, nil, nil):
+            range = nil
+        case let (.some(start), .some(end), .some(generation), .some(digest)):
+            guard rawImageSize == nil, start.utf8.count <= 19, end.utf8.count <= 19, generation.utf8.count == 36,
+                  let low = Int64(start), let high = Int64(end), let token = UUID(uuidString: generation),
+                  let interval = try? ResourceByteRange(lowerBound: low, upperBound: high),
+                  high < ResourceBlockManifest.maximumByteCount, low % ResourceBlockManifest.blockByteCount == 0,
+                  let checksum = try? ResourceChecksum(value: digest)
+            else { throw MediaEdgeHTTPHandlerError.invalidMessageLocation }
+            range = .init(byteRange: interval, requestGeneration: token, manifestDigest: checksum,
+                          actor: actorUserID, device: deviceID, media: mediaID, message: message, favoriteID: favoriteID)
+        default:
+            throw MediaEdgeHTTPHandlerError.invalidMessageLocation
+        }
+        let preview: MediaImagePreviewSize?
+        if let rawImageSize {
+            guard let raw = Int(rawImageSize), let size = MediaImagePreviewSize(rawValue: raw)
+            else { throw MediaEdgeHTTPHandlerError.invalidMessageLocation }
+            preview = size
+        } else { preview = nil }
+        if let favoriteID {
+            guard let favorites = edge as? any FavoriteMediaResolving else { throw MediaStoreError.downloadNotAuthorized }
+            return try await favorites.favoriteTarget(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID,
+                favoriteID: favoriteID, size: preview, range: range)
+        }
+        if let size = preview {
+            guard let message else { throw MediaEdgeHTTPHandlerError.invalidMessageLocation }
             return try await edge.imagePreviewTarget(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID, message: message, size: size)
         }
-        let target = try await edge.downloadTarget(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID, message: message)
+        let target = try await edge.downloadTarget(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID, message: message, range: range)
         do {
             return try .init(plan: target)
         } catch {

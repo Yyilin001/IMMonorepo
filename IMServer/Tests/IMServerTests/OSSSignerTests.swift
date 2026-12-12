@@ -24,11 +24,23 @@ struct OSSSignerTests {
             #expect(direct.url.path == "/" + (try storage.key(downloadStorage)))
             #expect(direct.url.query?.contains("x-oss-signature=") == true)
             #expect(direct.expectedByteCount == 42 && direct.mode == .httpGet)
+            let hash = try ResourceChecksum(sha256WireBytes: Data(repeating: 7, count: 32))
+            let manifest = try ResourceBlockManifest(byteCount: 42, checksum: hash, blockChecksums: [hash])
+            let range = try ResourceReadRange(byteRange: .init(lowerBound: 0, upperBound: 41), requestGeneration: UUID(),
+                manifestDigest: manifest.digest, actor: .init(uuid: UUID()), device: .init(uuid: UUID()),
+                media: media, message: nil)
+            let partial = try await delivery.issue(.init(facts: .init(reference: downloadStorage, byteCount: 42,
+                sha256: hash.sha256WireBytes(), blockManifest: manifest), expiresAt: Date().addingTimeInterval(60), range: range))
+            #expect(range.matches(partial))
+            #expect(partial.headers.first?.name == "x-resource-range-scope")
+            let fields = URLComponents(url: partial.url, resolvingAgainstBaseURL: false)?.queryItems
+            #expect(fields?.first { $0.name == "x-oss-additional-headers" }?.value == "range;x-resource-range-scope")
+
             let service = try ResourceService(resolve: { _,_,_,_ in throw ResourceProviderError.configurationInvalid },
                 registry: registry, transports: [transport], maximumBytes: transport.capabilities.maximumBytes,
                 allocate: { _ in try storage.allocate() })
             let capabilities = try service.capabilities()
-            #expect(capabilities.version == 2 && capabilities.backgroundTransfer)
+            #expect(capabilities.version == 3 && capabilities.backgroundTransfer)
             #expect(Set(capabilities.uploadModes) == [.httpPut, .httpPartPut] && capabilities.maximumParts == 32)
             #expect(try JSONDecoder().decode(ResourceCapabilities.self, from: JSONEncoder().encode(capabilities)) == capabilities)
             let session = MediaUploadSessionID(uuid: UUID()), bytes: Int64 = 9 * 1_024 * 1_024

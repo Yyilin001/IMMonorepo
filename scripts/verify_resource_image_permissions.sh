@@ -13,7 +13,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL \
     set -eu
     root=/workspace/IMServer/.build/release
     for product in IMAccountServerApp IMServerApp IMOperatorServerApp \
-        IMLocalGatewayProbe IMResourceImageWorker; do
+        IMLocalGatewayProbe; do
       test -f "$root/$product" && test -r "$root/$product" && test -x "$root/$product" || {
         echo "Runtime product unavailable or not executable: $product" >&2
         exit 1
@@ -23,7 +23,6 @@ docker run --rm --network=none --read-only --cap-drop=ALL \
       test -r "$root/$bundle/Info.plist"
       test -r "$root/$bundle/PrivacyInfo.xcprivacy"
     done
-    "$root/IMResourceImageWorker" --check
     /usr/bin/ffprobe -version >/dev/null
     echo "Runtime executable permissions, bundles and media tools passed."
   '

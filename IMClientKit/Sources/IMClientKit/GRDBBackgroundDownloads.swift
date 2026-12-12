@@ -22,6 +22,9 @@ extension GRDBLocalSyncStore {
             history_retired INTEGER NOT NULL DEFAULT 0 CHECK(history_retired IN (0,1)),
             finished_at REAL,
             state TEXT NOT NULL CHECK(state IN ('preparing','paused','pausing','transferring','downloaded','cancelled','completed','stopped','failed')),
+            range_request BLOB CHECK(range_request IS NULL OR
+                (transport='background' AND identity IS NOT NULL AND byte_count IS NOT NULL AND
+                 room_id IS NOT NULL AND length(range_request) BETWEEN 1 AND 1024)),
             mapping_id TEXT UNIQUE,
             session_id TEXT,
             task_identifier INTEGER CHECK(task_identifier >= 0),
@@ -56,7 +59,7 @@ extension GRDBLocalSyncStore {
         );
         CREATE INDEX resource_download_created ON resource_download_jobs(created_at DESC,job_id DESC);
         CREATE UNIQUE INDEX resource_download_live_identity ON resource_download_jobs(identity)
-            WHERE transport='foreground' AND state NOT IN ('completed','stopped','failed');
+            WHERE identity IS NOT NULL AND state NOT IN ('completed','stopped','failed');
         CREATE INDEX resource_download_history ON resource_download_jobs(finished_at DESC,job_id DESC)
             WHERE finished_at IS NOT NULL;
         CREATE INDEX resource_download_resume ON resource_download_jobs(created_at,job_id)
@@ -79,7 +82,7 @@ extension GRDBLocalSyncStore {
                 // reconciliation never resets the bounded failure counter.
                 if retryPaused, case .paused = existing.state {
                     try db.execute(sql: "UPDATE resource_download_jobs SET state='preparing',attempt_count=0,retry_at_milliseconds=0,work_priority=? WHERE job_id=? AND state='paused'", arguments: [priority.rawValue,existing.id.uuidString])
-                    return .init(id: existing.id, mediaID: existing.mediaID, message: existing.message, state: .preparing, priority: priority)
+                    return .init(id: existing.id, mediaID: existing.mediaID, message: existing.message, state: .preparing, priority: priority, range: existing.range)
                 }
                 return existing
             }
@@ -126,10 +129,11 @@ extension GRDBLocalSyncStore {
         try databasePool.write { db in
             try Self.requireDownloadAccount(accountID, db: db)
             guard let row = try Row.fetchOne(db, sql: "SELECT byte_count,sha256 FROM resource_download_jobs WHERE job_id=? AND transport='background' AND state NOT IN ('cancelled','completed','stopped','failed')", arguments: [id.uuidString]) else { throw BackgroundTransferError.mappingConflict }
+            let total = target.blockManifest?.byteCount ?? target.expectedByteCount
             if let bytes: Int64 = row["byte_count"] {
-                guard bytes == target.expectedByteCount, row["sha256"] as String == target.checksum.value else { throw ResourceStorageError.integrityMismatch }
+                guard bytes == total, row["sha256"] as String == target.checksum.value else { throw ResourceStorageError.integrityMismatch }
             } else {
-                try db.execute(sql: "UPDATE resource_download_jobs SET byte_count=?,sha256=? WHERE job_id=?", arguments: [target.expectedByteCount,target.checksum.value,id.uuidString])
+                try db.execute(sql: "UPDATE resource_download_jobs SET byte_count=?,sha256=? WHERE job_id=?", arguments: [total,target.checksum.value,id.uuidString])
             }
         }
     }
@@ -176,11 +180,17 @@ extension GRDBLocalSyncStore {
     func installBackgroundDownloadTask(id: UUID, task: BackgroundDownloadTask, accountID: UserID) throws {
         try databasePool.write { db in
             try Self.requireDownloadAccount(accountID, db: db)
+            guard let row = try Row.fetchOne(db, sql: "SELECT range_request,byte_count,sha256 FROM resource_download_jobs WHERE job_id=?",
+                        arguments: [id.uuidString]),
+                  try Self.rangeRequest(row) == task.range,
+                  (row["byte_count"] as Int64? ?? task.objectByteCount) == task.objectByteCount,
+                  (row["sha256"] as String? ?? task.checksum.value) == task.checksum.value
+            else { throw BackgroundTransferError.mappingConflict }
             try db.execute(sql: """
                 UPDATE resource_download_jobs SET state='transferring',mapping_id=?,session_id=?,task_identifier=?,grant_id=?,
                     expected_bytes=?,checksum=?,origin_digest=?,expires_at_milliseconds=?,byte_count=?,sha256=? WHERE job_id=? AND transport='background' AND state='preparing'
                 """, arguments: [task.id.uuidString, task.sessionID.uuidString, task.identifier, task.grantID.uuidString, task.expectedByteCount,
-                    task.checksum.value, task.originDigest, task.expiresAtMilliseconds,task.expectedByteCount,task.checksum.value,id.uuidString])
+                    task.checksum.value, task.originDigest, task.expiresAtMilliseconds,task.objectByteCount,task.checksum.value,id.uuidString])
             guard db.changesCount == 1 else { throw BackgroundTransferError.mappingConflict }
         }
     }
@@ -257,13 +267,20 @@ extension GRDBLocalSyncStore {
         let location: MediaMessageLocation?
         if let room, let message { location = try .init(roomID: .init(room), messageID: .init(message)) }
         else { guard room == nil && message == nil else { throw BackgroundTransferError.mappingConflict }; location = nil }
+        let range = try rangeRequest(row)
         let task: BackgroundDownloadTask?
         if let session: String = row["session_id"] {
             guard let mappingID = UUID(uuidString: row["mapping_id"]), let sessionID = UUID(uuidString: session), let grantID = UUID(uuidString: row["grant_id"])
             else { throw BackgroundTransferError.mappingConflict }
-            task = try .init(id: mappingID, sessionID: sessionID, identifier: row["task_identifier"], grantID: grantID,
-                expectedByteCount: row["expected_bytes"], checksum: .init(value: row["checksum"]),
-                originDigest: row["origin_digest"], expiresAtMilliseconds: row["expires_at_milliseconds"])
+            let identifier: Int = row["task_identifier"]
+            let expectedBytes: Int64 = row["expected_bytes"]
+            let checksum = try ResourceChecksum(value: row["checksum"])
+            let origin: String = row["origin_digest"]
+            let expiry: Int64 = row["expires_at_milliseconds"]
+            let total: Int64? = row["byte_count"]
+            task = try BackgroundDownloadTask(id: mappingID, sessionID: sessionID, identifier: identifier,
+                grantID: grantID, expectedByteCount: expectedBytes, checksum: checksum,
+                originDigest: origin, expiresAtMilliseconds: expiry, range: range, objectByteCount: total)
         } else { task = nil }
         let state: BackgroundDownloadJob.State
         switch row["state"] as String {
@@ -277,6 +294,93 @@ extension GRDBLocalSyncStore {
         }
         guard let priority = NetworkWorkPriority(rawValue: row["work_priority"]) else { throw BackgroundTransferError.mappingConflict }
         return try .init(id: id, mediaID: .init(row["media_id"]), message: location, state: state,
-            attemptCount: row["attempt_count"], retryAtMilliseconds: row["retry_at_milliseconds"], priority: priority)
+            attemptCount: row["attempt_count"], retryAtMilliseconds: row["retry_at_milliseconds"], priority: priority, range: range)
+    }
+}
+
+extension GRDBLocalSyncStore {
+    static func rangeRequest(_ row: Row) throws -> BackgroundRangeRequest? {
+        try (row["range_request"] as Data?).map { try JSONDecoder().decode(BackgroundRangeRequest.self, from: $0) }
+    }
+
+    /// Transfer one exact interval to the native session without creating
+    /// a second logical download or changing the immutable object identity.
+    func handOffBackgroundRange(id: UUID, owner: UUID, accountID: UserID, target: ClientMediaTransferTarget) throws {
+        guard let grant = target.backgroundDownloadAuthorization, let range = BackgroundRangeRequest(grant),
+              let manifest = target.blockManifest, range.matches(manifest) else { throw BackgroundTransferError.invalidAuthorization }
+        try databasePool.write { db in
+            try Self.requireDownloadAccount(accountID, db: db)
+            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM resource_download_jobs WHERE transport='background' AND finished_at IS NULL") ?? 0 < 4
+            else { throw BackgroundTransferError.capacityExceeded }
+            try db.execute(sql: """
+                UPDATE resource_download_jobs SET transport='background',state='preparing',range_request=?,resume_requested=0,
+                    issue=NULL,retry_at_milliseconds=0
+                WHERE job_id=? AND transport='foreground' AND execution_owner=? AND state='transferring' AND control='run'
+                    AND byte_count=? AND sha256=? AND room_id IS NOT NULL
+                """, arguments: [try JSONEncoder().encode(range),id.uuidString,owner.uuidString,
+                                  manifest.byteCount,manifest.checksum.value])
+            guard db.changesCount == 1 else { throw CancellationError() }
+        }
+    }
+
+    /// A verified gap can only be consumed once. Return ownership to the
+    /// foreground after committing coverage, before deleting the OS receipt.
+    func reclaimBackgroundRange(id: UUID, mapping: UUID, accountID: UserID, owner: UUID,
+                                request: BackgroundRangeRequest) throws {
+        try databasePool.write { db in
+            try Self.requireDownloadAccount(accountID, db: db)
+            guard let row = try Row.fetchOne(db, sql: "SELECT range_request FROM resource_download_jobs WHERE job_id=? AND mapping_id=?",
+                arguments: [id.uuidString, mapping.uuidString]), try Self.rangeRequest(row) == request
+            else { throw BackgroundTransferError.mappingConflict }
+            try db.execute(sql: """
+                UPDATE resource_download_jobs SET transport='foreground',state='transferring',execution_owner=?,resume_requested=1,
+                    range_request=NULL,mapping_id=NULL,session_id=NULL,task_identifier=NULL,grant_id=NULL,
+                    expected_bytes=NULL,checksum=NULL,origin_digest=NULL,expires_at_milliseconds=NULL,
+                    attempt_count=0,retry_at_milliseconds=0,issue=NULL
+                WHERE job_id=? AND transport='background' AND control='run' AND state='downloaded' AND mapping_id=?
+                  AND (execution_owner IS NULL OR execution_owner=?)
+                """, arguments: [owner.uuidString,id.uuidString,mapping.uuidString,owner.uuidString])
+            guard db.changesCount == 1 else { throw CancellationError() }
+        }
+    }
+}
+
+extension ResourceFileJournal {
+    func activeBackgroundRange(identity: String) throws -> (id: UUID, request: BackgroundRangeRequest)? {
+        try databasePool.read { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT job_id,range_request FROM resource_download_jobs
+                WHERE identity=? AND transport='background' AND finished_at IS NULL AND range_request IS NOT NULL
+                """, arguments: [identity]) else { return nil }
+            guard let id = UUID(uuidString: row["job_id"]), let range = try GRDBLocalSyncStore.rangeRequest(row)
+            else { throw BackgroundTransferError.mappingConflict }
+            return (id,range)
+        }
+    }
+
+    func waitUntilRangeReleased(identity: String, generation: UUID) async throws {
+        let observations = databasePool.values { db -> Bool in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT range_request FROM resource_download_jobs
+                WHERE identity=? AND transport='background' AND control='run' AND range_request IS NOT NULL
+                  AND (state IN ('preparing','transferring') OR
+                      (state='downloaded' AND (execution_owner IS NOT NULL OR resume_requested=1)))
+                """, arguments: [identity]) else { return false }
+            return try GRDBLocalSyncStore.rangeRequest(row)?.generation == generation
+        }
+        for try await active in observations {
+            try Task.checkCancellation()
+            if !active { return }
+        }
+        throw CancellationError()
+    }
+
+    func detachRangeOwner(_ id: UUID, owner: UUID) throws {
+        try databasePool.write { db in
+            try db.execute(sql: """
+                UPDATE resource_download_jobs SET execution_owner=NULL
+                WHERE job_id=? AND transport='background' AND range_request IS NOT NULL AND execution_owner=?
+                """, arguments: [id.uuidString,owner.uuidString])
+        }
     }
 }

@@ -228,7 +228,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
                 guard let variantID = variant.uuidValue else { throw ResourceProviderError.preconditionFailed }
                 query = """
                     SELECT v.reference_json::text AS reference,v.byte_count,v.sha256,
-                        CASE WHEN v.recipe='preview' THEN 'image/jpeg' ELSE 'image/png' END AS variant_type
+                        'image/jpeg' AS variant_type
                     FROM im.resource_variants v JOIN im.resource_catalog c
                       ON c.media_id=v.media_id AND c.generation=v.generation
                     WHERE v.media_id=\(bind: try request.source.mediaID.requireUUID())
@@ -263,7 +263,9 @@ public struct PostgresResourceImportStore: ResourceImportPort {
     private func heldSource(_ request: ResourceImportRequest, actor: UserID, sql: any SQLDatabase) async throws -> ImportSourceFacts? {
         guard let hold = try await sql.raw("""
             SELECT hold.request_json::text AS request_text,hold.reference_json::text AS reference,
-                hold.byte_count,hold.sha256,hold.content_type,hold.released_at,catalog.display_name
+                hold.byte_count,hold.sha256,hold.content_type,hold.released_at,catalog.display_name,
+                (SELECT catalog.block_manifest FROM im.resource_blob_placements p WHERE p.media_id=hold.media_id
+                 AND p.generation=catalog.generation AND p.reference_json=hold.reference_json AND p.state='active') AS manifest
             FROM im.resource_import_holds hold JOIN im.resource_catalog catalog ON catalog.media_id=hold.media_id
             WHERE hold.actor_user_id=\(bind: try actor.requireUUID()) AND hold.operation_id=\(bind: try request.operationID.requireUUID())
             """).first(decoding: ImportHoldRow.self) else { return nil }
@@ -272,7 +274,8 @@ public struct PostgresResourceImportStore: ResourceImportPort {
         else { throw MediaStoreError.idempotencyConflict }
         return try .init(contentType: hold.contentType, displayName: .init(hold.displayName), facts: .init(
             reference: ServerJSON.decode(StoredObjectReference.self, from: Data(hold.reference.utf8)),
-            byteCount: hold.byteCount, sha256: hold.sha256))
+            byteCount: hold.byteCount, sha256: hold.sha256,
+            blockManifest: hold.manifest.map { try ServerJSON.decode(ResourceBlockManifest.self, from: $0) }))
     }
 
     private func encode<T: Encodable>(_ value: T) throws -> String { String(decoding: try ServerJSON.encode(value), as: UTF8.self) }
@@ -289,10 +292,11 @@ private struct ImportSourceRow: Decodable {
     enum CodingKeys: String, CodingKey { case reference, byteCount = "byte_count", sha256, variantType = "variant_type" }
 }
 private struct ImportHoldRow: Decodable {
+    let manifest: Data?
     let requestText: String; let reference: String; let byteCount: Int64; let sha256: Data
     let contentType: String; let displayName: String; let releasedAt: Date?
     enum CodingKeys: String, CodingKey {
-        case requestText = "request_text", reference, byteCount = "byte_count", sha256, contentType = "content_type", releasedAt = "released_at", displayName = "display_name"
+        case manifest, requestText = "request_text", reference, byteCount = "byte_count", sha256, contentType = "content_type", releasedAt = "released_at", displayName = "display_name"
     }
 }
 private struct ImportRecoveryRow: Decodable {

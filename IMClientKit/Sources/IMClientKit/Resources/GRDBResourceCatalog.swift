@@ -195,6 +195,18 @@ public struct ResourceFileJournal: Sendable {
         }
     }
 
+    func cachedOriginalWithoutMessage(mediaID: MediaID) throws -> ResourceFileRecord? {
+        let family = Self.messageDownloadFamily(mediaID: mediaID, roomID: nil)
+        return try databasePool.read { db in
+            try Row.fetchOne(db, sql: Self.fileSelectSQL + """
+
+                WHERE f.state='published' AND f.file_id IN
+                    (SELECT file_id FROM resource_cached_versions WHERE media_id=? AND family=?)
+                LIMIT 1
+                """, arguments: [mediaID.rawValue, family]).map(Self.decode)
+        }
+    }
+
     static func messageDownloadFamily(mediaID: MediaID, roomID: RoomID?) -> String {
         roomID.map { "message:\($0.rawValue):\(mediaID.rawValue)" } ?? "message:\(mediaID.rawValue)"
     }
@@ -266,6 +278,16 @@ public struct ResourceFileJournal: Sendable {
         try databasePool.read { db in
             guard let token = try Data.fetchOne(db, sql: "SELECT token FROM resource_access_generation WHERE singleton=1"), token.count == 16 else { throw ResourceStorageError.invalidRecord }
             return token
+        }
+    }
+
+    func requireFavoriteAccess(_ id: UUID, mediaID: MediaID, bytes: Int64? = nil) throws {
+        try databasePool.read { db in
+            guard let favorite = try GRDBLocalSyncStore.favorite(id: id, db: db),
+                  favorite.state == .saved, favorite.snapshot.id == id,
+                  favorite.snapshot.attachments.contains(where: {
+                      $0.mediaID == mediaID && (bytes == nil || $0.byteCount == bytes)
+                  }) else { throw ResourceStorageError.unavailable }
         }
     }
 

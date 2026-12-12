@@ -41,6 +41,8 @@ private struct ConversationMediaAttachmentRowContent: View {
         var id: String { switch self { case .player: "player"; case .preview: "preview" } }
     }
 
+    @State private var coverID = UUID()
+    @Environment(\.accountResourceLibrary) private var library
     @Environment(\.imWindowSize) private var imWindowSize
     @State private var quickLookPath = NavigationPath()
 
@@ -51,6 +53,7 @@ private struct ConversationMediaAttachmentRowContent: View {
     let presentation: MediaPresentation
     let index: Int
     @State private var presentedSheet: PresentedSheet?
+    @State private var streamingSheet = false
     @State private var previewRequested = false
     @State private var model = ConversationMediaAttachmentRowModel()
     @State private var completionRevealProgress: Double
@@ -91,32 +94,59 @@ private struct ConversationMediaAttachmentRowContent: View {
         } else {
         switch mediaNode.downloadState {
         case .notDownloaded:
-            downloadButton(title: downloadTitle, systemImage: "arrow.down.circle")
+            if presentation.kind == .audio {
+                Button("播放音频", systemImage: "play.circle") { streamingSheet = true }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier(identifier + ".play")
+            }
+            if mediaNode.transfer == nil { downloadButton(title: downloadTitle, systemImage: "arrow.down.circle") }
         case .downloading:
-            Label("正在下载\(kindLabel)", systemImage: "arrow.down.circle")
-                .font(.caption)
-                .foregroundStyle(secondaryContentColor)
-                .accessibilityLabel("正在下载\(kindLabel)")
-                .accessibilityIdentifier(identifier)
+            if mediaNode.transfer == nil {
+                Label("正在下载\(kindLabel)", systemImage: "arrow.down.circle")
+                    .font(.caption)
+                    .foregroundStyle(secondaryContentColor)
+                    .accessibilityLabel("正在下载\(kindLabel)")
+                    .accessibilityIdentifier(identifier)
+            }
         case .downloaded(let downloaded):
             downloadedContent(downloaded)
         case .failed:
-            downloadButton(title: "重新下载\(kindLabel)", systemImage: "arrow.clockwise")
+            if mediaNode.transfer == nil { downloadButton(title: "重新下载\(kindLabel)", systemImage: "arrow.clockwise") }
         }
         }
+        if let transfer = mediaNode.transfer, let library {
+            ResourceTransferStatusView(transfer: transfer)
+            ResourceTransferControls(center: library.center, transfer: transfer).id(transfer.id)
+        } else if mediaNode.needsAuthorization {
+            Label("已在本机，联网后验证", systemImage: "lock").font(.caption)
         }
+        if case .downloaded(let downloaded) = mediaNode.downloadState {
+            ResourceOriginalShareButton(downloaded: downloaded, presentation: presentation,
+                onFailure: { store.mediaFileUnavailable(downloaded) })
+        }
+        }
+        .environment(store)
+        .onChange(of: presentedSheet != nil || streamingSheet) { _, shown in store.setMediaPresented(shown, id: coverID) }
         .foregroundStyle(contentColor)
         .tint(contentColor)
+        .sheet(isPresented: $streamingSheet) {
+            LocalMediaPlayerSheet(downloaded: nil, kind: presentation.kind, contentType: presentation.contentType,
+                accessibilityIdentifier: identifier + ".player", onUnavailable: { streamingSheet = false },
+                stream: { try await store.openPlayback(media, from: message) },
+                onDownload: { Task { await store.downloadMedia(media, from: message) } })
+        }
+        .onChange(of: message.isWithdrawn) { _, withdrawn in
+            if withdrawn { streamingSheet = false; presentedSheet = nil }
+        }
         .task(id: [message.id, String(message.revision), media.mediaID.rawValue].joined(separator: ":")) {
-            if presentation.kind == .image || presentation.kind == .animatedImage {
-                await store.loadImagePreview(media, from: message)
-            } else if presentation.kind == .video {
+            if [.image, .animatedImage, .video].contains(presentation.kind) {
                 async let cached: Void = store.restoreCachedMedia(media, from: message)
                 async let preview: Void = store.loadImagePreview(media, from: message)
                 _ = await (cached, preview)
             } else { await store.restoreCachedMedia(media, from: message) }
         }
         .onDisappear {
+            store.setMediaPresented(false, id: coverID)
             store.releaseRowFiles(for: media.mediaID)
             previewRequested = false
             Task { await model.dismissPreview() }
@@ -201,6 +231,25 @@ private struct ConversationMediaAttachmentRowContent: View {
         return try? .init(width: width, height: height)
     }
 
+    /// Preserve the original file for animated images and oversized originals.
+    /// Quick Look owns decoding these formats instead of flattening frame zero.
+    private var nativeOriginal: (@MainActor () async -> ResourcePresentation?)? {
+        guard let descriptor = presentation.resourceDescriptor else { return nil }
+        let largest = max(descriptor.pixelWidth ?? 0, descriptor.pixelHeight ?? 0)
+        guard presentation.kind == .animatedImage || largest > 2048 ||
+                descriptor.byteCount > 2 * 1024 * 1024 else { return nil }
+        return {
+            await store.downloadMedia(media, from: message)
+            guard !Task.isCancelled, case .downloaded(let file) = store.mediaDownloadState(for: media) else { return nil }
+            do {
+                let lease = try await LocalMediaShareSheet.prepareLease(file.borrowFile(), kind: presentation.kind,
+                    contentType: presentation.contentType, displayName: descriptor.displayName)
+                guard !Task.isCancelled else { await lease.release(); return nil }
+                return ResourcePresentation(purpose: .preview, descriptor: descriptor, lease: lease)
+            } catch { return nil }
+        }
+    }
+
     private func imageAttachment(mediaNode: MediaStateNode) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ConversationImageLayout(
@@ -212,6 +261,7 @@ private struct ConversationMediaAttachmentRowContent: View {
                         accessibilityValue: byteCountLabel, accessibilityIdentifier: identifier + ".preview",
                         initialImage: mediaNode.initialPreview?.image,
                         maximumPixelSize: 1280, loadOriginal: { await store.originalImage(media, from: message) },
+                        loadNativeOriginal: nativeOriginal,
                         onUnavailable: { store.imagePreviewUnavailable(file) })
                         .progressivePixelReveal(
                             progress: completionRevealProgress,
@@ -225,7 +275,8 @@ private struct ConversationMediaAttachmentRowContent: View {
                         .accessibilityIdentifier(identifier)
                 } else if message.isOutgoing, !message.isWithdrawn,
                           let pixels = store.outgoingPreview(for: media.mediaID) {
-                    ZoomableConversationImage(image: pixels, loadOriginal: { await store.originalImage(media, from: message) })
+                    ZoomableConversationImage(image: pixels, originalSize: byteCountLabel,
+                        loadOriginal: { await store.originalImage(media, from: message) }, loadNativeOriginal: nativeOriginal)
                         .progressivePixelReveal(
                             progress: completionRevealProgress,
                             densityScale: 1.0,
@@ -256,10 +307,14 @@ private struct ConversationMediaAttachmentRowContent: View {
                     showsCompletionBar = false
                 }
             }
-            if mediaNode.previewState == .failed, ConversationDetailStore.allowsOriginalWithoutPreview(presentation) {
+            if mediaNode.previewState == .failed, mediaNode.transfer == nil,
+               ConversationDetailStore.allowsOriginalWithoutPreview(presentation) {
                 ZoomableConversationImage(image: nil, originalSize: byteCountLabel,
-                    loadOriginal: { await store.originalWithoutPreview(media, from: message) })
+                    loadOriginal: { await store.originalWithoutPreview(media, from: message) }, loadNativeOriginal: nativeOriginal)
                     .accessibilityIdentifier(identifier + ".original")
+            } else if mediaNode.previewState == .failed, mediaNode.transfer == nil,
+                      mediaNode.downloadState == .notDownloaded || mediaNode.downloadState == .failed {
+                downloadButton(title: "作为文件下载 · " + byteCountLabel, systemImage: "arrow.down.circle")
             }
             if let failure = model.fileActionFailure {
                 Text(failure).font(.caption).foregroundStyle(secondaryContentColor)
@@ -294,7 +349,9 @@ private struct ConversationMediaAttachmentRowContent: View {
             completionRevealProgress: completionRevealProgress,
             showsCompletionBar: showsCompletionBar,
             onDownload: { Task { await store.downloadMedia(media, from: message) } },
-            onPlay: { presentedSheet = .player },
+            onPlay: {
+                if downloadedMedia == nil { streamingSheet = true } else { presentedSheet = .player }
+            },
             onPosterUnavailable: { file in store.imagePreviewUnavailable(file) }
         )
         .task(id: media.mediaID) {
@@ -325,7 +382,12 @@ private struct ConversationMediaAttachmentRowContent: View {
     @ViewBuilder
     private func downloadButton(title: String, systemImage: String) -> some View {
         Button(title, systemImage: systemImage) {
-            Task { await store.downloadMedia(media, from: message) }
+            Task {
+                await store.downloadMedia(media, from: message)
+                if presentation.kind == .file, case .downloaded = mediaNode.downloadState {
+                    previewRequested = true
+                }
+            }
         }
         .font(.caption)
         .frame(minWidth: 44, minHeight: 44)
@@ -347,7 +409,7 @@ private struct ConversationMediaAttachmentRowContent: View {
     }
 
     private var downloadTitle: String {
-        "下载\(kindLabel)"
+        mediaNode.needsAuthorization ? "验证并打开" : "下载\(kindLabel)"
     }
 
     private var byteCountLabel: String {
@@ -561,12 +623,21 @@ private struct VideoAttachmentBubble: View {
     private func bubbleActionContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         switch downloadState {
         case .notDownloaded:
-            Button(action: onDownload) { content() }
+            Button(action: onPlay) { content() }
                 .buttonStyle(.plain)
-                .accessibilityLabel("下载视频")
+                .accessibilityLabel("播放视频")
                 .accessibilityValue(badgeText)
-                .accessibilityHint("重新验证权限后下载视频到此设备，\(byteCountLabel)")
-                .accessibilityIdentifier(identifier)
+                .accessibilityHint("按需加载，\(byteCountLabel)")
+                .accessibilityIdentifier(identifier + ".play")
+                .overlay(alignment: .topTrailing) {
+                    Button(action: onDownload) {
+                        Image(systemName: "arrow.down.circle.fill").font(.title2)
+                            .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("下载完整视频")
+                    .accessibilityIdentifier(identifier)
+                }
         case .downloading:
             content()
                 .accessibilityElement(children: .combine)
@@ -594,7 +665,7 @@ private struct VideoAttachmentBubble: View {
     private var centerOverlay: some View {
         switch downloadState {
         case .notDownloaded:
-            Image(systemName: "arrow.down.circle.fill")
+            Image(systemName: "play.circle.fill")
                 .font(.system(size: 44))
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(.white, .black.opacity(0.55))

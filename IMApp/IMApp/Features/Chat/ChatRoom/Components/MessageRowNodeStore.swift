@@ -73,6 +73,8 @@ final class MessageRowNodeStore {
 @MainActor
 @Observable
 final class MediaStateNode {
+    var needsAuthorization = false
+    var transfer: ManagedResourceTransfer?
     var downloadState: ConversationMediaDownloadState
     var previewState: ConversationMediaDownloadState?
     var initialPreview: SendableImage?
@@ -154,6 +156,8 @@ final class MediaStateNodeStore {
                 continue
             }
             if !visibleMediaIDs.contains(mediaID) {
+                node.needsAuthorization = false
+                node.transfer = nil
                 if node.downloadState != .notDownloaded { node.downloadState = .notDownloaded }
                 if node.previewState != nil { node.previewState = nil }
                 if node.initialPreview != nil { node.initialPreview = nil }

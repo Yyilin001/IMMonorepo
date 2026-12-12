@@ -144,6 +144,11 @@ struct ConversationStoreTests {
         #expect(store.mediaDownloadState(for: media) == .notDownloaded)
         #expect(await store.originalImage(media, from: message) === pixel.image)
         #expect(await reader.requests() == [media])
+        await reader.denyAccess()
+        await store.downloadMedia(media, from: message)
+        #expect(store.initialImagePreviews[media.mediaID] == nil)
+        #expect(store.imagePreviewStates[media.mediaID] == .failed)
+        #expect(store.mediaDownloadState(for: media) == .failed)
         await thumbnails.close(); try await files.close()
     }
 
@@ -309,6 +314,43 @@ struct ConversationStoreTests {
         #expect(store.mediaDownloadState(for: reference) == (hit ? .downloaded(file) : .notDownloaded))
         #expect(await reader.requests().isEmpty)
         #expect(store.messageActionFeedback == nil)
+    }
+
+    @Test("已过期的本机原件只在用户操作后验证，滑过消息不触发授权或正文下载")
+    func passiveExpiredOriginalNeedsExplicitAuthorization() async throws {
+        let reference = MediaReference(mediaID: .init(uuid: UUID()))
+        let message = ConversationMessageItem(id: UUID().uuidString, revision: 1, text: "cached photo",
+            media: [reference], mediaPresentations: [try testPresentation(for: reference)], createdAt: .now,
+            isOutgoing: false, isWithdrawn: false)
+        let file = DownloadedConversationMedia(mediaID: reference.mediaID, fileURL: URL(fileURLWithPath: "/tmp/expired"))
+        let reader = ConversationMediaDownloaderFake(result: .success(file), cached: file, presence: .needsAuthorization)
+        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: [message]),
+            sender: nil, userID: "current-user", roomID: "room-a", mediaDownloader: reader)
+        await store.refresh()
+        let node = store.mediaStateNode(for: reference.mediaID)
+        for _ in 0..<20 { await store.restoreCachedMedia(reference, from: message) }
+        #expect(node.needsAuthorization)
+        #expect(node.downloadState == .notDownloaded)
+        #expect(await reader.cacheLookups == 0)
+        #expect(await reader.requests().isEmpty)
+        await store.downloadMedia(reference, from: message)
+        #expect(await reader.requests() == [reference])
+        #expect(node.downloadState == .downloaded(file))
+        #expect(!node.needsAuthorization)
+    }
+
+    @Test("多个查看器逐一退出后才恢复已读上报")
+    func multipleMediaPresentationsSuppressReadReports() {
+        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: []),
+            sender: nil, userID: "current-user", roomID: "room-a")
+        let first = UUID(), second = UUID()
+        store.setMediaPresented(true, id: first)
+        store.setMediaPresented(true, id: second)
+        store.setMediaPresented(false, id: first)
+        store.setMediaPresented(false, id: first)
+        #expect(store.coveringMedia == [second])
+        store.setMediaPresented(false, id: second)
+        #expect(store.coveringMedia.isEmpty)
     }
 
     @Test("a normalized photo enters the real chat draft without a provider or normalization file")
@@ -1016,7 +1058,7 @@ struct ConversationStoreTests {
         await store.downloadMedia(reference, from: message)
 
         #expect(store.mediaDownloadState(for: reference) == .failed)
-        #expect(store.messageActionFeedback == "附件下载失败，请稍后重试。")
+        #expect(store.messageActionFeedback == ResourceFailure.message(ConversationMediaDownloadFailure.failed))
     }
 
     @Test func refreshedRedactionDiscardsEveryCachedAttachmentFromTheFormerMessage() async throws {
@@ -1130,7 +1172,7 @@ struct ConversationStoreTests {
         #expect(await sender.sentMessages().isEmpty)
         #expect(store.composer.draft == "File description")
         await stager.complete()
-        await importing.value
+        #expect(await importing.value)
         #expect(store.composer.attachments.count == 1)
         #expect(store.composer.attachmentImportsInFlight == 0)
         #expect(await stager.discarded == 0)
@@ -1153,7 +1195,7 @@ struct ConversationStoreTests {
         #expect(store.composer.draft == "File description")
         #expect(!store.composer.isSending)
         await stager.complete()
-        await importing.value
+        #expect(await importing.value)
         #expect(store.composer.attachments.count == 1)
         #expect(store.composer.attachmentImportsInFlight == 0)
         #expect(await stager.discarded == 0)
@@ -1462,7 +1504,7 @@ struct ConversationStoreTests {
         let source = root.appending(path: "imported-note.txt")
         try Data("private attachment bytes".utf8).write(to: source)
         let fixture = try await OriginalResourceTestFixture(root: root)
-        let staged = try await fixture.stager.stageImportedFile(at: source, purpose: .personalAvatar)
+        let staged = try await fixture.stager.stageImportedFile(at: source, purpose: .messageDraft(.init(uuid: UUID())))
         let lease = try await fixture.stager.borrow(.selection(staged.localAssetID))
         let file = lease.fileURL
         #expect(file != source && file.deletingLastPathComponent().lastPathComponent == "files")
@@ -1504,9 +1546,9 @@ struct ConversationStoreTests {
         let facts = try first.resourceValues(forKeys: [.totalFileAllocatedSizeKey,.fileAllocatedSizeKey])
         let allocation = Int64(try #require(facts.totalFileAllocatedSize ?? facts.fileAllocatedSize))
         let fixture = try await OriginalResourceTestFixture(root: root, policy: .init(maximumFileBytes: 8, maximumFileCount: 2), byteBudget: max(allocation,6) + 5)
-        await #expect(throws: ConversationAttachmentStagingError.fileTooLarge) { try await fixture.stager.stageImportedFile(at: oversized, purpose: .personalAvatar) }
-        let staged = try await fixture.stager.stageImportedFile(at: first, purpose: .personalAvatar)
-        await #expect(throws: ConversationAttachmentStagingError.stagingQuotaExceeded) { try await fixture.stager.stageImportedFile(at: second, purpose: .personalAvatar) }
+        await #expect(throws: ConversationAttachmentStagingError.fileTooLarge) { try await fixture.stager.stageImportedFile(at: oversized, purpose: .messageDraft(.init(uuid: UUID()))) }
+        let staged = try await fixture.stager.stageImportedFile(at: first, purpose: .messageDraft(.init(uuid: UUID())))
+        await #expect(throws: ConversationAttachmentStagingError.stagingQuotaExceeded) { try await fixture.stager.stageImportedFile(at: second, purpose: .messageDraft(.init(uuid: UUID()))) }
         #expect(try await fixture.read(.selection(staged.localAssetID)) == Data(repeating: 2, count: 6))
         #expect(try await fixture.resources.storageSnapshot().files.count == 1)
         try await fixture.close()
@@ -1545,6 +1587,8 @@ struct ConversationStoreTests {
         try Data([9, 9, 9, 9]).write(to: downloaded.fileURL)
         let replaced = try await downloader.download(reference)
         #expect(replaced.fileURL != downloaded.fileURL)
+        // Stale files are retired by an independent, coalesced sweep.
+        try await downloader.performMaintenance()
         #expect(!fileManager.fileExists(atPath: downloaded.fileURL.path))
         #expect(try Data(contentsOf: replaced.fileURL) == Data([1, 2, 3, 4]))
         #expect(await transfer.downloadDestinations().count == 2)
@@ -4359,17 +4403,27 @@ private actor ConversationMediaDownloaderFake: ConversationMediaDownloading {
     func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) -> DownloadedConversationMedia? { cachedPreview }
     private var requestsValue: [MediaReference] = []
 
-    init(result: Result, cached: DownloadedConversationMedia? = nil, cachedPreview: DownloadedConversationMedia? = nil) {
+    private let presence: ResourceOriginalAvailability?
+    func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) -> ResourceOriginalAvailability? {
+        presence
+    }
+
+    init(result: Result, cached: DownloadedConversationMedia? = nil, cachedPreview: DownloadedConversationMedia? = nil,
+         presence: ResourceOriginalAvailability? = nil) {
+        self.presence = presence
         self.result = result
         self.cached = cached
         self.cachedPreview = cachedPreview
     }
 
     private(set) var lastMessageLocation: MediaMessageLocation?
+    private var denied = false
+    func denyAccess() { denied = true }
 
     func download(_ media: MediaReference, message: MediaMessageLocation?) throws -> DownloadedConversationMedia {
         lastMessageLocation = message
         requestsValue.append(media)
+        if denied { throw ClientMediaTransferError.authorizationDenied }
         switch result {
         case .success(let downloaded): return downloaded
         case .failure: throw ConversationMediaDownloadFailure.failed

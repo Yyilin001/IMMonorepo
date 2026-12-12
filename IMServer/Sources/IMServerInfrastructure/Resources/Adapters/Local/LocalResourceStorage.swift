@@ -1,3 +1,4 @@
+import IMCore
 import IMServerApplication
 import IMServerContracts
 import Crypto
@@ -73,9 +74,11 @@ public struct LocalResourceStorage: RangeReadableStorage {
         do {
             var count: Int64 = 0
             var hash = SHA256()
+            var blocks = byteCount <= ResourceBlockManifest.maximumByteCount ? ResourceBlockHasher() : nil
             while let chunk = try await bytes.next() {
                 guard !chunk.isEmpty, Int64(chunk.count) <= byteCount - count else { throw ResourceProviderError.integrityMismatch }
                 count += Int64(chunk.count); hash.update(data: chunk)
+                try blocks?.update(chunk)
                 try await writer.append(chunk)
             }
             guard count == byteCount, Data(hash.finalize()) == sha256 else { throw ResourceProviderError.integrityMismatch }
@@ -96,7 +99,8 @@ public struct LocalResourceStorage: RangeReadableStorage {
                 }
             }
             await writer.discard()
-            return try .init(reference: reference, byteCount: byteCount, sha256: sha256)
+            return try .init(reference: reference, byteCount: byteCount, sha256: sha256,
+                blockManifest: blocks?.manifest(verifiedChecksum: .init(sha256WireBytes: sha256)))
         } catch {
             await writer.discard()
             throw error

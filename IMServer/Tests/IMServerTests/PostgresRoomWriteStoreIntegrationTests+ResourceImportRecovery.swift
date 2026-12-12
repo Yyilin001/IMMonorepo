@@ -27,13 +27,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let fixtureService = try await f.imports()
             let fixtureStore = try #require(fixtureService.persistence as? PostgresResourceImportStore)
             let resolve: @Sendable (ResourceHome, ResourceUsage?, UserID, DeviceID) async throws -> PostgresResourceLifecycleStore = { home, _, _, _ in
-                switch home {
-                case .account: return .init(database: targetDB, authorize: { _ in })
-                case .room: return .init(database: sourceDB, authorize: { _ in })
-                }
+                if home == .room(f.room) { return .init(database: sourceDB, authorize: { _ in }) }
+                return .init(database: targetDB, authorize: { _ in })
             }
             let sourceResolver = ResourceImportSourceResolver(controlDatabase: targetDB,
-                rooms: fixtureStore.sources.rooms, ownerDatabases: ["identity": sourceDB],
+                rooms: ImportRecoveryRouter(source: f.room), ownerDatabases: ["identity": sourceDB, "target": targetDB],
                 authorization: fixtureStore.sources.authorization,
                 avatarAuthorization: { _, _, _, _, _ in throw MediaStoreError.downloadNotAuthorized })
             let persistence = PostgresResourceImportStore(resolve: resolve, sources: sourceResolver,
@@ -46,7 +44,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await resolve(home, usage, actor, device)
             }, persistence: persistence, registry: f.registry, transports: Array(fixtureService.transports.values))
             let request = try ResourceImportRequest(operationID: .init(uuid: UUID()),
-                source: f.request(variant: false).source, targetUsage: .userAvatar, targetMediaID: .init(uuid: UUID()))
+                source: f.request(variant: false).source, targetUsage: .messageAttachment(.init(uuid: UUID())), targetMediaID: .init(uuid: UUID()))
 
             // Fail the actual target acknowledgement statement after the source transaction commits.
             try await targetSQL.raw("""
@@ -95,3 +93,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
 private struct ImportRecoveryDatabaseIdentity: Decodable { let value: String }
 private struct CrossOwnerImportRecoveryState: Decodable { let state: String; let released: Date? }
+
+private struct ImportRecoveryRouter: RoomShardRouting {
+    let source: RoomID
+    func route(for roomID: RoomID) async throws -> RoomShardRoute {
+        try .init(shardID: roomID == source ? "identity" : "target", epoch: 1)
+    }
+}

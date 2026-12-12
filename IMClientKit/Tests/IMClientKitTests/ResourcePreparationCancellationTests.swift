@@ -10,6 +10,36 @@ import Testing
 
 @Suite("Dependency-aware preparation cancellation", .timeLimit(.minutes(1)))
 struct ResourcePreparationCancellationTests {
+    @Test func cancellingMessageAtomicallyWithdrawsAllUnsharedJobsBeforeRestart() async throws {
+        let f = try await Fixture()
+        let first = try await f.upload(), second = try await f.upload()
+        let shared = try await f.upload(), imported = try await f.addImport()
+        let message = try await f.freeze([first, second, shared, imported])
+        let remaining = try await f.freeze([shared])
+        let cancelled = try await f.store.cancelSendIntent(message.id)
+        #expect(Set(cancelled) == [first, second])
+        #expect(try await f.store.cancelSendIntent(message.id).isEmpty)
+        // No loop of per-attachment cancellation requests gets a chance to run.
+        await f.center.close()
+        try await f.store.close()
+        let restarted = try GRDBLocalSyncStore(databaseURL: f.root.appending(path: "IM.sqlite"),
+            installationBinding: f.binding, userID: f.user)
+        let owner = UUID()
+        try await restarted.recoverResourceExecutions(owner: owner)
+        #expect(try await restarted.preparingSendIntents() == [remaining])
+        #expect(try await restarted.resourceImport(id: imported)?.cancellationRequested == true)
+        for id in [first, second] {
+            #expect(try await restarted.claimResourceStep(id: id, owner: owner, now: Date()) == nil)
+            let terminal = try #require(try await restarted.resourceTransfer(id: id))
+            #expect(terminal.cancellationRequested && terminal.stage == .cancelled)
+            #expect(terminal.session == nil && terminal.totalAttempts == 0)
+        }
+        let kept = try #require(try await restarted.claimResourceStep(id: shared, owner: owner, now: Date()))
+        #expect(!kept.cancellationRequested && kept.nextAction == .create)
+        try await restarted.close()
+        try FileManager.default.removeItem(at: f.root)
+    }
+
     @Test func alreadyCancelledCallerCannotStartAWithdrawalCommand() async throws {
         let f = try await Fixture(), imported = try await f.addImport()
         _ = try await f.freeze([imported])
@@ -284,6 +314,10 @@ struct ResourcePreparationCancellationTests {
     @Test(arguments: [false, true]) func exhaustedCancellationBudgetStopsAndOnlyExplicitConfirmationReopensIt(imported: Bool) async throws {
         let f = try await Fixture(), id = try await (imported ? f.addImport() : f.upload()), owner = UUID()
         _ = try await f.freeze([id])
+        if !imported {
+            _ = try #require(try await f.store.claimResourceStep(id: id, owner: owner, now: Date()))
+            try await f.store.failResourceStep(id: id, owner: owner, code: "transport", retryAt: Date())
+        }
         let transfer: ManagedResourceTransferID = imported ? .serverImport(id) : .upload(id)
         try await f.center.cancelPreparation(try await f.center.planPreparationCancellation(transfer))
         for _ in 0..<NetworkWorkPolicy.commandRecovery.maximumAttempts {

@@ -30,6 +30,19 @@ struct PhotoLibraryImageTests {
         #expect(photo.content.contentType == "image/jpeg")
     }
 
+    @Test func originalPhotoTransferPreservesBytesAndRemovesStaging() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try fixture(in: root, width: 4200, height: 256, transparent: true, type: .png)
+        let copied = try OriginalLibraryPhoto.prepare(from: source)
+        #expect(copied.url != source)
+        #expect(copied.url.lastPathComponent == source.lastPathComponent)
+        #expect(try Data(contentsOf: copied.url) == Data(contentsOf: source))
+        copied.cleanup()
+        #expect(!FileManager.default.fileExists(atPath: copied.url.path))
+        #expect(FileManager.default.fileExists(atPath: source.path))
+    }
+
     @Test func preservesTransparencyAsPNG() throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -121,7 +134,7 @@ struct PhotoLibraryImageTests {
         let photo = try PhotoLibraryImage.prepare(from: source)
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == before)
         let fixture = try await OriginalResourceTestFixture(root: root)
-        let attachment = try await fixture.stager.stageNormalizedPhoto(photo.content, purpose: .personalAvatar)
+        let attachment = try await fixture.stager.stageNormalizedPhoto(photo.content, purpose: .messageDraft(.init(uuid: UUID())))
         #expect(FileManager.default.fileExists(atPath: source.path))
         #expect(try await fixture.read(.selection(attachment.localAssetID)) == photo.content.data)
         #expect(attachment.contentType == "image/jpeg")
@@ -224,6 +237,11 @@ struct PhotoLibraryImageTests {
         view.setNeedsLayout()
         view.layoutIfNeeded()
         #expect(view.zoomScale == 3)
+        view.setContentOffset(CGPoint(x: 400, y: -32), animated: false)
+        let original = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 800)).image { _ in }
+        view.replaceImage(original)
+        #expect(view.zoomScale == 3)
+        #expect(abs(view.contentOffset.x - 400) < 1)
         view.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
         view.layoutIfNeeded()
         #expect(view.zoomScale == 1)

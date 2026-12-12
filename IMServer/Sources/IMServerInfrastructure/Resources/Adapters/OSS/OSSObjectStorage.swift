@@ -5,7 +5,7 @@ import IMServerApplication
 /// Immutable writes and zero-byte tombstones share the same OSS key. On an unversioned
 /// bucket, forbid-overwrite and tombstone replacement linearize even across processes.
 /// Never apply lifecycle expiration or external DELETE to these keys: that removes fences.
-public struct OSSObjectStorage: ObjectStorage {
+public struct OSSObjectStorage: RangeDownloadStorage {
     public var binding: StorageBinding { client.configuration.binding }
     let client: OSSClient
     public init(client: OSSClient) { self.client = client }

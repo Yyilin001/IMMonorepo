@@ -590,9 +590,20 @@ final class ConversationListStore {
               saved.snapshot.attachments.contains(attachment)
         else { throw MediaFileAccessError.unavailable }
         guard let downloader = environment.media.downloader else { throw MediaFileAccessError.unavailable }
-        let file = try await downloader.download(.init(mediaID: attachment.mediaID), message: nil)
+        let file = try await downloader.downloadFavorite(.init(mediaID: attachment.mediaID), favoriteID: favoriteID)
         let borrowed = try await file.borrowFile()
-        return try await borrowed.forPresentation(fileExtension: UTType(mimeType: attachment.contentType)?.preferredFilenameExtension ?? "bin")
+        let exported = try await LocalMediaShareSheet.prepareLease(borrowed,
+            kind: MediaPresentation.kind(forContentType: attachment.contentType), contentType: attachment.contentType,
+            displayName: try? .init(attachment.name))
+        do {
+            guard let current = try await favorite(id: favoriteID), current.state == .saved,
+                  current.snapshot.attachments.contains(attachment) else { throw MediaFileAccessError.unavailable }
+            try Task.checkCancellation()
+            return exported
+        } catch {
+            await exported.release()
+            throw error
+        }
     }
 
     func displayedConversationState(_ item: ConversationListItem) async -> ConversationListItem {

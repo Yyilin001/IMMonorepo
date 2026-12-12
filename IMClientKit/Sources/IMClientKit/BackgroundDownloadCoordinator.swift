@@ -1,7 +1,8 @@
 import Foundation
 import IMCore
 
-/// Integrity-verified source only. The cache must freshly authorize every
+/// A full file has already passed its digest check. A range is a private
+/// receipt that still requires block verification against the current manifest. The cache must freshly authorize every
 /// reader after this shared byte operation, before issuing presentation leases.
 struct BackgroundDownloadedFile: Sendable {
     let reservation: ResourceTransferStaging
@@ -9,6 +10,7 @@ struct BackgroundDownloadedFile: Sendable {
     fileprivate let ownerID: UUID
     fileprivate let jobID: UUID
     fileprivate let mappingID: UUID
+    let range: BackgroundRangeRequest?
 }
 
 /// Account-owned OS downloads. UI cancellation detaches its waiter; explicit
@@ -104,6 +106,31 @@ public actor BackgroundDownloadCoordinator {
         } catch { await close(); throw error }
     }
 
+    func handOffRange(jobID: UUID, owner: UUID, target: ClientMediaTransferTarget) async throws {
+        try BackgroundDownloadRequest.validate(target: target)
+        guard !closed else { throw BackgroundTransferError.closed }
+        try await store.handOffBackgroundRange(id: jobID, owner: owner, accountID: accountID, target: target)
+    }
+
+    func didCommitRange(_ file: BackgroundDownloadedFile, owner: UUID) async throws {
+        guard file.ownerID == ownerID, !closed, let range = file.range else { throw BackgroundTransferError.mappingConflict }
+        try await store.reclaimBackgroundRange(id: file.jobID, mapping: file.mappingID, accountID: accountID,
+            owner: owner, request: range)
+        try await discardSource(file.mappingID)
+        try inbox.discardReceipt(for: file.mappingID)
+        notify(file.jobID)
+    }
+
+    func rejectRange(_ file: BackgroundDownloadedFile, issue: ResourceDownloadIssue) async throws {
+        guard file.ownerID == ownerID, !closed, file.range != nil else { throw BackgroundTransferError.mappingConflict }
+        if try await store.retireBackgroundDownload(id: file.jobID, mappingID: file.mappingID,
+            accountID: accountID, outcome: .failed(issue)) {
+            try await discardSource(file.mappingID)
+            try inbox.discardReceipt(for: file.mappingID)
+        }
+        notify(file.jobID)
+    }
+
     func download(mediaID: MediaID, message: MediaMessageLocation?,
                          initialTarget: ClientMediaTransferTarget, restoringJobID: UUID? = nil) async throws -> BackgroundDownloadedFile {
         try await operations.run(onCancelledValue: { try? await self.didNotPublish($0) }) {
@@ -130,7 +157,9 @@ public actor BackgroundDownloadCoordinator {
             Task { await self?.recordDemand(binding: binding, priority: priority) }
         } ?? NetworkWorkScope.context?.priority ?? .interactive
         try await promote(jobID: job.id, priority: priority)
-        if case .preparing = job.state { initialTargets[job.id] = initialTarget }
+        if case .preparing = job.state, job.range == initialTarget.backgroundDownloadAuthorization.flatMap(BackgroundRangeRequest.init) {
+            initialTargets[job.id] = initialTarget
+        }
         wake()
         try await reconcile()
         let task = try await waitForDownload(jobID: job.id)
@@ -142,13 +171,13 @@ public actor BackgroundDownloadCoordinator {
         try Task.checkCancellation()
         guard !closed, try await currentJob(job.id)?.state == .downloaded(task)
         else { throw CancellationError() }
-        return .init(reservation: reservation, ownerID: ownerID, jobID: job.id, mappingID: task.id)
+        return .init(reservation: reservation, ownerID: ownerID, jobID: job.id, mappingID: task.id, range: task.range)
     }
 
     /// Called after FileStore published its verified copy. It alone revokes
     /// the callback permit, removes raw bytes and releases the one reservation.
     func didPublish(_ file: BackgroundDownloadedFile) async throws {
-        guard file.ownerID == ownerID, !closed else { throw BackgroundTransferError.mappingConflict }
+        guard file.ownerID == ownerID, !closed, file.range == nil else { throw BackgroundTransferError.mappingConflict }
         // Commit the verified outcome before releasing its recoverable source.
         // A crash after this commit leaves only reclaimable staging, not an
         // apparently unfinished job whose sole completion marker was deleted.
@@ -162,7 +191,7 @@ public actor BackgroundDownloadCoordinator {
     }
 
     func didNotPublish(_ file: BackgroundDownloadedFile) async throws {
-        guard file.ownerID == ownerID, !closed else { return }
+        guard file.ownerID == ownerID, !closed, file.range == nil else { return }
         if let job = try await currentJob(file.jobID), case .downloaded(let task) = job.state,
            try await files.backgroundDownloadWasPublished(task) {
             try await didPublish(file)
@@ -177,7 +206,7 @@ public actor BackgroundDownloadCoordinator {
         guard !closed else { throw BackgroundTransferError.closed }
         guard let job = try await currentJob(jobID) else { return }
         guard case .downloaded(let task) = job.state else { return }
-        guard task.checksum == checksum, task.expectedByteCount == bytes else { throw ResourceStorageError.integrityMismatch }
+        guard task.checksum == checksum, task.objectByteCount == bytes else { throw ResourceStorageError.integrityMismatch }
         let lease = try await files.borrowVerified(id: fileID, checksum: checksum, bytes: bytes)
         do {
             let actual = await driver.tasks()
@@ -409,7 +438,7 @@ public actor BackgroundDownloadCoordinator {
                         }
                     }
                     awaitingReceipt.removeValue(forKey: task.id)
-                    var success = result.map { $0.taskIdentifier == task.identifier && $0.errorCode == nil && $0.statusCode == 200
+                    var success = result.map { $0.taskIdentifier == task.identifier && $0.errorCode == nil && $0.statusCode == (task.range == nil ? 200 : 206)
                         && $0.receivedBytes == task.expectedByteCount && $0.originDigest == task.originDigest } ?? false
                     if success {
                         do {
@@ -467,6 +496,7 @@ public actor BackgroundDownloadCoordinator {
                     await release(task.id); try inbox.discardReceipt(for: task.id)
                     try await discardSource(task.id)
                 }
+                if latest.range != nil { try await files.discardCancelledBackgroundRange(job.id) }
                 _ = try await store.retireBackgroundDownload(id: job.id, mappingID: task?.id, accountID: accountID, outcome: .cancelled)
                 notify(job.id)
             case .downloaded(let task):
@@ -520,10 +550,21 @@ public actor BackgroundDownloadCoordinator {
         defer { creating.remove(mappingID); preparations[job.id] = nil; releaseIdleDemand(job.id); initialTargets[job.id] = nil; wake() }
         var taskIdentifier: Int?, installed = false
         do {
+            let journal = await store.resourceFileJournal()
+            try journal.requireMessageAccess(job.message, mediaID: job.mediaID)
             var target: ClientMediaTransferTarget
             if let initial = initialTargets.removeValue(forKey: job.id), initial.expiresAt > now() { target = initial }
-            else { target = try await resolver.resolveDownloadTarget(mediaID: job.mediaID, message: job.message) }
-            let journal = await store.resourceFileJournal()
+            else {
+                let whole = try await resolver.resolveDownloadTarget(mediaID: job.mediaID, message: job.message)
+                if let request = job.range {
+                    guard let manifest = whole.blockManifest, request.matches(manifest)
+                    else { throw RangeDownloadError.versionChanged }
+                    target = try await resolver.resolveRangeTarget(mediaID: job.mediaID, message: job.message,
+                        range: request.interval, generation: request.generation, manifest: manifest)
+                } else { target = whole }
+            }
+            guard job.range == target.backgroundDownloadAuthorization.flatMap(BackgroundRangeRequest.init)
+            else { throw BackgroundTransferError.invalidAuthorization }
             let automatic = preparationDemands[job.id]?.priority == .background
             if automatic { try journal.requireAutomaticDownloadAllowed(mediaID: job.mediaID, message: job.message, target: target) }
             let preferences = try journal.downloadNetworkPreferences()
@@ -537,13 +578,15 @@ public actor BackgroundDownloadCoordinator {
             permits[mappingID] = permit; creating.insert(mappingID)
             try Task.checkCancellation()
             guard !closed, try await currentJob(job.id)?.state == .preparing else { throw CancellationError() }
+            try journal.requireMessageAccess(job.message, mediaID: job.mediaID)
             let reservation = try await files.reserveBackgroundDownload(mapping: mappingID, session: sessionID, target: target)
             ownedReservations[mappingID] = reservation
             try Task.checkCancellation(); guard !closed else { throw CancellationError() }
             let identifier = try await driver.create(target: target, mappingID: mappingID); taskIdentifier = identifier
             let task = try BackgroundDownloadTask(id: mappingID, sessionID: sessionID, identifier: identifier,
                 grantID: grant.id, expectedByteCount: target.expectedByteCount, checksum: target.checksum,
-                originDigest: origin, expiresAtMilliseconds: grant.expiresAtMilliseconds)
+                originDigest: origin, expiresAtMilliseconds: grant.expiresAtMilliseconds,
+                range: job.range, objectByteCount: grant.expectedByteCount)
             try Task.checkCancellation(); guard !closed else { throw CancellationError() }
             try await store.installBackgroundDownloadTask(id: job.id, task: task, accountID: accountID); installed = true
             try await files.installBackgroundDownload(reservation, task: task)
@@ -623,6 +666,7 @@ public actor BackgroundDownloadCoordinator {
                 default: task = nil
                 }
                 if let task { try? inbox.remove(task.id) }
+                if job.range != nil { try? await files.discardCancelledBackgroundRange(job.id) }
                 _ = try? await store.retireBackgroundDownload(id: job.id, mappingID: task?.id, accountID: accountID, outcome: .cancelled)
             }
         }

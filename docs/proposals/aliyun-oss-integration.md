@@ -8,7 +8,7 @@
 
 业务服务校验权限和对象版本后，OSS 原件和预览使用短期签名 GET 地址。iOS 直接向私有 Bucket 请求字节，通过 Range 和 ETag 续传，完整文件按长度和 SHA-256 校验后才发布。服务端可使用内网 Endpoint，客户端计划使用同区域公网 Endpoint。日志中不得记录签名 URL。本地存储继续使用 Account 的 `/api/resource-bytes/:placementID`。
 
-发送端按需生成 320 和 1280 两档 JPEG，分别限制在 64 KiB 与 256 KiB 内。`POST /api/resource-uploads` 只携带上传声明和可选的 `previewManifest`。客户端随后向 `POST /api/resource-uploads/previews` 提交 locator 与 generation。OSS 返回两个防覆盖 PUT 计划，本地适配器返回 `supply` 并接受向同一接口提交的受限 JPEG。扫描阶段核对两份字节的摘要、大小和帧尺寸，不解码聊天图片。取消、过期或失败时，未发布预览和原件也进入清理。
+发送端按需生成 320 和 1280 两档 JPEG，分别限制在 64 KiB 与 256 KiB 内。`POST /api/resource-uploads` 只携带上传声明和可选的成对 `previewManifest`。客户端在 `POST /api/resource-uploads/previews` 逐档提交 `locator`、`generation`、`slot`（`thumbnail` 或 `poster`）及 `confirm=false`。已验证的档位直接返回 `stored`。OSS 仅为缺失的当前档提供一个防覆盖 PUT 计划，上传后用同一档位和 `confirm=true` 复核。本地适配器返回 `supply`，客户端向同一接口提交当前档的 `bytes`。服务端只核验摘要、大小和 JPEG 帧尺寸。响应丢失后，服务端先检查既有对象，再决定是否要求补传。损坏的未发布对象必须先用永久标记封存，随后单独替换该档的 key。取消、过期或失败时，未发布预览和原件也进入清理。
 
 ## 对象身份与删除
 
@@ -26,7 +26,7 @@
 
 finalize 比对片清单和 ETag，按版本读取暂存内容一次并核对全文 SHA-256。声明中的摘要不能作为独立校验证据。单对象校验后由 OSS 复制，多对象使用 [UploadPartCopy](https://www.alibabacloud.com/help/en/oss/developer-reference/uploadpartcopy) 和 [CompleteMultipartUpload](https://www.alibabacloud.com/help/en/oss/developer-reference/completemultipartupload) 组装。正常发布不再写本地临时原件或从服务端回传整份文件。启用 ClamAV 时保留单独扫描。进程崩溃可能留下尚未完成的多段上传，应仅为未完成的多段上传配置超时回收，保留所有已完成对象及删除标记。
 
-当前库 `im-current-106` 在发布事务内把上传会话标记为待清理；Account 为每个物理 owner 启动独立的 `resource_staging_cleanup` 循环。清理只读已完成会话的冻结 binding 和请求，不依赖用户设备仍在线，也不删除最终 placement。每次只领取一个会话，租约五分钟，单次提供方工作预算两分钟；取消会等待子任务结束，失败三十秒后重试，旧租约令牌不能确认或推迟新领取的工作。成功清理全部暂存 key 后才清除待办，发布响应不再等待云端清理成功。未完成会话的取消/到期仍由持久 purge outbox 恢复。
+当前库 `im-current-107` 在发布事务内把上传会话标记为待清理；Account 为每个物理 owner 启动独立的 `resource_staging_cleanup` 循环。清理只读已完成会话的冻结 binding 和请求，不依赖用户设备仍在线，也不删除最终 placement。每次只领取一个会话，租约五分钟，单次提供方工作预算两分钟；取消会等待子任务结束，失败三十秒后重试，旧租约令牌不能确认或推迟新领取的工作。成功清理全部暂存 key 后才清除待办，发布响应不再等待云端清理成功。未完成会话的取消/到期仍由持久 purge outbox 恢复。
 
 清理会把已上传与尚未上传的全部可能片 key 都写为永久 tombstone，确保已经签发或在途的旧 PUT 不能晚到复活。最多 32 片加整文件暂存 key，以及最终 placement，这部分最多涉及 34 个永久对象身份，双档预览另占 2 个；取消也可能为尚未上传的片创建标记。临时字节会被回收，标记本身继续保留。容量盘点的 `uploads/` 分类包含这些片 key；完成和取消后的标记都计入数量与费用。现场应监控 `resource_upload_sessions` 中 `staging_cleanup_pending=true` 的数量与最早重试时间；长期积压时排查凭据、提供方可用性和 worker 生命周期，不能清除待办或删除围栏来隐藏失败。
 

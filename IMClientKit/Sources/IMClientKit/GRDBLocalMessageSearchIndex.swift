@@ -8,7 +8,7 @@ import MessageSubstringSearch
 /// 持久化任务由主 数据库持有，使搜索写入在进程崩溃后可安全重放，
 /// 同时把全文检索工作从同步写入路径上移开。
 extension GRDBLocalSyncStore {
-    static let messageSearchIndexVersion = 4
+    static let messageSearchIndexVersion = 5
 
     static func isCurrentSearchSchema(_ db: Database) throws -> Bool {
         guard try db.tableExists("search_publication"), try db.tableExists("message_char_fts"),

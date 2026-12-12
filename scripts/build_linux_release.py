@@ -28,7 +28,7 @@ SDK = SDK_CONFIG["sdk"]
 TRIPLE = SDK_CONFIG["triple"]
 PRODUCTS = (
     "IMAccountServerApp", "IMServerApp", "IMOperatorServerApp",
-    "IMResourceImageWorker", "IMLocalGatewayProbe", "IMAdminServerApp",
+    "IMLocalGatewayProbe", "IMAdminServerApp",
 )
 
 
@@ -255,11 +255,10 @@ def main():
             state["sourceDrift"] = sorted(p for p in sources.keys() | after.keys() if sources.get(p) != after.get(p))
             if state["sourceDrift"]:
                 raise RuntimeError("Source changed during release build; do not deploy this run")
-            shutil.copy2(ROOT / "IMServer/Resources/imagemagick-policy.xml", run / "imagemagick-policy.xml")
             shutil.copy2(ROOT / "IM/Dockerfile.account.prebuilt", run / "Dockerfile")
             state["artifactFiles"] = {str(path.relative_to(run)): sha256(path)
                 for path in sorted((run / "bin").rglob("*")) if path.is_file()}
-            for name in ("imagemagick-policy.xml", "Dockerfile"):
+            for name in ("Dockerfile",):
                 state["artifactFiles"][name] = sha256(run / name)
             state.update(status="verified-linux-release", linuxRuntimeVerified=False,
                          finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),

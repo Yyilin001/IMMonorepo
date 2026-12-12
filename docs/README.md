@@ -25,6 +25,7 @@
 
 ## 其他入口
 
+- [IM 资源系统与 HttpProxyKit 联合改造方案](proposals/resource-system-redesign.md)覆盖客户端媒体处理、共享分段缓存、任务恢复、交互流程与两仓库验收计划。
 - [一对一音视频通话与媒体引擎替换方案](proposals/call-media-engine-design.md)涵盖自托管 LiveKit、共享 Swift 边界、替换演练和回滚条件。
 - [Mac 原生交叉编译 Linux 服务端](guides/native-linux-release.md)：固定工具链与 glibc SDK、增量缓存、Linux 验证和预编译镜像打包。
 - [当前消息发送与结果恢复合同](reviews/message-send-contract.md)：房间顺序、内存权限、原子提交、单份成功记录和只读恢复。

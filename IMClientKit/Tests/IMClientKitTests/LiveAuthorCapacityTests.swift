@@ -265,7 +265,7 @@ struct LiveAuthorCapacityTests {
                 let avatar = try #require(snapshot.avatar), plan = try #require(avatar.plan)
                 try #require(avatar.mediaID == downloadMediaID)
                 let target = try ClientMediaTransferTarget(downloadPlan: plan)
-                let output = directory.appending(path: peer.credentials.userID.rawValue + ".png")
+                let output = directory.appending(path: peer.credentials.userID.rawValue + ".jpg")
                 try await URLSessionMediaByteTransfer(session: fixture.http).download(target: target, destinationURL: output)
                 let image = try #require(CGImageSourceCreateWithURL(output as CFURL, nil))
                 try #require(CGImageSourceGetCount(image) == 1)
@@ -387,18 +387,15 @@ struct LiveAuthorCapacityTests {
     }
 
     private func uploadAvatar(_ fixture: LiveAccountFixture, credentials: CapacityCredentials, directory: URL, replacement: Bool = false) async throws -> MediaID {
-        let source = directory.appending(path: replacement ? "replacement.png" : "source.png")
-        let color = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-        let context = try #require(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
-            space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(red: replacement ? 0.9 : 0.2, green: 0.6, blue: 0.8, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
-        let image = try #require(context.makeImage()), destination = try #require(CGImageDestinationCreateWithURL(source as CFURL, UTType.png.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil); try #require(CGImageDestinationFinalize(destination))
-        let data = try Data(contentsOf: source), media = MediaID(uuid: UUID())
+        let source = directory.appending(path: replacement ? "replacement.jpg" : "source.jpg")
+        let previews = try liveAvatarPreviews(replacement: replacement)
+        let data = previews.posterJPEG, media = MediaID(uuid: UUID())
+        try data.write(to: source)
         let upload = try HTTPResourceUploadClient(endpoint: fixture.url("api/resource-uploads"), credentials: credentials,
             transport: URLSessionMediaEdgeHTTPTransport(session: fixture.http))
         var session = try await upload.create(.init(operationID: .init(uuid: UUID()), mediaID: media, usage: .userAvatar,
-            contentType: "image/png", byteCount: Int64(data.count), checksum: .init(value: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())))
+            contentType: "image/jpeg", byteCount: Int64(data.count), checksum: .init(sha256WireBytes: Data(SHA256.hash(data: data))),
+            clientImageDimensions: previews.posterDimensions, clientPreviews: previews))
         let plan = try #require(try await upload.target(session))
         try await URLSessionResourcePlanExecutor(session: fixture.http).upload(fileURL: source, plan: plan)
         session = try await upload.finalize(session)

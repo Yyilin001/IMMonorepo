@@ -27,6 +27,30 @@ struct MediaEdgeDownloadServiceTests {
         #expect(await resolver.previewCalls == 1)
     }
 
+    @Test func favoriteIDIsExclusiveAndCheckedBeforeAndAfterSigning() async throws {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let store = EdgeMediaStore()
+        let target = try resourceDownloadTestPlan(url: #require(URL(string: "https://media.invalid/object")), expiresAt: now.addingTimeInterval(20))
+        let handler = MediaEdgeHTTPHandler(edge: .init(store: store, provider: EdgeProvider(target: target),
+            downloadLimits: try .init(grantLifetime: 30), now: { now }))
+        let id = UUID()
+        for invalid in ["", "invalid", id.uuidString + " "] {
+            await #expect(throws: MediaEdgeHTTPHandlerError.invalidMessageLocation) {
+                try await handler.downloadTarget(actorUserID: .init("user"), deviceID: .init("device"), rawMediaID: "media",
+                    rawFavoriteID: invalid)
+            }
+        }
+        await #expect(throws: MediaEdgeHTTPHandlerError.invalidMessageLocation) {
+            try await handler.downloadTarget(actorUserID: .init("user"), deviceID: .init("device"), rawMediaID: "media",
+                rawRoomID: UUID().uuidString, rawMessageID: UUID().uuidString, rawFavoriteID: id.uuidString)
+        }
+        let result = try await handler.downloadTarget(actorUserID: .init("user"), deviceID: .init("device"),
+            rawMediaID: "media", rawFavoriteID: id.uuidString)
+        #expect(result.plan == target)
+        #expect(await store.favorites == [id, id])
+        #expect(await store.requestedMedia().isEmpty)
+    }
+
     @Test("edge checks visibility before and after provider signing and returns only the bounded target")
     func issuesTargetForAuthenticatedDevice() async throws {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -74,7 +98,11 @@ struct MediaEdgeDownloadServiceTests {
     }
 }
 
-private actor EdgeMediaStore: MediaStore {
+private actor EdgeMediaStore: FavoriteMediaAuthorizing {
+    private(set) var favorites: [UUID] = []
+    func authorizeFavorite(requesterUserID _: UserID, deviceID _: DeviceID, favoriteID: UUID, mediaID _: MediaID) {
+        favorites.append(favoriteID)
+    }
     private var downloads: [MediaID] = []
     func authorizeDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID: MediaID) { downloads.append(mediaID) }
     func requestedMedia() -> [MediaID] { downloads }

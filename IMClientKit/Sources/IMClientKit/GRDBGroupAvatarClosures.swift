@@ -82,7 +82,8 @@ extension GRDBLocalSyncStore {
                         arguments: [previous.uuidString]) == true else { throw GroupAvatarIntentError.conflict }
                 let request = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: .init(uuid: UUID()),
                     usage: job.request.usage, contentType: job.request.contentType, byteCount: job.request.byteCount,
-                    checksum: job.request.checksum, clientModes: job.request.clientModes, displayName: job.request.displayName, clientImageDimensions: job.request.clientImageDimensions)
+                    checksum: job.request.checksum, clientModes: job.request.clientModes, displayName: job.request.displayName,
+                    clientImageDimensions: job.request.clientImageDimensions, clientPreviews: job.request.clientPreviews)
                 let newJobID = UUID()
                 _ = try Self.prepareResourceTransfer(id: newJobID, request: request, localAssetID: job.localAssetID, adoptingFrom: .upload(job.id), now: now, db: db)
                 jobID = newJobID; importID = nil; mutation = .set(request.mediaID)

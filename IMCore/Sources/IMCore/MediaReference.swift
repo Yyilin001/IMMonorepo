@@ -81,7 +81,7 @@ public struct MediaPresentation: Hashable, Codable, Sendable {
 }
 
 /// 已认证边缘返回的临时下载计划；不可写入消息、投影、journal、备份或日志。
-/// 下载只接受完整 GET，并要求长度和摘要，解码与普通构造使用同一校验。
+/// 下载接受完整 GET 或有独立授权与校验清单的精确后台区间。
 public enum MediaImagePreviewSize: Int, Codable, Sendable { case thumbnail = 320, large = 1280 }
 
 public struct MediaDownloadTargetEnvelope: Codable, Equatable, Sendable {
@@ -89,7 +89,9 @@ public struct MediaDownloadTargetEnvelope: Codable, Equatable, Sendable {
     public let preview: ResourceVariantDescriptor?
 
     public init(plan: ResourceTransferPlan, preview: ResourceVariantDescriptor? = nil) throws {
-        guard plan.mode == .httpGet, plan.checksum != nil
+        guard plan.mode == .httpGet || (plan.mode == .httpRangeGet && preview == nil &&
+                plan.blockManifest != nil && plan.backgroundDownloadAuthorization?.byteRange != nil),
+              plan.checksum != nil
         else { throw MediaValidationError.invalidDownloadTarget }
         if let preview {
             guard case .derived = preview.key.rendition, preview.checksum == plan.checksum,

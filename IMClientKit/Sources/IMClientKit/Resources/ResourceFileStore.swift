@@ -63,6 +63,43 @@ public actor ResourceFileStore {
     private let journal: ResourceFileJournal
     private var policy: ResourceStoragePolicy
     private let protection: any ResourceFileProtectionWriting
+    // This is a per-account optimization for immutable published files.
+    // Staging, incoming receipts and a new runtime always verify from bytes.
+    private struct VerifiedPublication: Equatable {
+        let checksum: ResourceChecksum
+        let size: Int64
+        let device: UInt64
+        let inode: UInt64
+        let modifiedSeconds: Int
+        let modifiedNanos: Int
+        let changedSeconds: Int
+        let changedNanos: Int
+
+        init?(_ file: URL, record: ResourceFileRecord) {
+            var info = stat()
+            guard file.withUnsafeFileSystemRepresentation({ path in
+                guard let path else { return false }
+                return lstat(path, &info) == 0
+            }), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                info.st_size == record.byteCount else { return nil }
+            #if canImport(Darwin)
+            let modified = info.st_mtimespec, changed = info.st_ctimespec
+            #else
+            let modified = info.st_mtim, changed = info.st_ctim
+            #endif
+            // Coarse metadata cannot distinguish two same-second writes.
+            guard changed.tv_nsec != 0 else { return nil }
+            checksum = record.checksum
+            size = record.byteCount
+            device = UInt64(truncatingIfNeeded: info.st_dev)
+            inode = UInt64(info.st_ino)
+            modifiedSeconds = modified.tv_sec
+            modifiedNanos = modified.tv_nsec
+            changedSeconds = changed.tv_sec
+            changedNanos = changed.tv_nsec
+        }
+    }
+    private var verifiedPublications: [LocalResourceFileID: VerifiedPublication] = [:]
     private var leases: [UUID: LocalResourceFileID] = [:]
     private var presentationAliases: [UUID: URL] = [:]
     private var cleanupPlans: [UUID: ResourceCleanupPlan] = [:]
@@ -70,6 +107,11 @@ public actor ResourceFileStore {
     private var recovered = false
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
     private var transientReservations: [UUID: Int64] = [:]
+    private struct SharedMediaReservation {
+        var users = 1
+        var discardOnRelease = false
+    }
+    private var sharedMedia: [UUID: SharedMediaReservation] = [:]
     private var backgroundConsumers: [UUID: UUID] = [:]
     private let checkpoint: @Sendable (PublicationCheckpoint) throws -> Void
     private let placementCheckpoint: @Sendable (PlacementCheckpoint) throws -> Void
@@ -324,12 +366,15 @@ public actor ResourceFileStore {
         try prepare()
         guard leases.count < 64 else { throw ResourceStorageError.capacityExceeded }
         guard let record = try journal.record(id), record.state == .published else { throw ResourceStorageError.unavailable }
-        let file = fileURL(id, storage: record.storage)
+        return try acquireLease(record, now: now)
+    }
+
+    private func acquireLease(_ record: ResourceFileRecord, now: Date) throws -> ResourceFileLease {
         try verifyPublished(record)
-        try journal.touch(id, now: now)
+        try journal.touch(record.id, now: now)
         let leaseID = UUID()
-        leases[leaseID] = id
-        return ResourceFileLease(fileURL: file, id: leaseID, owner: self)
+        leases[leaseID] = record.id
+        return ResourceFileLease(fileURL: fileURL(record.id, storage: record.storage), id: leaseID, owner: self)
     }
 
     fileprivate func borrowForPresentation(from sourceLease: UUID, fileExtension: String) throws -> ResourceFileLease {
@@ -397,7 +442,7 @@ public actor ResourceFileStore {
         return try journal.prepareUnresolvedDownload(mediaID: mediaID, message: message, canReuse: allowCached ? hasPublishedBytes : nil)
     }
 
-    private func hasPublishedBytes(_ record: ResourceFileRecord) throws -> Bool {
+    func hasPublishedBytes(_ record: ResourceFileRecord) throws -> Bool {
         do {
             let values = try fileURL(record.id, storage: record.storage).resourceValues(
                 forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -515,6 +560,7 @@ public actor ResourceFileStore {
     }
 
     public func reconcileFiles() throws {
+        verifiedPublications.removeAll()
         recovered = false
         try prepare()
         try reclaimForAdmission(cacheAddition: 0, temporaryAddition: 0, managedAddition: 0)
@@ -526,10 +572,32 @@ public actor ResourceFileStore {
         try discardCancelledForegroundDownload(id, identity: identity)
     }
     private func discardCancelledForegroundDownload(_ id: UUID, identity: String) throws {
-        let stages = try journal.stagingReservations().filter { $0.location == .foreground && $0.identity == identity }
-        guard stages.allSatisfy({ transientReservations[$0.id] == nil }) else { throw ResourceStorageError.fileInUse }
-        for stage in stages { try removeTransferFiles(stage.id); try journal.removeStaging(stage.id) }
+        try discardCancelledStaging(identity: identity)
         try journal.finishForegroundDownloadCancellation(id)
+    }
+
+    func discardCancelledBackgroundRange(_ id: UUID) throws {
+        try prepare()
+        if let identity = try journal.currentDownloadIdentity(id) {
+            try discardCancelledStaging(identity: identity)
+        }
+    }
+
+    private func discardCancelledStaging(identity: String) throws {
+        let stages = try journal.stagingReservations().filter { $0.location == .foreground && $0.identity == identity }
+        guard stages.allSatisfy({ transientReservations[$0.id] == nil || sharedMedia[$0.id] != nil }) else {
+            throw ResourceStorageError.fileInUse
+        }
+        for stage in stages {
+            // A player can still own the same verified blocks after the
+            // download writer detached. Retire them at its last release.
+            if sharedMedia[stage.id] != nil {
+                sharedMedia[stage.id]?.discardOnRelease = true
+            } else {
+                try removeTransferFiles(stage.id)
+                try journal.removeStaging(stage.id)
+            }
+        }
     }
 
     /// Age and LRU decisions use journal facts, never caller-writable mtimes.
@@ -588,12 +656,46 @@ public actor ResourceFileStore {
         return .init(id: id, fileURL: temporaryURL(id: id, location: location))
     }
 
+    /// Only readers coordinated by the same block writer may share a staging
+    /// reservation. Plain GET, upload and background owners remain exclusive.
+    func reserveSharedMedia(identity: String, bytes: Int64) throws -> ResourceTransferStaging {
+        let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+        guard bytes > 0, parts.count == 2, parts[1] == String(bytes),
+              (try? ResourceChecksum(value: String(parts[0]))) != nil else { throw ResourceStorageError.invalidRecord }
+        try prepare()
+        if let row = try journal.stagingReservations().first(where: { $0.identity == identity }),
+           var claim = sharedMedia[row.id] {
+            guard row.location == .foreground, row.bytes == bytes,
+                  transientReservations[row.id] == bytes else { throw ResourceStorageError.conflict }
+            guard claim.users < 64 else { throw ResourceStorageError.capacityExceeded }
+            claim.users += 1
+            sharedMedia[row.id] = claim
+            return .init(id: row.id, fileURL: transferURL(row.id))
+        }
+        let reservation = try reserveTransient(identity: identity, bytes: bytes)
+        sharedMedia[reservation.id] = .init()
+        return reservation
+    }
+
+    func hasExclusiveSharedMediaClaim(_ id: UUID) -> Bool {
+        sharedMedia[id]?.users == 1
+    }
+
     func releaseTransient(_ id: UUID, discard: Bool) throws {
-        // A producer relinquishes its own live claim exactly once. Delayed
-        // release from a closed owner must not unlink a resumed checkpoint.
         guard transientReservations[id] != nil else { return }
+        var shouldDiscard = discard
+        if var claim = sharedMedia[id] {
+            claim.discardOnRelease = claim.discardOnRelease || discard
+            claim.users -= 1
+            if claim.users > 0 {
+                sharedMedia[id] = claim
+                return
+            }
+            sharedMedia[id] = nil
+            shouldDiscard = claim.discardOnRelease
+        }
         defer { transientReservations.removeValue(forKey: id); resumeCloseWaitersIfDrained() }
-        if discard {
+        if shouldDiscard {
             try removeTransferFiles(id)
             try journal.removeStaging(id)
         }
@@ -637,8 +739,22 @@ public actor ResourceFileStore {
     }
 
     func borrowVerified(id: LocalResourceFileID, checksum: ResourceChecksum, bytes: Int64) throws -> ResourceFileLease {
-        _ = try verifiedFile(id: id, checksum: checksum, bytes: bytes)
-        return try borrow(id)
+        try prepare()
+        guard leases.count < 64 else { throw ResourceStorageError.capacityExceeded }
+        guard let row = try journal.record(id), row.state == .published, row.checksum == checksum,
+              row.byteCount == bytes else { throw ResourceStorageError.unavailable }
+        return try acquireLease(row, now: Date())
+    }
+
+    /// The read target has already authorized the caller and supplied an
+    /// exact content identity. Reuse a matching, locally generated preview.
+    func reuseUploadedRendition(mediaID: MediaID, target: ClientMediaTransferTarget) throws -> (id: LocalResourceFileID, lease: ResourceFileLease)? {
+        try prepare()
+        guard let data = try journal.uploadedRendition(mediaID: mediaID, bytes: target.expectedByteCount,
+                                                      checksum: target.checksum) else { return nil }
+        let id = try publishCopy(of: .data(data), fileID: .init(), byteCount: target.expectedByteCount,
+            checksum: target.checksum, retention: .cache, storage: .cache, publicationClass: .cache, now: Date())
+        return (id, try borrow(id))
     }
 
     func publishDownload(of source: URL, reservation: ResourceTransferStaging,
@@ -650,7 +766,8 @@ public actor ResourceFileStore {
         if case .backgroundDownload(let session, let mapping) = record.location {
             guard source.path == reservation.fileURL.path else { throw ResourceStorageError.conflict }
             let permit = try downloadInbox(session).permit(mapping)
-            guard permit.reservationID == reservation.id, permit.expectedBytes == byteCount, permit.checksum == checksum,
+            guard permit.grant.byteRange == nil, permit.reservationID == reservation.id,
+                  permit.expectedBytes == byteCount, permit.checksum == checksum,
                   case .received = permit.state else { throw ResourceStorageError.unavailable }
         }
         _ = try journal.publicationCredit(reservation.id, bytes: byteCount)
@@ -866,7 +983,9 @@ public actor ResourceFileStore {
             }
             try journal.finishAssetImport(asset.id, fileID: candidate.id)
         }
-        for stage in try journal.stagingReservations() where stage.location == .foreground && stage.identity.hasPrefix("upload-part:") && transientReservations[stage.id] == nil {
+        for stage in try journal.stagingReservations()
+            where stage.location == .foreground && transientReservations[stage.id] == nil &&
+                (stage.identity.hasPrefix("upload-part:") || stage.identity.hasPrefix("rendition:")) {
             try removeTransferFiles(stage.id); try journal.removeStaging(stage.id)
         }
     }
@@ -999,8 +1118,19 @@ public actor ResourceFileStore {
     private func verifyPublished(_ record: ResourceFileRecord) throws {
         let file = fileURL(record.id, storage: record.storage)
         try restoreFromPresentationAlias(record, to: file)
-        do { try verify(file, bytes: record.byteCount, checksum: record.checksum) }
-        catch {
+        let before = VerifiedPublication(file, record: record)
+        if let before, verifiedPublications[record.id] == before { return }
+        verifiedPublications[record.id] = nil
+        do {
+            try verify(file, bytes: record.byteCount, checksum: record.checksum)
+            if let before {
+                guard VerifiedPublication(file, record: record) == before else { throw ResourceStorageError.conflict }
+                if verifiedPublications.count >= 64, let evicted = verifiedPublications.keys.first {
+                    verifiedPublications.removeValue(forKey: evicted)
+                }
+                verifiedPublications[record.id] = before
+            }
+        } catch {
             let storage = error as? ResourceStorageError
             let cocoa = error as? CocoaError
             if storage == .integrityMismatch || storage == .unsafeFile || cocoa?.code == .fileReadNoSuchFile {
@@ -1052,6 +1182,7 @@ extension ResourceFileStore {
         try BackgroundDownloadRequest.validate(target: target)
         guard let grant = target.backgroundDownloadAuthorization, let origin = BackgroundResultInbox.originDigest(target.url) else { throw BackgroundTransferError.invalidAuthorization }
         let reservation = try reserveTransient(identity: "background-download:\(mapping.uuidString)", bytes: target.expectedByteCount,
+            footprint: grant.byteRange == nil ? .downloadAndPublication : .singleFile,
             location: .backgroundDownload(session: session, mapping: mapping))
         do { try downloadInbox(session).prepare(reservation: reservation.id, mapping: mapping, grant: grant, origin: origin) }
         catch { try? releaseTransient(reservation.id, discard: true); throw error }
@@ -1062,6 +1193,7 @@ extension ResourceFileStore {
         guard transientReservations[reservation.id] == task.expectedByteCount else { throw ResourceStorageError.conflict }
         let permit = try downloadInbox(task.sessionID).permit(task.id)
         guard permit.reservationID == reservation.id, permit.grant.id == task.grantID,
+              BackgroundRangeRequest(permit.grant) == task.range, permit.grant.expectedByteCount == task.objectByteCount,
               permit.expectedBytes == task.expectedByteCount, permit.checksum == task.checksum,
               permit.originDigest == task.originDigest, permit.expiresAtMilliseconds == task.expiresAtMilliseconds else { throw BackgroundTransferError.mappingConflict }
         try downloadInbox(task.sessionID).install(mapping: task.id, identifier: task.identifier)
@@ -1072,6 +1204,7 @@ extension ResourceFileStore {
               row.bytes == task.expectedByteCount else { throw ResourceStorageError.unavailable }
         let permit = try downloadInbox(task.sessionID).permit(task.id)
         guard permit.reservationID == row.id, permit.grant.id == task.grantID, permit.expectedBytes == row.bytes,
+              BackgroundRangeRequest(permit.grant) == task.range, permit.grant.expectedByteCount == task.objectByteCount,
               permit.checksum == task.checksum, permit.originDigest == task.originDigest,
               permit.expiresAtMilliseconds == task.expiresAtMilliseconds,
               permit.state.identifier == task.identifier || (permit.state == .prepared && suspended) else { throw BackgroundTransferError.mappingConflict }
@@ -1079,7 +1212,8 @@ extension ResourceFileStore {
         if transientReservations[row.id] == row.bytes {
             reservation = .init(id: row.id, fileURL: temporaryURL(id: row.id, location: row.location))
         } else {
-            reservation = try reserveTransient(identity: row.identity, bytes: row.bytes, location: row.location)
+            reservation = try reserveTransient(identity: row.identity, bytes: row.bytes,
+                footprint: task.range == nil ? .downloadAndPublication : .singleFile, location: row.location)
         }
         if permit.state == .prepared { try downloadInbox(task.sessionID).install(mapping: task.id, identifier: task.identifier) }
         return reservation
@@ -1089,6 +1223,7 @@ extension ResourceFileStore {
         guard transientReservations[reservation.id] == task.expectedByteCount,
               let row = try journal.stagingReservations().first(where: { $0.id == reservation.id }),
               row.location == .backgroundDownload(session: task.sessionID, mapping: task.id) else { throw ResourceStorageError.conflict }
+        guard task.range == nil else { return }
         let addition = row.bytes - row.publicationBytes
         guard addition > 0 else { return }
         // Preserve the live raw-source claim throughout retry admission. A
@@ -1101,16 +1236,27 @@ extension ResourceFileStore {
         try prepare()
         guard transientReservations[reservation.id] == task.expectedByteCount else { throw ResourceStorageError.unavailable }
         let permit = try downloadInbox(task.sessionID).permit(task.id)
-        guard permit.reservationID == reservation.id, permit.state == .received(task.identifier), permit.checksum == task.checksum else { throw ResourceStorageError.unavailable }
+        guard permit.reservationID == reservation.id, permit.state == .received(task.identifier),
+              BackgroundRangeRequest(permit.grant) == task.range, permit.grant.expectedByteCount == task.objectByteCount,
+              permit.grant.id == task.grantID, permit.originDigest == task.originDigest,
+              permit.checksum == task.checksum else { throw ResourceStorageError.unavailable }
         let file = downloadInbox(task.sessionID).fileURL(task.id)
         guard file.path == reservation.fileURL.path else { throw ResourceStorageError.conflict }
         guard file.deletingLastPathComponent().resolvingSymlinksInPath().path == file.deletingLastPathComponent().standardizedFileURL.path else { throw ResourceStorageError.unsafeFile }
-        try verify(file, bytes: task.expectedByteCount, checksum: task.checksum)
+        if task.range != nil {
+            // The object digest covers the complete file. Only the range
+            // writer with a fresh manifest can authenticate individual blocks.
+            try Self.requireRegularFile(file)
+            guard try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == Int(task.expectedByteCount)
+            else { throw ClientMediaTransferError.byteCountMismatch }
+        } else {
+            try verify(file, bytes: task.expectedByteCount, checksum: task.checksum)
+        }
     }
     func backgroundDownloadWasPublished(_ task: BackgroundDownloadTask) throws -> Bool {
         try prepare()
         guard let row = try journal.stagingReservations().first(where: { $0.location == .backgroundDownload(session: task.sessionID, mapping: task.id) }),
-              row.publicationBytes == 0, let file = try journal.matchingFile(checksum: task.checksum, byteCount: task.expectedByteCount) else { return false }
+              row.publicationBytes == 0, let file = try journal.matchingFile(checksum: task.checksum, byteCount: task.objectByteCount) else { return false }
         try verifyPublished(file)
         return true
     }

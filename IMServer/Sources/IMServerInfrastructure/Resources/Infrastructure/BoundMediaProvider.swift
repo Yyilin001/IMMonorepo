@@ -6,7 +6,7 @@ import IMCore
 import SQLKit
 
 /// Resolves already-authorized downloads through the unified resource catalog.
-public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, MediaImagePreviewProviding {
+public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, MediaImagePreviewProviding, FavoritePreviewProviding {
     private let database: any Database
     private let registry: ResourceStorageRegistry
     private let now: @Sendable () -> Date
@@ -25,10 +25,15 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
     }
 
     public func issueDownloadTarget(mediaID: MediaID, expiresAt: Date) async throws -> ResourceTransferPlan {
+        try await issueDownloadTarget(mediaID: mediaID, expiresAt: expiresAt, range: nil)
+    }
+
+    public func issueDownloadTarget(mediaID: MediaID, expiresAt: Date,
+                                    range: ResourceReadRange?) async throws -> ResourceTransferPlan {
         let sql = try sqlDatabase()
         guard let id = mediaID.uuidValue else { throw ResourceProviderError.configurationInvalid }
         guard let row = try await sql.raw("""
-            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256
+            SELECT p.reference_json::text AS reference,p.byte_count,p.sha256,resource.block_manifest
             FROM im.resource_blob_placements p
             JOIN im.resource_catalog resource ON resource.media_id=p.media_id AND resource.generation=p.generation
             JOIN im.media_objects m ON m.media_id=p.media_id
@@ -36,15 +41,28 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
             """).first(decoding: BoundPlacementRow.self)
         else { throw ResourceProviderError.notFound }
         let reference = try ServerJSON.decode(StoredObjectReference.self, from: Data(row.reference.utf8))
-        _ = try registry.storage(for: reference.binding)
-        let facts = try StoredObjectFacts(reference: reference, byteCount: row.byteCount, sha256: row.sha256)
+        let storage = try registry.storage(for: reference.binding)
+        let supportsRange = storage is any RangeDownloadStorage
+        let manifest = try row.manifest.map { try ServerJSON.decode(ResourceBlockManifest.self, from: $0) }
+        let facts = try StoredObjectFacts(reference: reference, byteCount: row.byteCount, sha256: row.sha256,
+            blockManifest: supportsRange ? manifest : nil)
+        if let range {
+            guard range.media == mediaID, let manifest = facts.blockManifest,
+                  range.manifestDigest == manifest.digest, manifest.containsWholeBlocks(range.byteRange)
+            else { throw ResourceProviderError.preconditionFailed }
+        }
         let deadline = min(expiresAt, now().addingTimeInterval(120))
-        let plan = try await delivery.issue(.init(facts: facts, expiresAt: deadline))
-        try plan.validateDownload(facts: facts, expiresAt: deadline, now: now())
+        let plan = try await delivery.issue(.init(facts: facts, expiresAt: deadline, range: range))
+        try plan.validateDownload(facts: facts, expiresAt: deadline, range: range, now: now())
         return plan
     }
 
     public func issueImagePreviewTarget(mediaID: MediaID, roomID: RoomID, size: MediaImagePreviewSize, expiresAt: Date) async throws -> MediaDownloadTargetEnvelope {
+        try await issueImagePreviewTarget(mediaID: mediaID, home: .room(roomID), size: size, expiresAt: expiresAt)
+    }
+
+    public func issueImagePreviewTarget(mediaID: MediaID, home: ResourceHome, size: MediaImagePreviewSize,
+                                        expiresAt: Date) async throws -> MediaDownloadTargetEnvelope {
         guard let id = mediaID.uuidValue else { throw ResourceProviderError.notFound }
         guard let row = try await sqlDatabase().raw("""
             SELECT v.reference_json::text AS reference,v.byte_count,v.sha256,v.variant_id,v.recipe_version
@@ -61,7 +79,7 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
         let deadline = min(expiresAt, now().addingTimeInterval(120))
         let plan = try await delivery.issue(.init(facts: facts, expiresAt: deadline))
         try plan.validateDownload(facts: facts, expiresAt: deadline, now: now())
-        let variant = try ResourceVariantDescriptor(key: .init(resource: .init(home: .room(roomID), mediaID: mediaID),
+        let variant = try ResourceVariantDescriptor(key: .init(resource: .init(home: home, mediaID: mediaID),
             rendition: .derived(id: .init(uuid: row.variantID), version: .init(row.recipeVersion))),
             checksum: .init(value: row.sha256.map { String(format: "%02x", $0) }.joined()), byteCount: row.byteCount)
         return try .init(plan: plan, preview: variant)
@@ -114,8 +132,9 @@ private struct ResourceBindingRow: Decodable {
     enum CodingKeys: String, CodingKey { case id="storage_binding_id",revision="storage_configuration_revision" }
 }
 private struct BoundPlacementRow: Decodable {
+    let manifest: Data?
     let reference: String; let byteCount: Int64; let sha256: Data
-    enum CodingKeys: String, CodingKey { case reference,byteCount="byte_count",sha256 }
+    enum CodingKeys: String, CodingKey { case reference,byteCount="byte_count",sha256,manifest="block_manifest" }
 }
 
 private struct MultipartPurgeRequest: Decodable { let request: String }

@@ -5,6 +5,7 @@ import FoundationNetworking
 #endif
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -14,6 +15,157 @@ import Synchronization
 
 @Suite("Unified account download ownership", .timeLimit(.minutes(1)))
 struct ResourceDownloadCacheTests {
+    @Test func interruptedLargePreviewCannotOwnOriginalDemandOrConsumeRecoverySlots() async throws {
+        let f = try Fixture(), resolver = PreviewCacheResolver(), bytes = InterruptedPreviewTransfer()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let network = ClientMediaDownloadService(targetResolver: resolver, byteTransfer: bytes)
+        let cache = try await center.downloadCache(using: network)
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let message = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        try await f.index(media, message: message, contentType: "image/png")
+        for index in 0..<16 {
+            let item = index == 0 ? media : MediaReference(mediaID: .init(uuid: UUID()))
+            let location = index == 0 ? message : MediaMessageLocation(roomID: message.roomID, messageID: .init(uuid: UUID()))
+            if index > 0 { try await f.index(item, message: location, contentType: "image/png") }
+            await #expect(throws: URLError.self) { try await cache.imagePreview(item, message: location, size: .large) }
+        }
+        #expect(await resolver.previewCalls == 16)
+        #expect(try await f.store.managedResourceTransfers(.init()).entries.isEmpty)
+        #expect(try await center.files.snapshot().transferReservedBytes == 0)
+        guard case .queued = try await center.prepareMessageDownload(mediaID: media.mediaID, message: message)
+            else { Issue.record("Missing original request"); return }
+        let file = try await cache.download(media, message: message)
+        let lease = try await file.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == CacheBytes.payload)
+        await lease.release()
+        await center.close()
+        let restarted = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let other = MediaReference(mediaID: .init(uuid: UUID()))
+        let otherMessage = MediaMessageLocation(roomID: message.roomID, messageID: .init(uuid: UUID()))
+        try await f.index(other, message: otherMessage, payload: Data([8,7,6,5]))
+        guard case .queued = try await restarted.prepareMessageDownload(mediaID: other.mediaID, message: otherMessage)
+            else { Issue.record("Failed previews exhausted the persisted job budget"); return }
+        await restarted.close()
+        try await f.remove()
+    }
+
+    @Test func favoriteGrantsAreBoundToTheSnapshotAndReuseOnlyVerifiedBytes() async throws {
+        let f = try Fixture(), resolver = CacheResolver(), bytes = CacheBytes()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let favorite = try await f.saveFavorite(media)
+        let other = try await f.saveFavorite(media)
+        await #expect(throws: ResourceStorageError.unavailable) {
+            try await cache.downloadFavorite(media, favoriteID: UUID())
+        }
+        await #expect(throws: ResourceStorageError.unavailable) {
+            try await cache.downloadFavorite(.init(mediaID: .init(uuid: UUID())), favoriteID: favorite)
+        }
+        #expect(await resolver.favoriteCalls.isEmpty)
+        let first = try await cache.downloadFavorite(media, favoriteID: favorite)
+        _ = try await cache.downloadFavorite(media, favoriteID: favorite)
+        let second = try await cache.downloadFavorite(media, favoriteID: other)
+        #expect(await resolver.favoriteCalls == [favorite, other])
+        #expect(await resolver.calls == 0)
+        #expect(await bytes.calls == 1)
+        #expect(try await f.store.managedResourceTransfers(.init()).entries.isEmpty)
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: "UPDATE resource_access_generation SET token=randomblob(16) WHERE singleton=1")
+        }
+        let renewed = try await first.borrowFile()
+        await renewed.release()
+        #expect(await resolver.favoriteCalls == [favorite, other, favorite])
+        try await f.store.enqueueFavoriteDelete(favorite)
+        await #expect(throws: ResourceStorageError.unavailable) { try await first.borrowFile() }
+        await #expect(throws: ResourceStorageError.unavailable) { try await cache.downloadFavorite(media, favoriteID: favorite) }
+        let lease = try await second.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == CacheBytes.payload)
+        await lease.release()
+        #expect(await resolver.favoriteCalls == [favorite, other, favorite, other])
+        #expect(await resolver.calls == 0)
+        #expect(await bytes.calls == 1)
+        await center.close()
+        try await f.remove()
+    }
+
+    @Test func deletingFavoriteWhileDownloadingInvalidatesPublication() async throws {
+        let f = try Fixture(), resolver = CacheResolver(), gate = CanonicalDownloadGate()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: gate))
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let favorite = try await f.saveFavorite(media)
+        let work = Task { try await cache.downloadFavorite(media, favoriteID: favorite) }
+        await gate.entered()
+        try await f.store.enqueueFavoriteDelete(favorite)
+        await gate.release()
+        await #expect(throws: ResourceStorageError.unavailable) { try await work.value }
+        #expect(await resolver.favoriteCalls == [favorite])
+        #expect(await resolver.calls == 0)
+        #expect(try await f.store.managedResourceTransfers(.init()).entries.isEmpty)
+        await center.close()
+        try await f.remove()
+    }
+
+    @Test func originalLookupIsLocalFirstAndAuthorizationIsScopedToMessageAndGeneration() async throws {
+        let f = try Fixture(), resolver = PreviewCacheResolver(), bytes = CacheBytes()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let cache = try await center.downloadCache(using: .init(targetResolver: resolver, byteTransfer: bytes))
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let message = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        try await f.index(media, message: message)
+        for _ in 0..<20 {
+            #expect(try await cache.originalAvailability(media, message: message) == .missing)
+            #expect(try await cache.cachedFile(media, message: message) == nil)
+        }
+        #expect(await resolver.originalCalls == 0)
+        _ = try await cache.download(media, message: message)
+        #expect(try await cache.originalAvailability(media, message: message) == .authorized)
+        await resolver.goOffline()
+        let reopened = try #require(try await cache.cachedFile(media, message: message))
+        let lease = try await reopened.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == CacheBytes.payload)
+        await lease.release()
+        _ = try await cache.download(media, message: message)
+        #expect(await resolver.originalCalls == 1)
+        #expect(await bytes.calls == 1)
+        let other = MediaMessageLocation(roomID: message.roomID, messageID: .init(uuid: UUID()))
+        #expect(try await cache.originalAvailability(media, message: other) == .needsAuthorization)
+        await #expect(throws: URLError.self) { try await cache.cachedFile(media, message: other) }
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: "UPDATE resource_access_generation SET token=randomblob(16) WHERE singleton=1")
+        }
+        #expect(try await cache.originalAvailability(media, message: message) == .needsAuthorization)
+        await #expect(throws: URLError.self) { try await cache.cachedFile(media, message: message) }
+        try await cache.discard(media.mediaID)
+        #expect(try await cache.originalAvailability(media, message: message) == .missing)
+        await center.close()
+        try await f.remove()
+    }
+
+    @Test func sharedStagingIsChargedOnceAndSurvivesUntilLastReader() async throws {
+        let f = try Fixture()
+        let center = try await ResourceCenter.make(scope: f.scope, store: f.store)
+        let files = await center.files
+        let checksum = SHA256.hash(data: CacheBytes.payload).map { String(format: "%02x", $0) }.joined()
+        let key = checksum + ":4"
+        let player = try await files.reserveSharedMedia(identity: key, bytes: 4)
+        let downloader = try await files.reserveSharedMedia(identity: key, bytes: 4)
+        #expect(player.id == downloader.id && player.fileURL == downloader.fileURL)
+        #expect(try await files.snapshot().transferReservedBytes == 8)
+        await #expect(throws: ResourceStorageError.invalidRecord) { try await files.reserveSharedMedia(identity: key, bytes: 3) }
+        await #expect(throws: ResourceStorageError.conflict) { try await files.reserveTransient(identity: key, bytes: 4) }
+        try CacheBytes.payload.write(to: player.fileURL)
+        try await files.releaseTransient(downloader.id, discard: true)
+        #expect(try Data(contentsOf: player.fileURL) == CacheBytes.payload)
+        #expect(try await files.planCleanup().transferStagingIDs.isEmpty)
+        try await files.releaseTransient(player.id, discard: false)
+        #expect(!FileManager.default.fileExists(atPath: player.fileURL.path))
+        #expect(try await files.snapshot().transferReservedBytes == 0)
+        await center.close()
+        try await f.remove()
+    }
+
     @Test func previewHasSeparateBytesDoesNotCompleteOriginalDemandAndHonorsRevocation() async throws {
         let f = try Fixture(), media = MediaReference(mediaID: .init(uuid: UUID()))
         let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
@@ -447,6 +599,10 @@ struct ResourceDownloadCacheTests {
         #expect(try Data(contentsOf: borrowed.fileURL) == CacheBytes.payload)
         #expect(try await center.planCleanup().fileIDs.isEmpty)
         await resolver.changeVersion()
+        // A fresh generation requires a new source grant, even with a live lease.
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: "UPDATE resource_access_generation SET token=randomblob(16) WHERE singleton=1")
+        }
         await #expect(throws: ResourceStorageError.integrityMismatch) { try await cache.borrowCached(media, message: message) }
         #expect(await bytes.calls == 1)
         await resolver.deny(media.mediaID)
@@ -1101,6 +1257,18 @@ struct ResourceDownloadCacheTests {
             let user = UserID(uuid: UUID())
             store = try GRDBLocalSyncStore(databaseURL: directory.appendingPathComponent("IM.sqlite"), installationBinding: .init(value: UUID()), userID: user)
             scope = .init(incarnation: UUID(), accountID: user, directory: directory, cacheDirectory: directory.appending(path: "cache-scope"))
+        }
+        func saveFavorite(_ media: MediaReference) async throws -> UUID {
+            let id = UUID()
+            let snapshot = FavoriteSnapshot(id: id, source: .init(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()), revision: 1),
+                senderName: "Sender", sourceName: "Room", text: "", entities: [],
+                attachments: [.init(mediaID: media.mediaID, name: "record.bin", contentType: "application/octet-stream", byteCount: 4)],
+                messageTimeMS: 1, savedAtMS: 2)
+            let payload = try RealtimeWirePrimitivesCodec.encode(favoriteSnapshot: snapshot).serializedDeterministicData()
+            try await store.databasePool.write { db in
+                try db.execute(sql: "INSERT INTO favorite_snapshots(id,saved_ms,payload) VALUES(?,2,?)", arguments: [id.uuidString, payload])
+            }
+            return id
         }
         func enableAutomaticImages() async throws {
             let journal = await store.resourceFileJournal()
@@ -1918,8 +2086,16 @@ private actor CacheResolver: ClientMediaDownloadTargetResolver {
     var changedVersion = false
     func changeVersion() { changedVersion = true }
     func deny(_ id: MediaID) { denied.insert(id) }
+    var favoriteCalls: [UUID] = []
+    func resolveFavoriteTarget(mediaID: MediaID, favoriteID: UUID) throws -> ClientMediaTransferTarget {
+        favoriteCalls.append(favoriteID)
+        return try target(mediaID)
+    }
     func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) throws -> ClientMediaTransferTarget {
         calls += 1
+        return try target(mediaID)
+    }
+    private func target(_ mediaID: MediaID) throws -> ClientMediaTransferTarget {
         if denied.contains(mediaID) { throw ClientMediaTransferError.serverStatus(403) }
         let checksum = try ResourceChecksum(value: SHA256.hash(data: changedVersion ? Data([4,3,2,1]) : CacheBytes.payload).map { String(format: "%02x", $0) }.joined())
         return try .init(downloadPlan: .init(mode: .httpGet, url: #require(URL(string: "https://bytes.invalid/\(UUID())")),
@@ -1971,6 +2147,7 @@ private actor PreviewCacheResolver: ClientMediaDownloadTargetResolver {
     private let variantID = ResourceVariantID(uuid: UUID())
     func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) throws -> ClientMediaTransferTarget {
         originalCalls += 1
+        guard !offline else { throw URLError(.notConnectedToInternet) }
         return try .init(downloadPlan: .init(mode: .httpGet, url: URL(string: "https://objects.invalid/original")!, expiresAt: .distantFuture,
             expectedByteCount: 4, checksum: .init(value: SHA256.hash(data: CacheBytes.payload).map { String(format: "%02x", $0) }.joined())))
     }
@@ -1984,6 +2161,16 @@ private actor PreviewCacheResolver: ClientMediaDownloadTargetResolver {
             expectedByteCount: 2, checksum: checksum), preview: variant)
     }
 }
+private actor InterruptedPreviewTransfer: ClientMediaByteTransfer {
+    func download(target: ClientMediaTransferTarget, destinationURL: URL) throws {
+        if target.preview != nil {
+            try Data([7]).write(to: destinationURL)
+            throw URLError(.networkConnectionLost)
+        }
+        try CacheBytes.payload.write(to: destinationURL)
+    }
+}
+
 private actor PreviewCacheBytes: ClientMediaByteTransfer {
     static let payload = Data([7,8])
     var calls = 0

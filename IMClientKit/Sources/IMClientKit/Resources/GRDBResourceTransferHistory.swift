@@ -45,6 +45,8 @@ extension GRDBLocalSyncStore {
                 AND NOT EXISTS(SELECT 1 FROM group_avatar_intents a WHERE a.upload_job_id=j.job_id)
                 AND NOT EXISTS(SELECT 1 FROM profile_intents p WHERE p.upload_job_id=j.job_id)
                 AND NOT EXISTS(SELECT 1 FROM background_transfer_tasks b WHERE b.job_id=j.job_id)
+                AND NOT EXISTS(SELECT 1 FROM resource_preview_jobs p WHERE p.job_id=j.job_id
+                    AND j.stage='ready' AND j.cancellation_requested=0 AND p.completed=0 AND p.attempts<5)
                 AND NOT EXISTS(SELECT 1 FROM resource_file_consumers c WHERE c.kind='upload' AND c.consumer_id=j.job_id)
               ORDER BY j.finished_at,j.job_id LIMIT 64)
             """)

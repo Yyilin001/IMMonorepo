@@ -8,7 +8,7 @@ import SQLKit
 
 /// 消息下载通过新的房间轮次检查可见性。所有者数据库只存储
 /// 限定范围的提供方授权，不用于查询房间事实。
-public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving {
+public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving, FavoriteMediaResolving {
     private let local: MediaEdgeDownloadService
     private let rooms: any RoomShardRouting
     private let owners: [String: MessageMediaOwner]
@@ -30,9 +30,14 @@ public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving {
 
     public func downloadTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID,
                                message: MediaMessageLocation?) async throws -> ResourceTransferPlan {
+        try await downloadTarget(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID, message: message, range: nil)
+    }
+
+    public func downloadTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID,
+                               message: MediaMessageLocation?, range: ResourceReadRange?) async throws -> ResourceTransferPlan {
         guard let message else {
             return try await local.downloadTarget(actorUserID: actorUserID, deviceID: deviceID,
-                                                  mediaID: mediaID)
+                                                  mediaID: mediaID, message: nil, range: range)
         }
         let deadline = ContinuousClock.now + callTimeout
         try Task.checkCancellation()
@@ -53,13 +58,13 @@ public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving {
                     interval: MediaDownloadLimits.standard.grantLifetime) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
-        let target = try await owner.provider.issueDownloadTarget(mediaID: mediaID, expiresAt: expiry)
+        let target = try await owner.provider.issueDownloadTarget(mediaID: mediaID, expiresAt: expiry, range: range)
         try Task.checkCancellation()
         let completionTime = now()
         guard postgresTimestampCanEncode(completionTime) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
-        guard target.mode == .httpGet, target.checksum != nil,
+        guard range.map({ $0.matches(target) }) ?? (target.mode == .httpGet), target.checksum != nil,
               target.expiresAt > completionTime, target.expiresAt <= expiry
         else { throw MediaEdgeHTTPHandlerError.invalidProviderTarget }
         // 提供方签名可能等待网络或存储。等待结束后，
@@ -76,6 +81,12 @@ public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving {
         }
         return target
     }
+    public func favoriteTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID, favoriteID: UUID,
+                               size: MediaImagePreviewSize?, range: ResourceReadRange?) async throws -> MediaDownloadTargetEnvelope {
+        try await local.favoriteTarget(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID,
+            favoriteID: favoriteID, size: size, range: range)
+    }
+
     public func imagePreviewTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> MediaDownloadTargetEnvelope {
         let deadline = ContinuousClock.now + callTimeout
         let route: RoomShardRoute

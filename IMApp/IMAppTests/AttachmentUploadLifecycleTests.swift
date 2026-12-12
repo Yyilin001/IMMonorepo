@@ -15,7 +15,7 @@ struct AttachmentUploadLifecycleTests {
         try Data([1]).write(to: source)
         let fixture = try await OriginalResourceTestFixture(root: root)
         let stager = fixture.stager
-        let attachment = try await stager.stageImportedFile(at: source, purpose: .personalAvatar)
+        let attachment = try await stager.stageImportedFile(at: source, purpose: .messageDraft(.init(uuid: UUID())))
         let entered = AsyncStream<Void>.makeStream()
         let cancelled = AsyncStream<Void>.makeStream()
         let transport = LateAttachmentUpload(entered: entered.continuation, cancelled: cancelled.continuation, originals: stager)

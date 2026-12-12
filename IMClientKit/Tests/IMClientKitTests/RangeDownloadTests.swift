@@ -247,7 +247,8 @@ private actor RangeFixture: RangeDownloadTransport {
     func ifRanges() -> [String] { recorded.compactMap { $0.value(forHTTPHeaderField:"If-Range") } }
     func stream(_ request:URLRequest,maximumBytes:Int64,receiveResponse:@escaping @Sendable (HTTPURLResponse)throws -> Void,consume:@escaping @Sendable (Data)throws -> Void) async throws -> RangeDownloadResponse {
         recorded.append(request)
-        let range = request.value(forHTTPHeaderField:"Range")!.dropFirst(6).split(separator:"-").map { Int($0)! }
+        let header = try #require(request.value(forHTTPHeaderField:"Range") ?? (fullResponse ? "bytes=0-\(body.count-1)" : nil))
+        let range = header.dropFirst(6).split(separator:"-").map { Int($0)! }
         if range[0] == body.count {
             let response = HTTPURLResponse(url:request.url!,statusCode:416,httpVersion:nil,headerFields:["Content-Range":"bytes */\(body.count)"])!
             try receiveResponse(response); try consume(Data("error body".utf8)); return .init(response: response)
@@ -469,4 +470,137 @@ private final class NativeRangeProtocol: URLProtocol,@unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+struct VerifiedMediaRangeTests {
+    private struct PlaybackResolver: ClientMediaDownloadTargetResolver {
+        let target: ClientMediaTransferTarget
+        func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) async throws -> ClientMediaTransferTarget { target }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func accountPlaybackAndManualDownloadShareOneFileAndRevokeTogether() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let message = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        let user = UserID(uuid: UUID())
+        let store = try GRDBLocalSyncStore(databaseURL: root.appending(path: "im.sqlite"),
+            installationBinding: .init(value: UUID()), userID: user)
+        let scope = AccountStorageScope(incarnation: UUID(), accountID: user, directory: root,
+                                       cacheDirectory: root.appending(path: "cache"))
+        let body = Data(repeating: 12, count: width * 2 + 9)
+        let plan = try target(body, signature: "secret")
+        let descriptor = try ResourceDescriptor(key: .init(home: .room(message.roomID), mediaID: media.mediaID), revision: 1,
+            displayName: .init("clip.mp4"), contentType: "video/mp4", byteCount: Int64(body.count),
+            checksum: plan.checksum, state: .ready)
+        try await store.indexResource(descriptor, reference: .message(message, ordinal: 0), businessRevision: 1)
+        let transport = RangeFixture(body: body)
+        let center = try await ResourceCenter.make(scope: scope, store: store)
+        let network = ClientMediaDownloadService(targetResolver: PlaybackResolver(target: plan),
+            byteTransfer: URLSessionMediaByteTransfer(transport: transport))
+        let cache = try await center.downloadCache(using: network)
+        let stream = try #require(try await cache.playback(media, message: message))
+        let tail = Int64(2 * width)..<Int64(body.count)
+        try await stream.read(tail) { data in #expect(data == Data(repeating: 12, count: 9)) }
+        #expect(await transport.recorded.count == 1)
+        _ = try await center.prepareMessageDownload(mediaID: media.mediaID, message: message)
+        let local = try await cache.download(media, message: message)
+        let lease = try await local.borrowFile()
+        #expect(try Data(contentsOf: lease.fileURL) == body)
+        await lease.release()
+        try await stream.read(1..<7) { data in #expect(data == Data(repeating: 12, count: 6)) }
+        #expect(await transport.recorded.count == 3)
+        try await cache.discard(media.mediaID)
+        for await _ in stream.invalidated { break }
+        await #expect(throws: (any Error).self) {
+            try await stream.read(tail) { _ in Issue.record("revoked playback returned data") }
+        }
+        await stream.close()
+        await center.close()
+        try await store.close()
+    }
+
+    let width = Int(ResourceBlockManifest.blockByteCount)
+
+    private func target(_ bytes: Data, signature: String) throws -> ClientMediaTransferTarget {
+        var hasher = ResourceBlockHasher()
+        try hasher.update(bytes)
+        let checksum = try ResourceChecksum(sha256WireBytes: Data(SHA256.hash(data: bytes)))
+        return try .init(downloadPlan: .init(mode: .httpGet,
+            url: URL(string: "https://provider.invalid/object?signature=\(signature)")!,
+            expiresAt: Date().addingTimeInterval(120), expectedByteCount: Int64(bytes.count), checksum: checksum,
+            blockManifest: hasher.manifest(verifiedChecksum: checksum)))
+    }
+
+    @Test func seekRestartAndRotatedSignatureOnlyFetchTheMissing38MiB() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "movie")
+        let data = Data((0..<50).flatMap { [UInt8](repeating: UInt8($0), count: width) })
+        let original = try target(data, signature: "secret-first")
+        let first = RangeFixture(body: data)
+        let reader = URLSessionMediaByteTransfer(transport: first)
+        for interval in [0..<Int64(8 * width), Int64(46 * width)..<Int64(data.count)] {
+            try await reader.readVerified(target: original, destination: file, range: interval) { _ in }
+        }
+        #expect(await first.recorded.count == 12)
+        let metadata = try String(contentsOf: file.appendingPathExtension("range-journal"), encoding: .utf8)
+        #expect(!metadata.contains("secret-first"))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let fresh = try target(data, signature: "secret-next")
+        let second = RangeFixture(body: data)
+        let transfer = URLSessionMediaByteTransfer(transport: second)
+        let expected = [Int64(8 * width)..<Int64(46 * width)]
+        #expect(try await transfer.missingRanges(target: fresh, destination: file) == expected)
+        try await transfer.download(target: fresh, destinationURL: file)
+        #expect(await second.ranges() == (8..<46).map { "bytes=\($0 * width)-\(($0 + 1) * width - 1)" })
+        #expect(try Data(contentsOf: file) == data)
+        try await transfer.download(target: fresh, destinationURL: file)
+        #expect(await second.recorded.count == 38)
+    }
+
+    @Test func ignoredRangeRebuildsFromZeroAndRepairsOnlyTheDamagedBlock() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "object")
+        let body = Data(repeating: 4, count: 2 * width + 17)
+        let plan = try target(body, signature: "first")
+        let whole = RangeFixture(body: body, fullResponse: true)
+        try await URLSessionMediaByteTransfer(transport: whole).download(target: plan, destinationURL: file)
+        #expect(try Data(contentsOf: file) == body)
+        #expect(await whole.recorded.count == 2)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seek(toOffset: UInt64(width + 4))
+        try handle.write(contentsOf: Data([5]))
+        try handle.close()
+        let repair = RangeFixture(body: body), transfer = URLSessionMediaByteTransfer(transport: repair)
+        try await transfer.recoverStaging(target: plan, destination: file)
+        try await transfer.download(target: plan, destinationURL: file)
+        #expect(await repair.ranges() == ["bytes=\(width)-\(2 * width - 1)"])
+        #expect(try Data(contentsOf: file) == body)
+    }
+
+    @Test func corruptBlocksCannotReachThePlayerAndBackgroundCanSupplyTheTail() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "object"), inbox = root.appending(path: "inbox")
+        let data = Data(repeating: 7, count: width + 19), plan = try target(data, signature: "s")
+        let bad = URLSessionMediaByteTransfer(transport: RangeFixture(body: Data(repeating: 3, count: data.count)))
+        await #expect(throws: ClientMediaTransferError.checksumMismatch) {
+            try await bad.readVerified(target: plan, destination: file, range: 0..<2) { _ in Issue.record("unverified data") }
+        }
+        let wire = RangeFixture(body: data)
+        let transfer = URLSessionMediaByteTransfer(transport: wire)
+        let tail = try ResourceByteRange(lowerBound: Int64(width), upperBound: Int64(data.count - 1))
+        try Data(data.suffix(19)).write(to: inbox)
+        try await transfer.commitBackground(target: plan, range: tail, destination: file, inbox: inbox)
+        try await transfer.readVerified(target: plan, destination: file, range: Int64(width+1)..<Int64(width+7)) { bytes in
+            #expect(bytes == Data(repeating: 7, count: 6))
+        }
+        #expect(await wire.recorded.isEmpty)
+        try await transfer.download(target: plan, destinationURL: file)
+        #expect(await wire.ranges() == ["bytes=0-\(width-1)"])
+        #expect(try Data(contentsOf: file) == data)
+    }
 }

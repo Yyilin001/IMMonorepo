@@ -13,9 +13,6 @@ final class PublicIdentitySettingsStore {
     private var observationTask: Task<Void, Never>?
     private var confirmedDisplayName: String?
     private var savedAvatarDraft: ProfileAvatarUpload?
-    private var savedAvatarImport: ProfileAvatarImport?
-    private(set) var existingAvatar: AvatarResourceSelection?
-    var hasPendingAvatarImport: Bool { savedAvatarImport != nil }
     @ObservationIgnored private var didRestoreAvatarSelection = false
     @ObservationIgnored private var avatarSelectionGeneration: UInt64 = 0
     private var pendingObservation: (id: UUID, savedName: String)?
@@ -102,7 +99,6 @@ final class PublicIdentitySettingsStore {
                     if case .set(let name) = persisted.patch.displayName { displayName = name }
                     if case .remove = persisted.patch.avatar { removesAvatar = true }
                     savedAvatarDraft = persisted.avatarUpload
-                    savedAvatarImport = persisted.avatarImport
                 }
                 if revision == nil { revision = persisted.expectedRevision }
                 let savedName: String
@@ -116,7 +112,7 @@ final class PublicIdentitySettingsStore {
                 // the previously observed intent while this page was closed.
                 stopObserving()
                 pendingObservation = nil
-                savedAvatarDraft = nil; savedAvatarImport = nil
+                savedAvatarDraft = nil
                 canReplacePending = false
                 savePhase = nil
             }
@@ -137,18 +133,7 @@ final class PublicIdentitySettingsStore {
     }
 
     private var hasEditingDraft: Bool {
-        (confirmedDisplayName.map { displayName != $0 } ?? !displayName.isEmpty) || stagedAvatar != nil || existingAvatar != nil || removesAvatar
-    }
-
-    func selectAvatarResource(_ selection: AvatarResourceSelection) async {
-        guard !isSaving else { return }
-        avatarSelectionGeneration &+= 1
-        didRestoreAvatarSelection = true; isSelectingAvatar = false
-        let previous = stagedAvatar
-        stagedAvatar = nil; savedAvatarDraft = nil; savedAvatarImport = nil
-        existingAvatar = selection; removesAvatar = false
-        feedback = "已选择已有图片，保存后生效。"
-        if let previous, let attachmentStager { await attachmentStager.discard(previous) }
+        (confirmedDisplayName.map { displayName != $0 } ?? !displayName.isEmpty) || stagedAvatar != nil || removesAvatar
     }
 
     func selectAvatar(at url: URL) async {
@@ -183,7 +168,6 @@ final class PublicIdentitySettingsStore {
             stagedAvatar = staged
             didRestoreAvatarSelection = true
             savedAvatarDraft = nil
-            savedAvatarImport = nil; existingAvatar = nil
             removesAvatar = false
             feedback = "已选择新头像，保存后生效。"
             if let previous { await attachmentStager.discard(previous) }
@@ -204,7 +188,6 @@ final class PublicIdentitySettingsStore {
         let previous = stagedAvatar
         stagedAvatar = nil
         savedAvatarDraft = nil
-        savedAvatarImport = nil; existingAvatar = nil
         removesAvatar = true
         feedback = "头像将在保存后移除。"
         if let previous, let attachmentStager { await attachmentStager.discard(previous) }
@@ -227,12 +210,6 @@ final class PublicIdentitySettingsStore {
     }
     func saveAvatar(_ photo: NormalizedPhoto) async -> Bool {
         guard canEdit, await stageAvatar(.photo(photo)) else { return false }
-        displayName = confirmedDisplayName ?? displayName
-        return await persist(.avatar)
-    }
-    func saveAvatarResource(_ selection: AvatarResourceSelection) async -> Bool {
-        guard canEdit else { return false }
-        await selectAvatarResource(selection)
         displayName = confirmedDisplayName ?? displayName
         return await persist(.avatar)
     }
@@ -266,7 +243,7 @@ final class PublicIdentitySettingsStore {
                 try await service.discard(intentID: pendingObservation.id)
                 stopObserving()
                 self.pendingObservation = nil
-                savedAvatarDraft = nil; savedAvatarImport = nil
+                savedAvatarDraft = nil
                 canReplacePending = false
                 savePhase = nil
             }
@@ -282,22 +259,15 @@ final class PublicIdentitySettingsStore {
             let avatar: ProfileAvatarPatch = includesAvatar && removesAvatar ? .remove : .unchanged
             let name: ProfileDisplayNamePatch = fields == .avatar || savedName == confirmedDisplayName ? .unchanged : .set(savedName)
             let source = try (includesAvatar ? stagedAvatar : nil).map { try ProfileAvatarUpload(id: $0.id, localAssetID: $0.localAssetID, displayName: $0.displayName, contentType: $0.contentType, byteCount: $0.byteCount) }
-            let imported = try (includesAvatar ? existingAvatar : nil).map { selection in
-                try ProfileAvatarImport(id: UUID(), request: .init(operationID: .init(uuid: UUID()), source: selection.importSource,
-                    targetUsage: .userAvatar, targetMediaID: .init(uuid: UUID())))
-            }
             // The upload dependency is persisted before any transfer begins.
-            let patch = try ProfilePatch(displayName: name, avatar: imported.map { .set(.init(mediaID: $0.request.targetMediaID)) } ?? source.map { .set(.init(mediaID: .init(uuid: $0.id))) } ?? avatar)
-            let intent: ProfileIntent
-            if let imported { intent = try await service.enqueueImportedAvatar(expectedRevision: expectedRevision, patch: patch, source: imported) }
-            else { intent = try await service.enqueue(expectedRevision: expectedRevision, patch: patch, avatarUpload: source) }
+            let patch = try ProfilePatch(displayName: name, avatar: source.map { .set(.init(mediaID: .init(uuid: $0.id))) } ?? avatar)
+            let intent = try await service.enqueue(expectedRevision: expectedRevision, patch: patch, avatarUpload: source)
             // The account intent now owns the staged source. Keep its preview
             // reference until commit/discard rather than reverting to old avatar.
             savedAvatarDraft = source
-            savedAvatarImport = imported
-            if includesAvatar { existingAvatar = nil; stagedAvatar = nil; removesAvatar = false }
+            if includesAvatar { stagedAvatar = nil; removesAvatar = false }
             feedback = "已保存，等待同步。"
-            savePhase = source != nil || imported != nil ? .preparingAvatar : .waitingToSubmit
+            savePhase = source != nil ? .preparingAvatar : .waitingToSubmit
             pendingObservation = (intent.id, savedName)
             observe(intent.id, savedName: savedName)
             return true
@@ -315,7 +285,6 @@ final class PublicIdentitySettingsStore {
             let next = try await service.resumeOrReapply(intentID: pendingObservation.id)
             self.pendingObservation = (next.id, pendingObservation.savedName)
             savedAvatarDraft = next.avatarUpload
-            savedAvatarImport = next.avatarImport
             canReplacePending = false
             feedback = "已保存，等待同步。"
             savePhase = next.avatarPreparation == nil ? .waitingToSubmit : .preparingAvatar
@@ -329,7 +298,7 @@ final class PublicIdentitySettingsStore {
             try await service.discard(intentID: pendingObservation.id)
             stopObserving()
             self.pendingObservation = nil
-            savedAvatarDraft = nil; savedAvatarImport = nil
+            savedAvatarDraft = nil
             canReplacePending = false
             savePhase = nil
             feedback = "已丢弃保存操作，文字编辑仍保留。"
@@ -340,7 +309,7 @@ final class PublicIdentitySettingsStore {
         guard pendingObservation == nil else { return }
         avatarSelectionGeneration &+= 1
         let previous = stagedAvatar
-        stagedAvatar = nil; existingAvatar = nil; removesAvatar = false
+        stagedAvatar = nil; removesAvatar = false
         displayName = confirmedDisplayName ?? displayName
         feedback = nil
         if let previous, let attachmentStager { await attachmentStager.discard(previous) }
@@ -359,7 +328,7 @@ final class PublicIdentitySettingsStore {
                     try Task.checkCancellation()
                     guard let self else { return }
                     if !status.sourceRetained, status.phase != .committed {
-                        self.pendingObservation = nil; self.savedAvatarDraft = nil; self.savedAvatarImport = nil
+                        self.pendingObservation = nil; self.savedAvatarDraft = nil
                         self.canReplacePending = false
                         self.savePhase = nil
                         self.feedback = "此次保存操作已结束，当前编辑内容已保留。"
@@ -372,7 +341,7 @@ final class PublicIdentitySettingsStore {
                     case .preparingAvatar: self.feedback = "正在准备头像。"
                     case .confirming: self.feedback = "正在确认保存结果。"
                     case .committed:
-                        self.savedAvatarDraft = nil; self.savedAvatarImport = nil
+                        self.savedAvatarDraft = nil
                         if let profile = status.currentSnapshot {
                             self.apply(profile, preserveDraft: self.displayName != savedName)
                         }
@@ -423,20 +392,18 @@ final class PublicIdentitySettingsStore {
 
     var canSave: Bool {
         revision != nil && !isSaving && !isSelectingAvatar && !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            (displayName != confirmedDisplayName || stagedAvatar != nil || existingAvatar != nil || removesAvatar)
+            (displayName != confirmedDisplayName || stagedAvatar != nil || removesAvatar)
     }
 
     var avatarPresentationKey: String {
         if removesAvatar { return "removed" }
-        if let existingAvatar { return "existing-" + existingAvatar.key.mediaID.rawValue }
-        if let savedAvatarImport { return "import-" + savedAvatarImport.id.uuidString }
         if let stagedAvatar { return "staged-\(stagedAvatar.id.uuidString)" }
         if let savedAvatarDraft { return "saved-\(savedAvatarDraft.id.uuidString)" }
         return currentAvatar?.mediaID.rawValue ?? "none"
     }
 
     var currentAvatarKey: ProfileViewLookupKey? {
-        guard !removesAvatar, savedAvatarDraft == nil, savedAvatarImport == nil, existingAvatar == nil, currentAvatar != nil, let profileUserID else { return nil }
+        guard !removesAvatar, savedAvatarDraft == nil, currentAvatar != nil, let profileUserID else { return nil }
         return .init(userID: profileUserID, context: .relationship)
     }
 

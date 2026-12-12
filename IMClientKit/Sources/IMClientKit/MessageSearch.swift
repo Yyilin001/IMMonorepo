@@ -130,6 +130,8 @@ public struct MessageSearchHit: Equatable, Sendable, Identifiable {
 
     /// 命中正文内的 UTF-16 范围。
     public internal(set) var matchRanges: [NSRange] = []
+    /// Filename matches never inject synthetic text or UTF-16 offsets into the message body.
+    public internal(set) var matchedAttachmentIDs: Set<MediaID> = []
 
     /// 用于列表标识。
     public var id: MessageID { messageID }

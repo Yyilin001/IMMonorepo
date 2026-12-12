@@ -261,6 +261,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
     @ObservationIgnored private var accountProfileRepository: ProfileRepository?
     @ObservationIgnored private var mediaCacheDownloader: ForegroundConversationMediaDownloader?
     private(set) var mediaThumbnailCache: LocalMediaThumbnailCache? = nil
+    private(set) var resourceLibrary: AccountResourceLibrary?
     private(set) var avatarPipeline: AvatarPipeline? = nil
     @ObservationIgnored private var avatarInvalidationTask: Task<Void, Never>?
     @ObservationIgnored private var accountActivityObservation: Task<Void, Never>?
@@ -363,8 +364,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
             let databaseURL = try Self.databaseURL(
                 fileName: liveLocalAccountE2ETestScope?.databaseFileName
             )
-            let accountCacheRoot = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                .appending(path: databaseURL.lastPathComponent + ".accounts", directoryHint: .isDirectory)
+            let cachesDirectory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let revocationClient = try HTTPDeviceRevocationClient(endpoint: configuration.endpoint("api/device-credentials/revoke"))
             self.configuration = configuration
             self.authSession = authSession
@@ -384,8 +384,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
                 authSession: authSession,
                 localStoreBootstrapper: .init(bindingStore: KeychainInstallationBindingStore(service: keychainService)),
                 databaseURL: databaseURL,
-                accountStorageRoots: .init(persistent: databaseURL.appendingPathExtension("accounts"),
-                    cache: accountCacheRoot)
+                accountStorageRoots: .init(databaseURL: databaseURL, cachesDirectory: cachesDirectory)
             )
             self.bootstrapper = sessionBootstrapper
             clientSession = ClientSession(authSession: authSession, bootstrapper: sessionBootstrapper,
@@ -815,6 +814,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
         mediaCacheDownloader = nil
         accountAttachmentUploader = nil
         accountAttachmentStager = nil
+        resourceLibrary = nil
         authenticatedLocalStore = nil
         // Hide account-owned views before awaits; their late results cannot
         // be presented in the next account's view hierarchy.
@@ -921,6 +921,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
         mediaCacheDownloader = nil
         accountAttachmentUploader = nil
         accountAttachmentStager = nil
+        resourceLibrary = nil
         try await AccountResourceCleanup.run([
             { await previousProfiles?.close() },
             { await previousUploader?.close() },
@@ -1171,6 +1172,8 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
             try activation.adopt()
             accountAttachmentUploader = realtime.attachmentUploader
             accountAttachmentStager = attachmentStager
+            resourceLibrary = .init(center: resourceCenter, downloader: realtime.mediaDownloader,
+                reader: realtime.resourceDirectory, changes: conversationBusiness.changes)
             accountProfileRepository = realtime.profileRepository
             mediaCacheDownloader = realtime.mediaCacheMaintenance
             mediaThumbnailCache = thumbnails
@@ -1700,7 +1703,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
             try Self.eraseDatabaseArtifacts(at: localDatabaseURL)
             let deletionMarker = FilePendingCredentialDeletionStore.fileURL(databaseURL: localDatabaseURL, serviceIdentifier: localKeychainService + ".pending-credential-deletion")
             if FileManager.default.fileExists(atPath: deletionMarker.path) { try FileManager.default.removeItem(at: deletionMarker) }
-            let scopedRoot = localDatabaseURL.appendingPathExtension("accounts")
+            let scopedRoot = AccountStorageRoots.persistentDirectory(for: localDatabaseURL)
             if FileManager.default.fileExists(atPath: scopedRoot.path) { try FileManager.default.removeItem(at: scopedRoot) }
             route = .uiTestingLiveLocalAccountCleanupCompleted
         } catch {

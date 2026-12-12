@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "IMNotificationRuntime", targets: ["IMNotificationRuntime"]),
     ],
     dependencies: [
+        .package(path: "Vendor/MediaRangeCore"),
         .package(path: "../IMCore"),
         .package(path: "../MessageSubstringSearch"),
         .package(path: "../IMCompression"),
@@ -36,6 +37,7 @@ let package = Package(
         .target(
             name: "IMClientRuntime",
             dependencies: [
+                .product(name: "MediaRangeCore", package: "MediaRangeCore"),
                 "IMNotificationRuntime",
                 "IMClientNetwork", "IMClientPlatform",
                 "IMCore",

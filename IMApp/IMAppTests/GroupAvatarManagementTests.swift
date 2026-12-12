@@ -9,29 +9,15 @@ import Testing
 @MainActor
 @Suite("Group avatar management admission and recovery", .timeLimit(.minutes(1)))
 struct GroupAvatarManagementTests {
-    @Test func existingResourceCreatesImportAndRevalidatesPermissionsAndSource() async throws {
-        let f = try await AvatarManagementFixture()
-        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
-        let key = ResourceKey(home: .room(location.roomID), mediaID: .init(uuid: UUID()))
-        let descriptor = try ResourceDescriptor(key: key, revision: 1, displayName: .init("已有头像.png"), contentType: "image/png", byteCount: 3,
-            checksum: .init(value: String(repeating: "a", count: 64)), state: .ready)
-        try await f.store.indexResource(descriptor, reference: .message(location, ordinal: 0), businessRevision: 1)
-        let source = try #require(try await f.resources.details(for: key)?.sources.first)
-        let selection = AvatarResourceSelection(key: key, source: source, displayName: descriptor.displayName.value)
-        await f.authority.configure(canManage: false)
-        await #expect(throws: GroupAvatarManagementError.forbidden) { try await f.manager.changeUsingResource(roomID: f.room, expectedRevision: 0, selection: selection) }
-        #expect(try await f.store.pendingGroupAvatarIntents(in: f.room).isEmpty)
-        await f.authority.configure(canManage: true)
-        try await f.manager.changeUsingResource(roomID: f.room, expectedRevision: 0, selection: selection)
-        let intent = try #require(try await f.store.pendingGroupAvatarIntents(in: f.room).first)
-        let id = try #require(intent.importJobID), imported = try #require(try await f.store.resourceImport(id: id))
-        #expect(intent.uploadJobID == nil && imported.request.targetUsage == .groupAvatar(f.room))
-        #expect(imported.request.source == selection.importSource && imported.request.targetMediaID == intent.command.mutation.mediaID)
-        #expect(imported.request.targetMediaID != key.mediaID)
-        try await f.intents.cancel(intent.id)
-        try await f.store.revokeResourceReference(.message(location, ordinal: 0), businessRevision: 2)
-        await #expect(throws: GroupAvatarManagementError.invalidDraft) { try await f.manager.changeUsingResource(roomID: f.room, expectedRevision: 0, selection: selection) }
-        #expect(try await f.store.pendingGroupAvatarIntents(in: f.room).isEmpty)
+    @Test func uploadedGroupAvatarIncludesBothClientRenditions() async throws {
+        let f = try await AvatarManagementFixture(), selected = try await f.image()
+        try await f.manager.change(roomID: f.room, expectedRevision: 0, image: selected)
+        let request = try #require(try await f.store.resourceTransfer(id: selected.id)?.request)
+        let previews = try #require(request.clientPreviews)
+        #expect(request.contentType == "image/jpeg")
+        #expect(request.clientImageDimensions?.width == 256 && request.clientImageDimensions?.height == 256)
+        #expect(request.byteCount == Int64(previews.posterJPEG.count))
+        #expect(request.previewManifest != nil)
         try await f.close()
     }
     @Test("a recreated page restores unsubmitted originals and hands them to the durable upload once")
@@ -52,7 +38,8 @@ struct GroupAvatarManagementTests {
         let job = try #require(try await f.store.resourceTransfer(id: image.id))
         #expect(job.localAssetID == image.localAssetID)
         let lease = try await stager.borrow(.upload(job.id))
-        #expect(try Data(contentsOf: lease.fileURL) == Data([1,2,3]))
+        let pair = try #require(try await f.resources.localAsset(image.localAssetID)?.previews)
+        #expect(try Data(contentsOf: lease.fileURL) == pair.posterJPEG)
         await lease.release()
         await #expect(throws: ResourceStorageError.unavailable) { try await stager.borrow(.selection(image.localAssetID)) }
         second.suspend(); await stager.close(); try await f.close()
@@ -71,7 +58,8 @@ struct GroupAvatarManagementTests {
         #expect(page.drafts.map(\.localAssetID) == [image.localAssetID])
         #expect(try await f.store.resourceTransfer(id: image.id) == nil)
         let lease = try await stager.borrow(.selection(image.localAssetID))
-        #expect(try Data(contentsOf: lease.fileURL) == Data([1,2,3]))
+        let pair = try #require(try await f.resources.localAsset(image.localAssetID)?.previews)
+        #expect(try Data(contentsOf: lease.fileURL) == pair.posterJPEG)
         await lease.release()
         page.discardDraft(image)
         while page.isPerformingAction { await Task.yield() }
@@ -228,10 +216,10 @@ private struct AvatarManagementFixture {
             reader: authority, capabilities: authority, resources: resources, now: now)
     }
     func image() async throws -> StagedConversationAttachment {
-        let id = UUID(), bytes = Data([1, 2, 3]), url = directory.appendingPathComponent(id.uuidString)
-        try bytes.write(to: url)
-        let asset = try await resources.importLocal(at: url, displayName: .init("image.png"), contentType: .init("image/png"), purpose: .groupAvatar(room), id: .init(id))
-        return .init(asset: asset)
+        let stager = FileConversationAttachmentStager(resources: resources)
+        let result = try await stager.stageNormalizedPhoto(.init(data: try testAvatarPNG(), format: .png), purpose: .groupAvatar(room))
+        await stager.close()
+        return result
     }
     func close() async throws {
         async let management: Void = manager.close()

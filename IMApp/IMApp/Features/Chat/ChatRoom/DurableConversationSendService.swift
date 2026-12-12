@@ -65,8 +65,6 @@ actor DurableConversationSendService: DurableConversationSending {
         }
         try requireOpen()
         guard let asset = try await self.resources.localAsset(attachment.localAssetID), asset.availability == .local else { throw ResourceStorageError.unavailable }
-        let isMessageAttachment: Bool
-        if case .messageAttachment = usage { isMessageAttachment = true } else { isMessageAttachment = false }
         let request = try ResourceUploadRequest(
             operationID: .init(attachment.id.uuidString),
             mediaID: .init(attachment.id.uuidString),
@@ -78,7 +76,7 @@ actor DurableConversationSendService: DurableConversationSending {
             displayName: asset.displayName,
             clientImageDimensions: asset.imageDimensions,
             clientDurationMilliseconds: asset.durationMilliseconds,
-            clientPreviews: isMessageAttachment ? asset.previews : nil
+            clientPreviews: asset.previews
         )
         _ = try await engine.prepare(id: attachment.id, request: request, localAssetID: attachment.localAssetID)
         return attachment.id
@@ -169,12 +167,13 @@ actor DurableConversationSendService: DurableConversationSending {
         status = try await NetworkWorkScope.$context.withValue(.init(service: "resources", priority: .recovery, isRetry: job.attempts>1)) {
             try await HTTPRequestDeadline.$current.withValue(deadline) {
                 if let saved = job.status { return try await self.imports.status(saved.locator) }
-                if job.request.targetUsage == .userAvatar {
+                if job.attempts > 1 {
+                    // A previous create may have succeeded before its response
+                    // was persisted. Reconcile using the same operation first.
                     let locator = try await self.store.resourceImportLocator(id: job.id)
                     do { return try await self.imports.status(locator) }
                     catch let failure as HTTPFailure where failure.statusCode == 404 {
-                        // No result is available yet. Creation remains idempotent
-                        // under the original operation and target media IDs.
+                        try self.requireOpen()
                     }
                 }
                 return try await self.imports.create(job.request)
@@ -193,11 +192,15 @@ actor DurableConversationSendService: DurableConversationSending {
         try await store.requestImportCancellation(id: id)
         guard let job = try await store.resourceImport(id: id) else { return }
         try requireOpen()
-        let status: ResourceImportStatus
-        if let saved = job.status { status = saved }
-        else { status = try await imports.create(job.request) }
+        // The operation ID and target home were persisted before dispatch.
+        // Cancelling an unsubmitted import must never create a remote copy.
+        let locator = try await store.resourceImportLocator(id: id)
         try requireOpen()
-        let result = try await imports.cancel(status.locator)
+        let result: ResourceImportStatus
+        do { result = try await imports.cancel(locator) }
+        catch let failure as HTTPFailure where failure.statusCode == 404 && job.status == nil {
+            result = try .init(locator: locator, mediaID: job.request.targetMediaID, state: .cancelled, bindableUntil: nil)
+        }
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         try await store.saveResourceImport(result, id: id, owner: importOwner)
@@ -387,7 +390,7 @@ actor DurableConversationSendService: DurableConversationSending {
     private func performCancel(intentID: UUID) async throws {
         try requireOpen()
         if let resourceBusiness { try await resourceBusiness.cancelSend(intentID); return }
-        guard let intent = try await store.preparingSendIntent(id:intentID) else {
+        guard try await store.preparingSendIntent(id:intentID) != nil else {
             try requireOpen()
             try await store.abandonProvenUnsentSendIntent(intentID)
             try await engine.releaseFinishedSources()
@@ -395,11 +398,9 @@ actor DurableConversationSendService: DurableConversationSending {
         }
         // Stop any future handoff before cancelling a remote transfer.
         try requireOpen()
-        try await store.cancelSendIntent(intentID)
-        for id in intent.attachmentJobIDs {
-            if try await store.resourceImport(id: id) != nil { try await store.requestImportCancellation(id: id) }
-            else { try await engine.cancel(id: id) }
-        }
+        let uploads = try await store.cancelSendIntent(intentID)
+        for id in uploads { try await engine.cancel(id: id) }
+        try await engine.releaseFinishedSources()
     }
 
     func close() async {
@@ -431,7 +432,14 @@ actor DurableConversationSendService: DurableConversationSending {
         do {
             try await operations.run {
                 try await self.store.recoverResourceImportExecutions(owner: self.importOwner)
-                try await self.store.runResourcePreparation { try await self.recoverDue() }
+                try await withThrowingTaskGroup(of: Void.self) { jobs in
+                    jobs.addTask { try await self.store.runResourcePreparation(.handoff) { try await self.handoffReadySends() } }
+                    jobs.addTask { try await self.store.runResourcePreparation(.imports) { try await self.recoverImports() } }
+                    jobs.addTask { try await self.store.runResourcePreparation(.groupAvatars) { try await self.groupAvatars.recoverOnce() } }
+                    jobs.addTask { try await self.store.runResourcePreparation(.release) { try await self.engine.releaseFinishedSources() } }
+                    defer { jobs.cancelAll() }
+                    _ = try await jobs.next()
+                }
             }
             try Task.checkCancellation()
         } catch {
@@ -441,7 +449,7 @@ actor DurableConversationSendService: DurableConversationSending {
         }
     }
 
-    private func recoverDue() async throws {
+    private func recoverImports() async throws {
         try requireOpen()
         for candidate in try await store.dueResourceImports() {
             try requireOpen()
@@ -472,6 +480,10 @@ actor DurableConversationSendService: DurableConversationSending {
             }
             try await store.releaseResourceImportExecution(candidate.id, owner: importOwner)
         }
+    }
+
+    private func handoffReadySends() async throws {
+        try requireOpen()
         if let resourceBusiness { try await resourceBusiness.handoffPreparedSends() }
         else {
             for intent in try await store.duePreparedSendIntents() {
@@ -485,8 +497,5 @@ actor DurableConversationSendService: DurableConversationSending {
                 catch { try requireOpen(); try await store.deferPreparedSendIntent(intent.id) }
             }
         }
-        // The outbox and byte journal have their own owners and DB schedules.
-        try await groupAvatars.recoverOnce()
-        try await engine.releaseFinishedSources()
     }
 }

@@ -16,8 +16,25 @@ extension GRDBLocalSyncStore {
                   !job.needsAttention, job.control == .run, job.nextAction != .awaitingBackground, job.retryAt <= now,
                   ![.ready,.cancelled,.rejected,.expired].contains(job.stage),
                   try String.fetchOne(db, sql: "SELECT execution_owner FROM resource_transfer_jobs WHERE job_id=?", arguments: [id.uuidString]) == nil else { return nil }
+            if job.cancellationRequested {
+                guard try !Self.uploadHasLiveResourceConsumer(id, db: db) else { throw ResourceJournalError.conflict }
+                // The first claim records its attempt before any create I/O.
+                // Resolve an untouched job in this transaction, before charging
+                // a cancellation attempt that could look like a lost create.
+                if job.session == nil, job.totalAttempts == 0 {
+                    try db.execute(sql: """
+                        UPDATE resource_transfer_jobs SET stage='cancelled',last_error=NULL,round_deadline=NULL
+                        WHERE job_id=? AND cancellation_requested=1 AND execution_owner IS NULL
+                          AND session IS NULL AND total_attempts=0
+                        """, arguments: [id.uuidString])
+                    guard db.changesCount == 1 else { throw ResourceJournalError.conflict }
+                    try Self.pruneResourceTransferHistory(db: db, now: now)
+                    return nil
+                }
+            }
             let policy = NetworkWorkPolicy.commandRecovery
-            let deadline = job.roundDeadline ?? now.addingTimeInterval(policy.totalBudget)
+            let budget = job.nextAction == .upload ? ResourceByteBudget.duration(job.request.byteCount) : policy.totalBudget
+            let deadline = job.roundDeadline ?? now.addingTimeInterval(budget)
             guard job.actionAttempts < policy.maximumAttempts, now < deadline else {
                 try db.execute(sql: "UPDATE resource_transfer_jobs SET needs_attention=1,stage='paused',last_error='budgetExhausted' WHERE job_id=?", arguments: [id.uuidString])
                 return nil

@@ -1,3 +1,4 @@
+import IMCore
 import Foundation
 
 /// Physical identities stay server-side. Changing a default binding never changes this value.
@@ -39,9 +40,22 @@ public struct StoredObjectFacts: Equatable, Sendable {
     public let reference: StoredObjectReference
     public let byteCount: Int64
     public let sha256: Data
-    public init(reference: StoredObjectReference, byteCount: Int64, sha256: Data) throws {
+    public let blockManifest: ResourceBlockManifest?
+    public init(reference: StoredObjectReference, byteCount: Int64, sha256: Data,
+                blockManifest: ResourceBlockManifest? = nil) throws {
         guard byteCount > 0, sha256.count == 32 else { throw ResourceProviderError.integrityMismatch }
+        if let blockManifest {
+            guard blockManifest.byteCount == byteCount, try blockManifest.checksum.sha256WireBytes() == sha256
+            else { throw ResourceProviderError.integrityMismatch }
+        }
+        self.blockManifest = blockManifest
         self.reference = reference; self.byteCount = byteCount; self.sha256 = sha256
+    }
+
+    /// HEAD and storage inspection prove object identity without returning the
+    /// optional index computed by the stream verifier.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.reference == rhs.reference && lhs.byteCount == rhs.byteCount && lhs.sha256 == rhs.sha256
     }
 }
 
@@ -74,7 +88,9 @@ public protocol ObjectStorage: Sendable {
 
 /// Opens an immutable version and seeks to the requested interval without
 /// rehashing the prefix. The recipient verifies the final assembled file.
-public protocol RangeReadableStorage: ObjectStorage {
+public protocol RangeDownloadStorage: ObjectStorage {}
+
+public protocol RangeReadableStorage: RangeDownloadStorage {
     func read(_ facts: StoredObjectFacts, range: Range<Int64>) async throws -> ResourceByteStream
 }
 

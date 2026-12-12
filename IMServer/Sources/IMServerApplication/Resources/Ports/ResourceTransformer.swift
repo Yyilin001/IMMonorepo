@@ -26,17 +26,3 @@ public struct ResourceImageDimensions: Codable, Equatable, Sendable {
         try self.init(width: values.decode(Int.self, forKey: .width), height: values.decode(Int.self, forKey: .height))
     }
 }
-public struct ResourceTransformOutput: Sendable {
-    public let size: Int
-    public let facts: StoredObjectFacts
-    public let sourceDimensions: ResourceImageDimensions
-    public init(size: Int, facts: StoredObjectFacts, sourceDimensions: ResourceImageDimensions) throws {
-        guard size > 0 else { throw ResourceProviderError.configurationInvalid }
-        self.size = size; self.facts = facts; self.sourceDimensions = sourceDimensions
-    }
-}
-public protocol ResourceTransformer: Sendable {
-    /// Outputs are fixed, preallocated durable intents. Recipes are server policy, never arbitrary commands.
-    func transform(input: StoredObjectFacts, recipe: ResourceRecipe,
-                   outputs: [Int: StoredObjectReference], registry: ResourceStorageRegistry) async throws -> [ResourceTransformOutput]
-}

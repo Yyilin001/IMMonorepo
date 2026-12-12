@@ -183,9 +183,10 @@ struct LiveResourceAuthorTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appendingPathComponent("source.png")
-        try makeImage(at: source)
-        let bytes = try Data(contentsOf: source)
+        let source = directory.appendingPathComponent("source.jpg")
+        let previews = try liveAvatarPreviews()
+        let bytes = previews.posterJPEG
+        try bytes.write(to: source)
         let mediaID = MediaID(uuid: UUID())
         let mediaHTTP = URLSessionMediaEdgeHTTPTransport(session: fixture.http)
         let upload = try HTTPResourceUploadClient(endpoint: fixture.url("api/resource-uploads"),
@@ -193,7 +194,8 @@ struct LiveResourceAuthorTests {
         #expect(try await upload.capabilities().allowedUsages.contains(.userAvatar))
         let checksum = try ResourceChecksum(value: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
         var session = try await upload.create(.init(operationID: .init(uuid: UUID()), mediaID: mediaID,
-            usage: .userAvatar, contentType: "image/png", byteCount: Int64(bytes.count), checksum: checksum))
+            usage: .userAvatar, contentType: "image/jpeg", byteCount: Int64(bytes.count), checksum: checksum,
+            clientImageDimensions: previews.posterDimensions, clientPreviews: previews))
         let uploadDeadline = ContinuousClock.now + .seconds(120)
         while let plan = try await upload.target(session) {
             guard ContinuousClock.now < uploadDeadline else { throw ResourceLiveFailure.processing }
@@ -380,12 +382,12 @@ struct LiveResourceAuthorTests {
             #expect(backgroundGrant.checksum == target.checksum && backgroundGrant.expectedByteCount == target.expectedByteCount)
             #expect(try BackgroundDownloadRequest.make(target: target).httpMethod == "GET")
             let transfer = URLSessionMediaByteTransfer(session: fixture.http)
-            let downloaded = directory.appendingPathComponent("avatar.png")
+            let downloaded = directory.appendingPathComponent("avatar.jpg")
             try await transfer.download(target: target, destinationURL: downloaded)
             try checkAvatar(at: downloaded)
             // A second byte request uses the same immutable bytes. Capability
             // checking must still run before an already populated shared cache.
-            try await transfer.download(target: target, destinationURL: directory.appendingPathComponent("warm.png"))
+            try await transfer.download(target: target, destinationURL: directory.appendingPathComponent("warm.jpg"))
             var invalid = try #require(URLComponents(url: plan.url, resolvingAgainstBaseURL: false))
             invalid.queryItems = [.init(name: "cap", value: "invalid-capability")]
             let (_, response) = try await fixture.http.data(from: try #require(invalid.url))
@@ -917,21 +919,26 @@ struct LiveResourceAuthorTests {
         }
     }
 
-    private func makeImage(at url: URL) throws {
-        let context = try #require(CGContext(data: nil, width: 300, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 300, height: 160))
-        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
-        try #require(CGImageDestinationFinalize(destination))
-    }
-
     private func checkAvatar(at url: URL) throws {
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         #expect(image.width == 128 && image.height == 128)
     }
+}
+
+func liveAvatarPreviews(replacement: Bool = false) throws -> ResourceClientPreviews {
+    func jpeg(_ side: Int) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: replacement ? 0.9 : 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+    return try .init(thumbnailJPEG: jpeg(128), posterJPEG: jpeg(256))
 }
 
 private struct ResourceLiveCredentials: ClientMediaEdgeCredentialProvider, ClientPushEndpointCredentialProvider {
@@ -1019,16 +1026,18 @@ extension LiveResourceAuthorTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appendingPathComponent("source.png")
-        try makeImage(at: source)
-        let bytes = try Data(contentsOf: source)
+        let source = directory.appendingPathComponent("source.jpg")
+        let previews = try liveAvatarPreviews()
+        let bytes = previews.posterJPEG
+        try bytes.write(to: source)
         let media = MediaID(uuid: UUID())
         let credentials = ResourceLiveCredentials(value: owner)
         let http = URLSessionMediaEdgeHTTPTransport(session: fixture.http)
         let upload = try HTTPResourceUploadClient(endpoint: fixture.url("api/resource-uploads"), credentials: credentials, transport: http)
         let checksum = try ResourceChecksum(value: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
         var uploadSession = try await upload.create(.init(operationID: .init(uuid: UUID()), mediaID: media,
-            usage: .groupAvatar(room), contentType: "image/png", byteCount: Int64(bytes.count), checksum: checksum))
+            usage: .groupAvatar(room), contentType: "image/jpeg", byteCount: Int64(bytes.count), checksum: checksum,
+            clientImageDimensions: previews.posterDimensions, clientPreviews: previews))
         let limit = ContinuousClock.now + .seconds(45)
         while let plan = try await upload.target(uploadSession) {
             guard ContinuousClock.now < limit else { throw ResourceLiveFailure.processing }
@@ -1062,7 +1071,7 @@ extension LiveResourceAuthorTests {
             let visible = try await memberViews.readGroupAvatar(roomID: room)
             #expect(visible.state == change.state && !visible.canManage)
             if let avatar = visible.avatar {
-                let output = directory.appendingPathComponent("downloaded.png")
+                let output = directory.appendingPathComponent("downloaded.jpg")
                 try await URLSessionMediaByteTransfer(session: fixture.http).download(
                     target: .init(downloadPlan: try #require(avatar.plan)), destinationURL: output)
                 try checkAvatar(at: output)

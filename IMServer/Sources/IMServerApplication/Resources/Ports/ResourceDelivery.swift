@@ -1,11 +1,47 @@
 import Foundation
 import IMCore
 
+/// Requested scope bound to an authenticated actor, device and message by the
+/// authorization boundary. It never replaces the normal visibility check.
+public struct ResourceReadRange: Sendable, Encodable {
+    public let byteRange: ResourceByteRange
+    public let requestGeneration: UUID
+    public let manifestDigest: ResourceChecksum
+    package let actor: UserID
+    package let device: DeviceID
+    package let media: MediaID
+    package let message: MediaMessageLocation?
+    package let favoriteID: UUID?
+
+    package init(byteRange: ResourceByteRange, requestGeneration: UUID, manifestDigest: ResourceChecksum,
+                 actor: UserID, device: DeviceID, media: MediaID, message: MediaMessageLocation?, favoriteID: UUID? = nil) {
+        self.byteRange = byteRange
+        self.requestGeneration = requestGeneration
+        self.manifestDigest = manifestDigest
+        self.actor = actor
+        self.device = device
+        self.media = media
+        self.message = message
+        self.favoriteID = favoriteID
+    }
+
+    package func matches(_ plan: ResourceTransferPlan) -> Bool {
+        plan.mode == .httpRangeGet && plan.byteRange == byteRange &&
+            plan.blockManifest?.digest == manifestDigest &&
+            plan.backgroundDownloadAuthorization?.requestGeneration == requestGeneration
+    }
+}
+
 /// Construction is restricted to the server authorization boundary, never decoded from an API request.
 public struct AuthorizedResourceDelivery: Sendable {
     public let facts: StoredObjectFacts
     public let expiresAt: Date
-    package init(facts: StoredObjectFacts, expiresAt: Date) { self.facts=facts;self.expiresAt=expiresAt }
+    public let range: ResourceReadRange?
+    package init(facts: StoredObjectFacts, expiresAt: Date, range: ResourceReadRange? = nil) {
+        self.facts = facts
+        self.expiresAt = expiresAt
+        self.range = range
+    }
 }
 public protocol ResourceDelivery: Sendable {
     func issue(_ request: AuthorizedResourceDelivery) async throws -> ResourceTransferPlan
@@ -13,9 +49,11 @@ public protocol ResourceDelivery: Sendable {
 
 extension ResourceTransferPlan {
     /// An adapter cannot widen authorization or substitute different bytes.
-    package func validateDownload(facts: StoredObjectFacts, expiresAt: Date, now: Date = Date()) throws {
+    package func validateDownload(facts: StoredObjectFacts, expiresAt: Date, range: ResourceReadRange? = nil, now: Date = Date()) throws {
         let digest = facts.sha256.map { String(format: "%02x", $0) }.joined()
-        guard mode == .httpGet, expectedByteCount == facts.byteCount,
+        guard range.map({ $0.matches(self) }) ?? (mode == .httpGet),
+              expectedByteCount == (range?.byteRange.byteCount ?? facts.byteCount),
+              blockManifest == facts.blockManifest,
               checksum?.value == digest, self.expiresAt <= expiresAt, self.expiresAt > now
         else { throw ResourceProviderError.integrityMismatch }
     }

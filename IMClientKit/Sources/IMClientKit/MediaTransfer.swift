@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 import IMCore
+import MediaRangeCore
 
 /// 由已认证媒体边缘返回的临时提供方目标。
 ///
@@ -14,6 +15,8 @@ public struct ClientMediaTransferTarget: Equatable, Sendable {
     public let expiresAt: Date
     public let expectedByteCount: Int64
     public let checksum: ResourceChecksum
+    public let blockManifest: ResourceBlockManifest?
+    public let byteRange: ResourceByteRange?
     public let preview: ResourceVariantDescriptor?
     public private(set) var networkConstraints: ResourceDownloadNetworkConstraints = .unrestricted
     public let backgroundDownloadAuthorization: ResourceBackgroundDownloadAuthorization?
@@ -28,12 +31,14 @@ public struct ClientMediaTransferTarget: Equatable, Sendable {
         do { _ = try MediaDownloadTargetEnvelope(plan: downloadPlan, preview: preview) }
         catch { throw ClientMediaTransferError.invalidTarget }
         self.preview = preview
-        guard downloadPlan.mode == .httpGet, let checksum = downloadPlan.checksum else {throw ClientMediaTransferError.invalidTarget}
+        guard let checksum = downloadPlan.checksum else {throw ClientMediaTransferError.invalidTarget}
+        self.byteRange = downloadPlan.byteRange
         self.url=downloadPlan.url
         self.headers=Dictionary(uniqueKeysWithValues:downloadPlan.headers.map {($0.name,$0.value)})
         self.expiresAt=downloadPlan.expiresAt
         self.expectedByteCount=downloadPlan.expectedByteCount
         self.checksum=checksum
+        self.blockManifest=downloadPlan.blockManifest
         self.backgroundDownloadAuthorization=downloadPlan.backgroundDownloadAuthorization
     }
 }
@@ -43,11 +48,21 @@ public struct ClientMediaTransferTarget: Equatable, Sendable {
 /// 实现需要获取一个全新的不透明服务端会话，并用它换取目标；
 /// 访问令牌必须留在该适配器内部，而不能被复制进提供方目标的请求头。
 public protocol ClientMediaDownloadTargetResolver: Sendable {
+    func resolveFavoriteTarget(mediaID: MediaID, favoriteID: UUID) async throws -> ClientMediaTransferTarget
+    func resolveRangeTarget(mediaID: MediaID, message: MediaMessageLocation?, range: ResourceByteRange,
+                            generation: UUID, manifest: ResourceBlockManifest) async throws -> ClientMediaTransferTarget
     func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) async throws -> ClientMediaTransferTarget
     func resolveImagePreviewTarget(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> ClientMediaTransferTarget
 }
 
 extension ClientMediaDownloadTargetResolver {
+    public func resolveFavoriteTarget(mediaID: MediaID, favoriteID: UUID) async throws -> ClientMediaTransferTarget {
+        throw ClientMediaTransferError.authorizationDenied
+    }
+    public func resolveRangeTarget(mediaID: MediaID, message: MediaMessageLocation?, range: ResourceByteRange,
+                                   generation: UUID, manifest: ResourceBlockManifest) async throws -> ClientMediaTransferTarget {
+        throw BackgroundTransferError.unsupported
+    }
     public func resolveImagePreviewTarget(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> ClientMediaTransferTarget {
         throw ClientMediaTransferError.invalidTarget
     }
@@ -118,7 +133,18 @@ public struct HTTPMediaDownloadTargetResolver: ClientMediaDownloadTargetResolver
         try await resolve(mediaID: mediaID, message: message, previewSize: size)
     }
 
-    private func resolve(mediaID: MediaID, message: MediaMessageLocation?, previewSize: MediaImagePreviewSize?) async throws -> ClientMediaTransferTarget {
+    public func resolveRangeTarget(mediaID: MediaID, message: MediaMessageLocation?, range: ResourceByteRange,
+                                   generation: UUID, manifest: ResourceBlockManifest) async throws -> ClientMediaTransferTarget {
+        guard manifest.containsWholeBlocks(range) else { throw ClientMediaTransferError.invalidTarget }
+        return try await resolve(mediaID: mediaID, message: message, previewSize: nil, interval: (range, generation, manifest))
+    }
+
+    public func resolveFavoriteTarget(mediaID: MediaID, favoriteID: UUID) async throws -> ClientMediaTransferTarget {
+        try await resolve(mediaID: mediaID, message: nil, previewSize: nil, favoriteID: favoriteID)
+    }
+
+    private func resolve(mediaID: MediaID, message: MediaMessageLocation?, previewSize: MediaImagePreviewSize?, favoriteID: UUID? = nil,
+                         interval: (ResourceByteRange, UUID, ResourceBlockManifest)? = nil) async throws -> ClientMediaTransferTarget {
         try Task.checkCancellation()
         let edgeCredentials: ClientMediaEdgeCredentials
         do {
@@ -136,12 +162,27 @@ public struct HTTPMediaDownloadTargetResolver: ClientMediaDownloadTargetResolver
         guard var components = URLComponents(url: endpoint.appendingPathComponent(mediaID.rawValue, isDirectory: false), resolvingAgainstBaseURL: false) else {
             throw ClientMediaTransferError.invalidMediaEdgeEndpoint
         }
-        if let message {
-            components.queryItems = (components.queryItems ?? []).filter { $0.name != "room_id" && $0.name != "message_id" } + [
+        if let items = components.queryItems {
+            components.queryItems = items.filter { !["room_id", "message_id", "favorite_id"].contains($0.name) }
+        }
+        if let favoriteID {
+            components.queryItems = (components.queryItems ?? []) + [.init(name: "favorite_id", value: favoriteID.uuidString)]
+        } else if let message {
+            components.queryItems = (components.queryItems ?? []) + [
                 .init(name: "room_id", value: message.roomID.rawValue), .init(name: "message_id", value: message.messageID.rawValue)
             ]
         }
-        if let items = components.queryItems { components.queryItems = items.filter { $0.name != "image_size" } }
+        if let items = components.queryItems {
+            components.queryItems = items.filter { !["image_size", "range_start", "range_end", "range_generation", "manifest_digest"].contains($0.name) }
+        }
+        if let (range, generation, manifest) = interval {
+            components.queryItems = (components.queryItems ?? []) + [
+                .init(name: "range_start", value: String(range.lowerBound)),
+                .init(name: "range_end", value: String(range.upperBound)),
+                .init(name: "range_generation", value: generation.uuidString),
+                .init(name: "manifest_digest", value: manifest.digest.value)
+            ]
+        }
         if let previewSize { components.queryItems = (components.queryItems ?? []) + [.init(name: "image_size", value: String(previewSize.rawValue))] }
         guard let requestURL = components.url else { throw ClientMediaTransferError.invalidMediaEdgeEndpoint }
         var request = URLRequest(
@@ -183,6 +224,11 @@ public struct HTTPMediaDownloadTargetResolver: ClientMediaDownloadTargetResolver
             guard data.count <= 512*1_024 else {throw ClientMediaTransferError.invalidMediaEdgeResponse}
             envelope = try JSONDecoder().decode(MediaDownloadTargetEnvelope.self, from: data)
             let plan = envelope.plan
+            if let (range, generation, manifest) = interval {
+                guard plan.mode == .httpRangeGet, plan.byteRange == range, plan.blockManifest == manifest,
+                      plan.backgroundDownloadAuthorization?.requestGeneration == generation
+                else { throw ClientMediaTransferError.invalidTarget }
+            } else if plan.mode != .httpGet { throw ClientMediaTransferError.invalidTarget }
             guard !plan.url.absoluteString.contains(edgeCredentials.accessToken),
                   !plan.headers.contains(where: { $0.value.contains(edgeCredentials.accessToken) })
             else { throw ClientMediaTransferError.invalidTarget }
@@ -212,7 +258,9 @@ public protocol ClientMediaByteTransfer: Sendable {
 /// 该前台适配器通过 URLSession 的异步 API 继承调用方的取消，
 /// 且绝不会把已签名目标写入磁盘。
 public actor URLSessionMediaByteTransfer: ClientMediaByteTransfer {
-    private let transport: any RangeDownloadTransport
+    let transport: any RangeDownloadTransport
+    let coordinator = RangeCoordinator<URL>()
+    var rebuilding: Set<URL> = []
     private let fileManager: FileManager
     private var active: Set<URL> = []
     private let chunkBytes: Int64
@@ -228,11 +276,19 @@ public actor URLSessionMediaByteTransfer: ClientMediaByteTransfer {
     public func download(target: ClientMediaTransferTarget, destinationURL: URL) async throws {
         try Task.checkCancellation()
         guard target.expiresAt > Date() else { throw ClientMediaTransferError.targetExpired }
-        guard target.expectedByteCount >= 0,target.expectedByteCount <= 512 * 1024 * 1024 else { throw ClientMediaTransferError.invalidTarget }
+        guard target.byteRange == nil, target.expectedByteCount >= 0,target.expectedByteCount <= 512 * 1024 * 1024 else { throw ClientMediaTransferError.invalidTarget }
         let destination = destinationURL.standardizedFileURL
         guard destination.isFileURL,!active.contains(destination) else { throw ClientMediaTransferError.uploadStateConflict }
-        guard !fileManager.fileExists(atPath: destination.path) else { throw ClientMediaTransferError.destinationAlreadyExists }
+        if fileManager.fileExists(atPath: destination.path) {
+            if let manifest = target.blockManifest,
+               try VerifiedMediaRange(destination: destination, manifest: manifest).hasCompletedFile() { return }
+            throw ClientMediaTransferError.destinationAlreadyExists
+        }
         active.insert(destination); defer { active.remove(destination) }
+        if let manifest = target.blockManifest {
+            try await completeVerified(target: target, destination: destination, manifest: manifest)
+            return
+        }
         let file = try RangeDownloadFile(destination: destination,target: target)
         var rebuild: (RangeDownloadResponse, Int64)?
         do {
@@ -303,6 +359,7 @@ public actor URLSessionMediaByteTransfer: ClientMediaByteTransfer {
 public struct ClientMediaDownloadService: Sendable {
     private let targetResolver: any ClientMediaDownloadTargetResolver
     private let byteTransfer: any ClientMediaByteTransfer
+    var rangeTransfer: URLSessionMediaByteTransfer? { byteTransfer as? URLSessionMediaByteTransfer }
     private let now: @Sendable () -> Date
 
     public init(targetResolver: any ClientMediaDownloadTargetResolver, byteTransfer: any ClientMediaByteTransfer, now: @escaping @Sendable () -> Date = Date.init) {
@@ -311,10 +368,30 @@ public struct ClientMediaDownloadService: Sendable {
         self.now = now
     }
 
+    public func authorizedFavoriteTarget(mediaID: MediaID, favoriteID: UUID) async throws -> ClientMediaTransferTarget {
+        let target = try await targetResolver.resolveFavoriteTarget(mediaID: mediaID, favoriteID: favoriteID)
+        try Task.checkCancellation()
+        guard target.byteRange == nil, target.preview == nil else { throw ClientMediaTransferError.invalidTarget }
+        guard target.expiresAt > now() else { throw ClientMediaTransferError.targetExpired }
+        return target
+    }
+
     public func authorizedTarget(mediaID: MediaID, message: MediaMessageLocation?) async throws -> ClientMediaTransferTarget {
         let target = try await targetResolver.resolveDownloadTarget(mediaID: mediaID, message: message)
+        guard target.byteRange == nil else { throw ClientMediaTransferError.invalidTarget }
         try Task.checkCancellation()
         guard target.expiresAt > now() else { throw ClientMediaTransferError.targetExpired }
+        return target
+    }
+    public func authorizedRangeTarget(mediaID: MediaID, message: MediaMessageLocation?, range: ResourceByteRange,
+                                      generation: UUID, manifest: ResourceBlockManifest) async throws -> ClientMediaTransferTarget {
+        let target = try await targetResolver.resolveRangeTarget(mediaID: mediaID, message: message,
+            range: range, generation: generation, manifest: manifest)
+        try Task.checkCancellation()
+        guard target.expiresAt > now() else { throw ClientMediaTransferError.targetExpired }
+        guard target.blockManifest == manifest, target.byteRange == range,
+              target.backgroundDownloadAuthorization?.requestGeneration == generation
+        else { throw ClientMediaTransferError.invalidTarget }
         return target
     }
     public func imagePreviewTarget(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> ClientMediaTransferTarget {

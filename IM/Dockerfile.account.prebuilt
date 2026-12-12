@@ -4,22 +4,20 @@
 FROM swift:6.4.2-jammy-slim@sha256:9cc9b3a717869275e25d1f3d2a989fbac8a4c7a010efb558590d5d2b2c3ab561
 
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl imagemagick ffmpeg clamav python3 libpq5 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl ffmpeg clamav python3 libpq5 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
 COPY bin/ ./IMServer/.build/release/
 COPY manifest.json /opt/im-native-release-manifest.json
-COPY imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
 RUN set -eu; \
     for product in IMAccountServerApp IMServerApp IMOperatorServerApp \
-        IMLocalGatewayProbe IMResourceImageWorker IMAdminServerApp; do \
+        IMLocalGatewayProbe IMAdminServerApp; do \
         test -x "/workspace/IMServer/.build/release/${product}"; \
         ldd "/workspace/IMServer/.build/release/${product}" > /tmp/im-native-libraries; \
         if grep -q 'not found' /tmp/im-native-libraries; then cat /tmp/im-native-libraries; exit 1; fi; \
     done; \
-    rm /tmp/im-native-libraries; \
-    /workspace/IMServer/.build/release/IMResourceImageWorker --check
+    rm /tmp/im-native-libraries
 
 CMD ["/workspace/IMServer/.build/release/IMAccountServerApp"]

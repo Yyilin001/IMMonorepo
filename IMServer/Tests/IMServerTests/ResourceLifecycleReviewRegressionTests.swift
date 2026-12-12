@@ -11,23 +11,53 @@ import Testing
 
 @Suite(.serialized)
 struct ResourceLifecycleReviewRegressionTests {
-    @Test("client dimensions remain declarations until measured facts match",
-          .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil), arguments: [true, false])
-    func declaredImageDimensions(match: Bool) async throws {
-        try await withFixture { f in
-            let request = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: f.media, usage: .userAvatar,
-                contentType: "image/png", byteCount: Int64(f.bytes.count),
-                checksum: .init(sha256WireBytes: f.digest),
-                clientImageDimensions: .init(width: match ? 300 : 1, height: match ? 160 : 1))
-            let actual = try await scanUpload(request, in: f, transformer: MeasuredMetadataTransformer())
-            #expect(actual.state == (match ? "available" : "failed"))
-            #expect(actual.width == (match ? 300 : nil) && actual.height == (match ? 160 : nil))
+    @Test("avatars publish exactly two client renditions atomically",
+          .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil),
+          arguments: [true, false])
+    func clientAvatarRenditions(complete: Bool) async throws {
+        let images = try avatarTestPreviews()
+        try await withFixture(bytes: images.posterJPEG) { f in
+            let request = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: .init(uuid: UUID()),
+                usage: .userAvatar, contentType: "image/jpeg", byteCount: Int64(f.bytes.count),
+                checksum: .init(sha256WireBytes: f.digest), clientImageDimensions: images.posterDimensions,
+                clientPreviews: images)
+            let imports = try await f.imports(supportsAvatars: true)
+            let service = imports.resources
+            let session = try await service.create(request.uploadDeclaration(), actor: f.user, device: f.device)
+            let media = try #require(request.mediaID.uuidValue)
+            _ = try await service.previews(.init(session: session, slot: .thumbnail, bytes: images.thumbnailJPEG),
+                actor: f.user, device: f.device)
+            #expect(try await f.sql.raw("SELECT 1 FROM im.resource_variants WHERE media_id=\(bind: media) AND state='ready'").first() == nil)
+            guard case .stored = try await service.previews(.init(session: session, slot: .thumbnail), actor: f.user, device: f.device)
+            else { Issue.record("verified but unpublished slot was requested twice"); return }
+            if complete {
+                _ = try await service.previews(.init(session: session, slot: .poster, bytes: images.posterJPEG),
+                    actor: f.user, device: f.device)
+            }
+            let transport = try #require(imports.transports[f.target.binding])
+            try await transport.importBytes(mediaID: request.mediaID, contentType: request.contentType,
+                byteCount: request.byteCount, bytes: f.localSource.read(f.old))
+            _ = try await service.finalize(.init(locator: session.locator, generation: session.generation), actor: f.user, device: f.device)
+            let id = try #require(request.mediaID.uuidValue)
+            try await f.sql.raw("UPDATE im.media_scan_outbox SET created_at=TIMESTAMPTZ '1899-01-01' WHERE media_id=\(bind: id)").run()
+            let scanner = PlacementMediaScanner(database: f.database, registry: f.registry, scanner: AcceptingReviewScanner(),
+                variants: .init(database: f.database, registry: f.registry))
+            let worker = try MediaScanWorker(store: PostgresMediaScanStore(database: f.database), provider: scanner)
+            #expect(try await worker.runOnce(limit: 1).completedCount == 1)
+            let state = try await service.status(session.locator, actor: f.user, device: f.device)
+            #expect(state.resourceState == (complete ? .ready : .rejected))
+            let rows = try await f.sql.raw("""
+                SELECT recipe,size,state,byte_count AS bytes,sha256
+                FROM im.resource_variants WHERE media_id=\(bind: id) AND state='ready' ORDER BY size
+                """).all(decoding: ReviewVariant.self)
+            #expect(rows.map(\.size) == (complete ? [128, 256] : []))
+            #expect(rows.allSatisfy { $0.recipe == "avatar" && $0.state == "ready" })
         }
     }
 
     @Test("chat image uploads publish only the supplied previews and never measure the original",
           .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil),
-          arguments: ["provided", "missing", "cancel"])
+          arguments: ["provided", "missing", "late", "cancel"])
     func clientImagePreviews(mode: String) async throws {
         let previews = try reviewJPEGPreviews()
         let thumbnail = previews.thumbnailJPEG, poster = previews.posterJPEG
@@ -42,19 +72,20 @@ struct ResourceLifecycleReviewRegressionTests {
             let declaration = try request.uploadDeclaration()
             let session = try await service.create(declaration, actor: f.user, device: f.device)
             let id = try #require(request.mediaID.uuidValue)
-            if provided {
+            if provided && mode != "late" {
                 await #expect(throws: ResourceValidationError.invalidUploadRequest) {
                     _ = try await service.create(request, actor: f.user, device: f.device)
                 }
-                guard case .supply = try await service.previews(.init(session: session), actor: f.user, device: f.device)
+                guard case .supply = try await service.previews(.init(session: session, slot: .thumbnail), actor: f.user, device: f.device)
                 else { Issue.record("missing local preview target"); return }
-                let other = try ResourceClientPreviews(thumbnailJPEG: poster, posterJPEG: poster)
                 await #expect(throws: ResourceProviderError.integrityMismatch) {
-                    _ = try await service.previews(.init(session: session, previews: other), actor: f.user, device: f.device)
+                    _ = try await service.previews(.init(session: session, slot: .thumbnail, bytes: poster), actor: f.user, device: f.device)
                 }
-                for _ in 0..<2 {
-                    guard case .stored = try await service.previews(.init(session: session, previews: previews), actor: f.user, device: f.device)
-                    else { Issue.record("missing preview receipt"); return }
+                for slot in ResourcePreviewSlot.allCases {
+                    guard case .stored = try await service.previews(.init(session: session, slot: slot, bytes: previews[slot]),
+                        actor: f.user, device: f.device) else { Issue.record("missing preview receipt"); return }
+                    guard case .stored = try await service.previews(.init(session: session, slot: slot),
+                        actor: f.user, device: f.device) else { Issue.record("slot requested twice"); return }
                 }
             }
             let replay = try await service.create(declaration, actor: f.user, device: f.device)
@@ -62,20 +93,38 @@ struct ResourceLifecycleReviewRegressionTests {
             if mode == "cancel" {
                 _ = try await service.cancel(.init(locator: session.locator, generation: session.generation), actor: f.user, device: f.device)
                 await #expect(throws: ResourceProviderError.preconditionFailed) {
-                    _ = try await service.previews(.init(session: session, previews: previews), actor: f.user, device: f.device)
+                    _ = try await service.previews(.init(session: session, slot: .poster, bytes: poster), actor: f.user, device: f.device)
                 }
             } else {
                 let transport = try #require(imports.transports[f.target.binding])
                 try await transport.importBytes(mediaID: request.mediaID, contentType: request.contentType, byteCount: request.byteCount,
                     bytes: f.localSource.read(f.old))
                 _ = try await service.finalize(.init(locator: session.locator, generation: session.generation), actor: f.user, device: f.device)
-                let variants = ResourceVariantProcessor(database: f.database, registry: f.registry, transformer: nil,
-                    allocate: { _ in throw ResourceProviderError.configurationInvalid })
+                let variants = ResourceVariantProcessor(database: f.database, registry: f.registry)
                 let scanner = PlacementMediaScanner(database: f.database, registry: f.registry, scanner: AcceptingReviewScanner(), variants: variants)
                 try await f.sql.raw("UPDATE im.media_scan_outbox SET created_at=TIMESTAMPTZ '1899-01-01' WHERE media_id=\(bind: id)").run()
                 let worker = try MediaScanWorker(store: PostgresMediaScanStore(database: f.database), provider: scanner)
                 #expect(try await worker.runOnce(limit: 1).completedCount == 1)
                 #expect(try await f.sql.raw("SELECT 1 FROM im.media_objects WHERE media_id=\(bind: id) AND state='available'").first() != nil)
+                let delivery = try SignedResourceDelivery(registry: f.registry, baseURL: #require(URL(string: "https://resources.example")),
+                    keyID: "test", keys: ["test": Data(repeating: 3, count: 32)])
+                let provider = try BoundMediaProvider(database: f.database, registry: f.registry, delivery: delivery, transports: [transport])
+                let expiry = Date().addingTimeInterval(60)
+                let plan = try await provider.issueDownloadTarget(mediaID: request.mediaID, expiresAt: expiry)
+                let manifest = try #require(plan.blockManifest)
+                #expect(manifest.blockChecksums == [request.checksum])
+                #expect(manifest.byteCount == request.byteCount)
+                let range = try ResourceReadRange(byteRange: .init(lowerBound: 0, upperBound: request.byteCount - 1),
+                    requestGeneration: UUID(), manifestDigest: manifest.digest, actor: f.user, device: f.device,
+                    media: request.mediaID, message: nil)
+                let delegated = try await provider.issueDownloadTarget(mediaID: request.mediaID, expiresAt: expiry, range: range)
+                #expect(range.matches(delegated))
+                if mode == "late" {
+                    for slot in ResourcePreviewSlot.allCases {
+                        guard case .stored = try await service.previews(.init(session: session, slot: slot, bytes: previews[slot]),
+                            actor: f.user, device: f.device) else { Issue.record("late preview failed"); return }
+                    }
+                }
                 let rows = try await f.sql.raw("""
                     SELECT recipe,size,state,byte_count AS bytes,sha256
                     FROM im.resource_variants WHERE media_id=\(bind: id) ORDER BY size
@@ -107,27 +156,67 @@ struct ResourceLifecycleReviewRegressionTests {
         }
     }
 
-    private func scanUpload(_ request: ResourceUploadRequest, in f: ResourcePlacementTestFixture,
-                            transformer: any ResourceTransformer) async throws -> MeasuredMetadataState {
-        try await enqueueUpload(request, in: f)
-        let variants = ResourceVariantProcessor(database: f.database, registry: f.registry,
-            transformer: transformer, allocate: { _ in try f.localSource.allocate() })
-        let scanner = PlacementMediaScanner(database: f.database, registry: f.registry, scanner: AcceptingReviewScanner(), variants: variants)
-        let worker = try MediaScanWorker(store: PostgresMediaScanStore(database: f.database), provider: scanner)
-        #expect(try await worker.runOnce(limit: 1).completedCount == 1)
-        return try #require(try await f.sql.raw("""
-            SELECT m.state,c.pixel_width AS width,c.pixel_height AS height
-            FROM im.media_objects m JOIN im.resource_catalog c USING(media_id) WHERE m.media_id=\(bind: f.media.uuidValue!)
-            """).first(decoding: MeasuredMetadataState.self))
+    @Test("direct preview recovery verifies lost responses and replaces only a damaged immutable destination",
+          .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil))
+    func previewRecovery() async throws {
+        let previews = try reviewJPEGPreviews()
+        try await withFixture(bytes: previews.posterJPEG) { f in
+            let imports = try await f.imports()
+            let registry = try ResourceStorageRegistry(storages: [DirectPreviewFixture(storage: f.target)],
+                defaultBinding: f.target.binding)
+            let service = try ResourceService(resolve: imports.resolve, registry: registry,
+                transports: Array(imports.transports.values), maximumBytes: 1_000_000,
+                allocate: { _ in try f.target.allocate() })
+            let request = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: .init(uuid: UUID()),
+                usage: .messageAttachment(f.room), contentType: "image/jpeg", byteCount: Int64(f.bytes.count),
+                checksum: .init(sha256WireBytes: f.digest), clientImageDimensions: previews.posterDimensions,
+                clientPreviews: previews)
+            let session = try await service.create(request.uploadDeclaration(), actor: f.user, device: f.device)
+            func submit(_ slot: ResourcePreviewSlot, confirm: Bool = false) async throws -> ResourcePreviewTargets {
+                try await service.previews(.init(session: session, slot: slot, confirm: confirm), actor: f.user, device: f.device)
+            }
+            func target(_ slot: ResourcePreviewSlot) async throws -> StoredObjectReference {
+                guard case .direct(let plan) = try await submit(slot),
+                      let id = UUID(uuidString: plan.url.lastPathComponent)
+                else { throw ResourceProviderError.configurationInvalid }
+                #expect(plan.checksum == request.previewManifest?[slot].checksum)
+                return try f.target.allocate(placementID: id)
+            }
+            func put(_ bytes: Data, _ reference: StoredObjectReference) async throws {
+                let file = f.root.appendingPathComponent(UUID().uuidString)
+                try bytes.write(to: file)
+                _ = try await f.target.write(reference, byteCount: Int64(bytes.count),
+                    sha256: Data(SHA256.hash(data: bytes)), bytes: LocalResourceStorage.stream(file: file))
+            }
+            let thumbnail = try await target(.thumbnail)
+            try await put(previews.thumbnailJPEG, thumbnail)
+            // Drop the PUT response before confirming. The next query must not request a second PUT.
+            guard case .stored = try await submit(.thumbnail) else { Issue.record("lost PUT was not reconciled"); return }
+            let broken = try await target(.poster)
+            var wrongBytes = previews.posterJPEG
+            wrongBytes[wrongBytes.count / 2] ^= 1
+            try await put(wrongBytes, broken)
+            await #expect(throws: ResourceProviderError.temporarilyUnavailable) {
+                try await submit(.poster, confirm: true)
+            }
+            guard case .stored = try await submit(.thumbnail) else { Issue.record("sibling was lost"); return }
+            let replacement = try await target(.poster)
+            #expect(replacement != broken && replacement != thumbnail)
+            await #expect(throws: ResourceProviderError.preconditionFailed) { try await put(previews.posterJPEG, broken) }
+            try await put(previews.posterJPEG, replacement)
+            guard case .stored = try await submit(.poster, confirm: true) else { Issue.record("poster was not verified"); return }
+            for slot in ResourcePreviewSlot.allCases {
+                guard case .stored = try await submit(slot) else { Issue.record("verified slot was requested again"); return }
+            }
+        }
     }
 
-    @Test("image admission matches processing policy and permanent decoding failures terminate scanning",
-          .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil),
-          arguments: ["invalid-image", "too-large", "transient"])
-    func imagePolicy(mode: String) async throws {
+    @Test("chat images honor deployment-specific size limits independently of avatar processing",
+          .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil))
+    func imagePolicy() async throws {
         try await withFixture { f in
             let imports = try await f.imports()
-            let limit = LocalResourceTransformer.maximumInputBytes
+            let limit: Int64 = 32 * 1_024 * 1_024
             let service = try ResourceService(resolve: imports.resolve, registry: f.registry,
                 transports: Array(imports.transports.values), maximumBytes: limit * 2,
                 maximumImageBytes: limit, allocate: { _ in try f.target.allocate() })
@@ -141,32 +230,11 @@ struct ResourceLifecycleReviewRegressionTests {
             }
             #expect(try await f.sql.raw("SELECT 1 FROM im.resource_upload_sessions WHERE media_id=\(bind: request.mediaID.uuidValue!)").first() == nil)
 
-            try await f.sql.raw("UPDATE im.media_objects SET state='scanning' WHERE media_id=\(bind: f.media.uuidValue!)").run()
-            try await f.sql.raw("INSERT INTO im.media_scan_outbox(media_id,state,created_at) VALUES(\(bind: f.media.uuidValue!),'pending',TIMESTAMPTZ '1900-01-01')").run()
-            if mode == "too-large" {
-                // A legacy upload accepted before the new admission policy still needs terminal closure.
-                try await f.sql.raw("UPDATE im.resource_blob_placements SET byte_count=\(bind: limit + 1) WHERE media_id=\(bind: f.media.uuidValue!)").run()
-            }
-            let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            let local = try LocalResourceTransformer(executable: package.appendingPathComponent(".build/debug/IMResourceImageWorker"),
-                temporaryDirectory: f.root.appendingPathComponent("processing"))
-            let transformer: any ResourceTransformer = mode == "transient" ? UnavailableImageTransformer() : local
-            let variants = ResourceVariantProcessor(database: f.database, registry: f.registry,
-                transformer: transformer, allocate: { _ in try f.localSource.allocate() })
-            let scanner = PlacementMediaScanner(database: f.database, registry: f.registry,
-                scanner: AcceptingReviewScanner(), variants: variants)
-            let worker = try MediaScanWorker(store: PostgresMediaScanStore(database: f.database), provider: scanner)
-            let report = try await worker.runOnce(limit: 1)
-            let row = try #require(try await f.sql.raw("""
-                SELECT media.state AS media, outbox.state AS job
-                FROM im.media_objects media JOIN im.media_scan_outbox outbox USING(media_id)
-                WHERE media_id=\(bind: f.media.uuidValue!)
-                """).first(decoding: ReviewScanState.self))
-            if mode == "transient" {
-                #expect(report.releasedCount == 1 && row.media == "scanning" && row.job == "pending")
-            } else {
-                #expect(report.completedCount == 1 && row.media == "failed" && row.job == "completed")
-            }
+            let normal = try ResourceService(resolve: imports.resolve, registry: f.registry,
+                transports: Array(imports.transports.values), maximumBytes: limit * 2,
+                allocate: { _ in try f.target.allocate() })
+            let accepted = try await normal.create(request, actor: f.user, device: f.device)
+            #expect(accepted.state == .created)
         }
     }
 
@@ -208,32 +276,10 @@ struct ResourceLifecycleReviewRegressionTests {
     }
 }
 
-private struct ReviewScanState: Decodable { let media: String; let job: String }
 private struct ReviewVariant: Decodable { let recipe: String; let size: Int; let state: String; let bytes: Int64; let sha256: Data }
-private struct MeasuredMetadataState: Decodable { let state: String; let width: Int?; let height: Int? }
-/// SQL/publication test boundary; decoder behavior is tested with the real worker separately.
-private struct MeasuredMetadataTransformer: ResourceTransformer {
-    func transform(input: StoredObjectFacts, recipe: ResourceRecipe, outputs: [Int: StoredObjectReference], registry: ResourceStorageRegistry) async throws -> [ResourceTransformOutput] {
-        var result: [ResourceTransformOutput] = []
-        for (size, reference) in outputs {
-            let facts = try await registry.storage(for: reference.binding).write(reference, byteCount: input.byteCount,
-                sha256: input.sha256, bytes: registry.storage(for: input.reference.binding).read(input.reference))
-            result.append(try .init(size: size, facts: facts, sourceDimensions: .init(width: 300, height: 160)))
-        }
-        return result
-    }
-}
 private struct AcceptingReviewScanner: ResourceScanner {
     func scan(_ input: StoredObjectFacts, storage: any ObjectStorage) async throws -> ResourceScanReceipt {
         try .init(input: input, policyVersion: "review-policy", engineVersion: "review-engine", result: .passed)
-    }
-}
-private actor UnavailableImageTransformer: ResourceTransformer {
-    private(set) var calls = 0
-    func transform(input: StoredObjectFacts, recipe: ResourceRecipe, outputs: [Int: StoredObjectReference],
-                   registry: ResourceStorageRegistry) async throws -> [ResourceTransformOutput] {
-        calls += 1
-        throw ResourceProviderError.temporarilyUnavailable
     }
 }
 private struct PurgingReviewScanner: MediaScanProvider {
@@ -318,12 +364,21 @@ extension ResourceLifecycleReviewRegressionTests {
                     """).run()
                 try await enqueueUpload(request, in: f)
                 let queued = await metrics.durableWorkMetricsSnapshot()
-                #expect(queued.readyMediaScans == before.readyMediaScans + 1)
+                // Both fixture databases contain retry jobs. A lease may expire or a retry
+                // may become eligible between snapshots without creating new work.
+                func pendingScans(_ value: DurableWorkMetricsSnapshot) -> Int {
+                    value.readyMediaScans + value.scheduledMediaScans + value.leasedMediaScans + value.pausedMediaScans
+                }
+                func pendingPurges(_ value: DurableWorkMetricsSnapshot) -> Int {
+                    value.readyMediaPurges + value.scheduledMediaPurges + value.leasedMediaPurges + value.pausedMediaPurges
+                }
+                #expect(queued.readyMediaScans >= before.readyMediaScans + 1)
+                #expect(pendingScans(queued) == pendingScans(before) + 1)
                 #expect(queued.oldestUnfinishedMediaScanAgeSeconds > 86_400)
                 #expect(renderPrometheusDurableWorkMetrics(queued).contains(
                     "im_media_scan_oldest_unfinished_age_seconds \(queued.oldestUnfinishedMediaScanAgeSeconds)"))
                 let worker = try stores[1].scanWorker(registry: f.registry, scanner: AcceptingReviewScanner(),
-                    transformer: nil, mediaProbe: nil, allocate: { _ in try f.localSource.allocate() })
+                    mediaProbe: nil)
                 #expect(try await worker.runOnce(limit: 1).completedCount == 1)
                 #expect(try await f.sql.raw("""
                     SELECT 1 FROM im.media_objects m JOIN im.media_scan_outbox q USING(media_id)
@@ -333,9 +388,46 @@ extension ResourceLifecycleReviewRegressionTests {
                 #expect(drained.isAvailable)
                 // A claim can also close terminal rows left by other jobs. The
                 // new job must have left the queue and neither store may gain work.
-                #expect(drained.readyMediaScans <= before.readyMediaScans)
-                #expect(drained.readyMediaPurges == before.readyMediaPurges)
+                #expect(pendingScans(drained) <= pendingScans(before))
+                #expect(pendingPurges(drained) == pendingPurges(before))
             }
         }
+    }
+}
+
+
+/// Minimal baseline JPEG. Each 8x8 grayscale block is DC 0 followed by EOB.
+func avatarTestPreviews() throws -> ResourceClientPreviews {
+    func image(_ side: Int) -> Data {
+        var data = Data([0xff, 0xd8, 0xff, 0xdb, 0, 67, 0])
+        data.append(Data(repeating: 1, count: 64))
+        let length = [UInt8(side >> 8), UInt8(side & 255)]
+        data.append(contentsOf: [0xff, 0xc0, 0, 11, 8] + length + length + [1, 1, 0x11, 0])
+        for table: UInt8 in [0, 16] {
+            data.append(contentsOf: [0xff, 0xc4, 0, 20, table, 1])
+            data.append(Data(repeating: 0, count: 16))
+        }
+        data.append(contentsOf: [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0])
+        data.append(Data(repeating: 0, count: side * side / 256))
+        data.append(contentsOf: [0xff, 0xd9])
+        return data
+    }
+    return try .init(thumbnailJPEG: image(128), posterJPEG: image(256))
+}
+
+private struct DirectPreviewFixture: ObjectStorage, DirectPreviewUploading {
+    let storage: LocalResourceStorage
+    var binding: StorageBinding { storage.binding }
+    func inspect(_ ref: StoredObjectReference) async throws -> StoredObjectFacts { try await storage.inspect(ref) }
+    func read(_ ref: StoredObjectReference) async throws -> ResourceByteStream { try await storage.read(ref) }
+    func delete(_ ref: StoredObjectReference) async throws { try await storage.delete(ref) }
+    func write(_ ref: StoredObjectReference, byteCount: Int64, sha256: Data,
+               bytes: ResourceByteStream) async throws -> StoredObjectFacts {
+        try await storage.write(ref, byteCount: byteCount, sha256: sha256, bytes: bytes)
+    }
+    func previewPlan(_ reference: StoredObjectReference, part: ResourcePreviewManifest.Part,
+                     expiresAt: Date) async throws -> ResourceTransferPlan {
+        let url = try #require(URL(string: "https://preview.invalid/")).appendingPathComponent(reference.placementID.uuidString)
+        return try .init(mode: .httpPut, url: url, expiresAt: expiresAt, expectedByteCount: part.byteCount, checksum: part.checksum)
     }
 }

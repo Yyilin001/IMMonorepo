@@ -8,7 +8,7 @@ struct SchemaContractCheck: Sendable {
 }
 
 enum SchemaContractChecks {
-    static let currentSchemaID = "im-current-106"
+    static let currentSchemaID = "im-current-107"
     static let requiredTables: [String] = [
         "schema_contract", "account_disables", "account_edge_client_rate_limits", "account_favorite_assets", "account_favorite_snapshots", "account_notification_deliveries",
         "account_notification_outbox", "account_operation_receipts", "account_password_authentication_audit", "account_password_credentials", "account_password_login_rate_limits", "account_preference_revisions",
@@ -611,6 +611,7 @@ enum SchemaContractChecks {
                       ('resource_catalog','pixel_width','int4','YES'),
                       ('resource_catalog','pixel_height','int4','YES'),
                       ('resource_catalog','duration_ms','int8','YES'),
+                      ('resource_catalog','block_manifest','bytea','YES'),
                       ('resource_forward_outputs','export_id','uuid','NO'),
                       ('resource_forward_outputs','ordinal','int4','NO'),
                       ('resource_forward_outputs','target_media_id','uuid','NO'),
@@ -697,7 +698,8 @@ enum SchemaContractChecks {
                       ('resource_blob_placements','CHECK ((byte_count > 0))'),
                       ('resource_variants','PRIMARY KEY (media_id, generation, recipe, recipe_version, size)'),
                       ('resource_variants','UNIQUE (variant_id)'),
-                      ('resource_variants','CHECK (((state <> ''ready''::text) OR ((byte_count IS NOT NULL) AND (sha256 IS NOT NULL) AND (byte_count > 0) AND (octet_length(sha256) = 32))))'),
+                      ('resource_variants','CHECK ((state = ANY (ARRAY[''pending''::text, ''verified''::text, ''ready''::text, ''replacing''::text, ''deleted''::text])))'),
+                      ('resource_variants','CHECK (((state <> ALL (ARRAY[''verified''::text, ''ready''::text])) OR ((byte_count IS NOT NULL) AND (sha256 IS NOT NULL) AND (byte_count > 0) AND (octet_length(sha256) = 32))))'),
                       ('resource_imports','PRIMARY KEY (actor_user_id, operation_id)'),
                       ('resource_imports','CHECK (((source_released_at IS NULL) OR ((state = ANY (ARRAY[''processing''::text, ''ready''::text, ''cancelled''::text, ''failed''::text])) AND isfinite(source_released_at))))'),
                       ('resource_import_holds','PRIMARY KEY (actor_user_id, operation_id)'),
@@ -841,11 +843,11 @@ enum SchemaContractChecks {
                 """#
         ),
         .init(
-            tag: "schema_contract[im-current-106]",
+            tag: "schema_contract[im-current-107]",
             sqlTemplate: #"""
                 SELECT
                     COALESCE((
-                        SELECT column_default = '''im-current-106''::text'
+                        SELECT column_default = '''im-current-107''::text'
                         FROM information_schema.columns
                         WHERE table_schema = '{{schema}}'
                           AND table_name = 'schema_contract'
@@ -863,7 +865,7 @@ enum SchemaContractChecks {
                           AND relation.relname = 'schema_contract'
                           AND constraint_record.contype = 'c'
                           AND pg_get_constraintdef(constraint_record.oid)
-                              LIKE '%im-current-106%'
+                              LIKE '%im-current-107%'
                     ) AND EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = '{{schema}}' AND table_name = 'auth_devices'

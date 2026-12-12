@@ -152,7 +152,7 @@ struct ComposerOptionsButton: UIViewRepresentable {
         let mentionsTitle: String?
     }
 
-    enum Action { case photos, camera, file, mentions }
+    enum Action { case photos, originalPhotos, camera, file, mentions }
     let display: Display
     let onSelect: (Action) -> Void
 
@@ -193,7 +193,8 @@ struct ComposerOptionsButton: UIViewRepresentable {
             return item
         }
         var items = [
-            item(.photos, "照片与视频", "photo.on.rectangle", "im.message.photo.add", enabled: display.canAttach)
+            item(.photos, "照片与视频 · 标准画质", "photo.on.rectangle", "im.message.photo.add", enabled: display.canAttach),
+            item(.originalPhotos, "照片与视频 · 原文件", "photo.badge.checkmark", "im.message.photo.original", enabled: display.canAttach)
         ]
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             items.append(item(.camera, "拍摄", "camera", "im.message.camera.open", enabled: display.canAttach))
@@ -218,7 +219,7 @@ struct ComposerOptionsButton: View {
         let mentionsTitle: String?
     }
 
-    enum Action { case photos, camera, file, mentions }
+    enum Action { case photos, originalPhotos, camera, file, mentions }
     let display: Display
     let onSelect: (Action) -> Void
     @State private var isHovering = false
@@ -228,6 +229,9 @@ struct ComposerOptionsButton: View {
             Button("照片与视频", systemImage: "photo.on.rectangle") { onSelect(.photos) }
                 .disabled(!display.canAttach)
                 .accessibilityIdentifier("im.message.photo.add")
+            Button("照片与视频 · 原文件", systemImage: "photo.badge.checkmark") { onSelect(.originalPhotos) }
+                .disabled(!display.canAttach)
+                .accessibilityIdentifier("im.message.photo.original")
             Button("文件", systemImage: "paperclip") { onSelect(.file) }
                 .disabled(!display.canAttach)
                 .accessibilityIdentifier("im.message.attachment.add")

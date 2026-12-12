@@ -41,6 +41,7 @@ public enum NetworkEntryRegistry {
         "BackgroundDownloadRequest.swift": [.objectBytes],
         "NativeBackgroundSession.swift": [.objectBytes],
         "RangeDownloadTransport.swift": [.objectBytes],
+        "VerifiedMediaRange.swift": [.objectBytes],
         "BoundedFileUpload.swift": [.objectBytes],
         "FoundationHTTPSession.swift": [.accountHTTP],
         "SecureURLSession.swift": [.configuration]

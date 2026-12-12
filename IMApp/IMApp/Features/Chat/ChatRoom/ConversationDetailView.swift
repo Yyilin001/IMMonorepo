@@ -10,6 +10,7 @@ import AppKit
 #endif
 
 struct ConversationDetailView: View {
+    @Environment(\.accountResourceLibrary) private var resourceLibrary
     @State private var groupCapabilityPath = NavigationPath()
 
     private enum PresentedDetailSheet: Identifiable {
@@ -53,6 +54,9 @@ struct ConversationDetailView: View {
     @State private var presentedDetailSheet: PresentedDetailSheet?
     @State private var isPresentingAttachmentImporter = false
     @State private var isPresentingPhotoPicker = false
+    @State private var originalPhotos = false
+    @State private var confirmOriginalPhotos = false
+    @State private var photoBatch = ChatPhotoBatch()
     @State private var isPresentingCamera = false
     @State private var isImportingPhotos = false
     @State private var photoSelectionLimit = 1
@@ -371,8 +375,12 @@ struct ConversationDetailView: View {
             guard case .success(let urls) = result, let url = urls.first else { return }
             Task { await store.composer.stageAttachment(from: url) }
         }
-        .photoAndVideoLibraryPicker(isPresented: $isPresentingPhotoPicker, isImporting: $isImportingPhotos,
-                                    maximumSelectionCount: photoSelectionLimit) { media in
+        .confirmationDialog("发送原文件可能包含拍摄地点等原始信息", isPresented: $confirmOriginalPhotos, titleVisibility: .visible) {
+            Button("选择原文件") { isPresentingPhotoPicker = true }
+            Button("取消", role: .cancel) {}
+        }
+        .photoAndVideoLibraryPicker(isPresented: $isPresentingPhotoPicker,
+                                    maximumSelectionCount: photoSelectionLimit, original: originalPhotos, batch: photoBatch) { media in
             await stageSelectedMedia(media)
         }
         .chatCameraPicker(isPresented: $isPresentingCamera, isImporting: $isImportingPhotos) { media in
@@ -386,6 +394,9 @@ struct ConversationDetailView: View {
         .task(id: store.composer.pendingResourceSendPage) { await store.observeResourceSends() }
         .task(id: store.composer.observesUploads) { await store.composer.observeUploadProgress() }
         .task { await store.observeReadSync() }
+        .task {
+            if let resourceLibrary { await store.observeDownloads(in: resourceLibrary.center) }
+        }
         .onAppear {
             timelineIsPresented = true
             if let target = userContext?.navigation.takeSearchResult(for: store.roomID) {
@@ -523,7 +534,7 @@ struct ConversationDetailView: View {
     private var readableMessage: VisibleConversationMessage? {
         guard timelineIsPresented, scenePhase == .active, presentedSheetBinding.wrappedValue == nil,
               activeConfirmation == nil, !isPresentingAttachmentImporter,
-              !isPresentingPhotoPicker, !isPresentingCamera else { return nil }
+              !isPresentingPhotoPicker, !isPresentingCamera, store.coveringMedia.isEmpty else { return nil }
         return visibleMessage
     }
 
@@ -602,6 +613,7 @@ struct ConversationDetailView: View {
                 }
             }
             .padding(.horizontal, 12)
+            .environment(\.accountResourceLibrary, resourceLibrary)
             .padding(.vertical, 8)
         } composer: {
             floatingComposer
@@ -718,7 +730,7 @@ struct ConversationDetailView: View {
     private var messageComposer: some View {
         @Bindable var composer = store.composer
         return MessageComposerPanel {
-            if !composer.attachments.isEmpty {
+            if !composer.attachments.isEmpty || !photoBatch.entries.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 10) {
                         ForEach(composer.attachments) { attachment in
@@ -726,6 +738,9 @@ struct ConversationDetailView: View {
                                 .frame(width: 240)
                                 .padding(8)
                                 .background(VisualStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        ForEach(photoBatch.entries) { entry in
+                            ChatPhotoPreparationRow(batch: photoBatch, entry: entry)
                         }
                     }
                 }
@@ -791,15 +806,17 @@ struct ConversationDetailView: View {
     private var composerOptions: some View {
         ComposerOptionsButton(
             display: .init(
-                canAttach: store.composer.canAddAttachment && store.directAccountKind != .system && !isImportingPhotos,
-                isImporting: isImportingPhotos,
+                canAttach: store.composer.canAddAttachment && store.directAccountKind != .system && !isImportingPhotos && photoBatch.entries.isEmpty,
+                isImporting: isImportingPhotos || photoBatch.next != nil,
                 mentionsTitle: store.isGroupConversation ? (showsMentionInput ? "收起提及" : "提及成员") : nil
             )
         ) { action in
             switch action {
-            case .photos:
+            case .photos, .originalPhotos:
                 photoSelectionLimit = MessageCommandLimits.maxMediaAttachments - store.composer.attachments.count
-                isPresentingPhotoPicker = true
+                originalPhotos = action == .originalPhotos
+                if originalPhotos { confirmOriginalPhotos = true }
+                else { isPresentingPhotoPicker = true }
             case .camera:
                 isPresentingCamera = true
             case .file:
@@ -879,10 +896,13 @@ struct ConversationDetailView: View {
     }
     #endif
 
-    private func stageSelectedMedia(_ media: PhotoLibraryMediaItem) async {
+    @discardableResult
+    private func stageSelectedMedia(_ media: PhotoLibraryMediaItem) async -> Bool {
         switch media {
         case .photo(let photo):
             await store.composer.stageAttachment(photo: photo)
+        case .original(let photo):
+            await store.composer.stageAttachment(from: photo.url)
         case .video(let video):
             await store.composer.stageAttachment(from: video.temporaryFileURL)
         }
@@ -900,7 +920,7 @@ struct ConversationDetailView: View {
     private var canSendDraft: Bool {
         !store.composer.isSending
             && store.composer.attachmentImportsInFlight == 0
-            && !isImportingPhotos
+            && !isImportingPhotos && photoBatch.entries.isEmpty
             && store.directAccountKind != .system
             && store.composer.canSendInDirectConversation != false
             && (!store.composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.composer.attachments.isEmpty)

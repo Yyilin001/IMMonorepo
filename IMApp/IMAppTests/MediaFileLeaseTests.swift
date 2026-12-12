@@ -1,7 +1,11 @@
+import AVFoundation
 import Foundation
+import SwiftUI
+import UIKit
 import CryptoKit
 import IMClientKit
 import IMCore
+import SQLite3
 import Testing
 import UniformTypeIdentifiers
 @testable import IMApp
@@ -101,6 +105,88 @@ struct MediaFileLeaseTests {
         #expect(finished == 2 && fixture.exists(downloaded))
         #expect(try Data(contentsOf: other) == Data([7]))
         try await fixture.files.close()
+    }
+
+    @Test("存储页在大字号下展示，清理时重新检查使用中的租约")
+    func storageViewRechecksLeaseOnCommit() async throws {
+        let fixture = try await MediaFileLeaseFixture()
+        defer { fixture.remove() }
+        let center = fixture.files.center
+        let downloaded = try await fixture.files.download(fixture.media)
+        let host = UIHostingController(rootView: NavigationStack {
+            ResourceStorageSettings(center: center).dynamicTypeSize(.accessibility2)
+        })
+        let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func list(in view: UIView) -> UICollectionView? {
+            if let value = view as? UICollectionView { return value }
+            for child in view.subviews {
+                if let value = list(in: child) { return value }
+            }
+            return nil
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            host.view.layoutIfNeeded()
+            if let list = list(in: host.view), list.numberOfSections >= 2, list.numberOfItems(inSection: 0) >= 7 { break }
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let before = try await center.storageSnapshot()
+        if sqlite3_compileoption_used("ENABLE_DBSTAT_VTAB") != 0 {
+            #expect(try #require(before.indexBytes) > 0)
+        }
+        #expect(before.totalIncludingIndexBytes == before.indexBytes.map { before.totalBytes + $0 })
+        let plan = try await center.planCleanup()
+        #expect(plan.fileIDs.count == 1)
+        let lease = try await downloaded.borrowFile()
+        let result = try await center.commitCleanup(plan)
+        #expect(result.releasedBytes == 0 && result.skippedCount == 1)
+        #expect(fixture.exists(downloaded))
+        await lease.release()
+        let fresh = try await center.planCleanup()
+        let cleaned = try await center.commitCleanup(fresh)
+        #expect(cleaned.releasedBytes > 0)
+        #expect(!fixture.exists(downloaded))
+        let after = try await center.storageSnapshot()
+        #expect(after.totalBytes == 0)
+        #expect(after.totalIncludingIndexBytes == before.indexBytes)
+        try await fixture.files.close()
+    }
+
+    @Test("播放器可加载完整视频，停止后释放资源，撤权后无法重新播放")
+    func videoPlaybackUsesAndReleasesAccountLease() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "im-player-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appending(path: "clip.mov")
+        try await writeThumbnailTestVideo(to: video)
+        let data = try Data(contentsOf: video)
+        let network = ClientMediaDownloadService(targetResolver: MovieResolver(bytes: data), byteTransfer: ResourceMediaSeedBytes(data))
+        let owner = try await makeResourceMediaTestDownloader(downloader: network, directory: root.appending(path: "cache"))
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let downloaded = try await owner.download(media)
+        let model = LocalMediaPlayerModel()
+        defer { model.stop() }
+        #expect(await model.prepare(downloaded, contentType: "video/quicktime") == .ready)
+        let item = try #require(model.player?.currentItem)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while item.status == .unknown {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(item.status == .readyToPlay)
+        model.suspend()
+        #expect(!model.isPlaying)
+        model.resume()
+        #expect(!model.isPlaying)
+        model.stop()
+        #expect(model.player == nil)
+        await owner.discard(media)
+        #expect(await model.prepare(downloaded, contentType: "video/quicktime") == .unavailable)
+        try await owner.close()
     }
 
     @Test("an abandoned presentation releases its lease even if no controller was created")
@@ -209,6 +295,15 @@ struct MediaFileLeaseTests {
     func exists(_ file: DownloadedConversationMedia) -> Bool { FileManager.default.fileExists(atPath: file.fileURL.path) }
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
+private struct MovieResolver: ClientMediaDownloadTargetResolver {
+    let bytes: Data
+    func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) throws -> ClientMediaTransferTarget {
+        let checksum = try ResourceChecksum(value: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+        return try .init(downloadPlan: .init(mode: .httpGet, url: #require(URL(string: "https://media.invalid/clip")),
+            expiresAt: .distantFuture, expectedByteCount: Int64(bytes.count), checksum: checksum))
+    }
+}
+
 private actor FileUseResolver: ClientMediaDownloadTargetResolver {
     private var next: UInt8
     init(initialValue: UInt8 = 1) { next = initialValue }

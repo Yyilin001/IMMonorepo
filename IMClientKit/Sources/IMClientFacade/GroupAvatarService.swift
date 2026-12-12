@@ -205,7 +205,8 @@ public actor GroupAvatarService {
             try validateImage(contentType: asset.contentType.value, byteCount: asset.byteCount, authority: access)
             let upload = try ResourceUploadRequest(operationID: .init(uuid: image.id), mediaID: .init(uuid: image.id),
                 usage: .groupAvatar(roomID), contentType: asset.contentType.value, byteCount: asset.byteCount,
-                checksum: asset.checksum, clientModes: [.httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions)
+                checksum: asset.checksum, clientModes: [.httpPut], displayName: asset.displayName,
+                clientImageDimensions: asset.imageDimensions, clientPreviews: asset.previews)
             try requireOpen()
             request = upload; jobID = image.id; mutation = .set(upload.mediaID)
         } else { request = nil; jobID = nil; mutation = .remove }

@@ -48,6 +48,7 @@ public actor ResourceCenter {
     public let scope: AccountStorageScope
     let files: ResourceFileStore
     private let store: GRDBLocalSyncStore
+    private let indexMeter: ResourceIndexStorageMeter
     private var subscriptions: [UUID: Subscription] = [:]
     private var transferSubscriptions: [UUID: TransferSubscription] = [:]
     private var uploadObservers: [UUID: AsyncStream<[UUID: ResourceTransferAttemptProgress]>.Continuation] = [:]
@@ -69,8 +70,9 @@ public actor ResourceCenter {
     private var closing: Task<Void, Never>?
     private let commandOwner = UUID()
 
-    private init(scope: AccountStorageScope, store: GRDBLocalSyncStore, files: ResourceFileStore) {
+    private init(scope: AccountStorageScope, store: GRDBLocalSyncStore, files: ResourceFileStore, journal: ResourceFileJournal) {
         self.scope = scope; self.store = store; self.files = files
+        indexMeter = ResourceIndexStorageMeter(journal: journal)
     }
 
     public static func make(scope: AccountStorageScope, store: GRDBLocalSyncStore,
@@ -84,7 +86,7 @@ public actor ResourceCenter {
         try journal.recoverBackgroundResumeOwners(owner: UUID())
         try await files.reconcileFiles()
         try await store.pruneResourceTransferHistory()
-        let center = ResourceCenter(scope: scope, store: store, files: files)
+        let center = ResourceCenter(scope: scope, store: store, files: files, journal: journal)
         await center.start()
         return center
     }
@@ -454,13 +456,21 @@ public actor ResourceCenter {
 
     public func storageSnapshot(reconcile: Bool = false) async throws -> ResourceStorageSnapshot {
         guard !closed else { throw ResourceStorageError.closed }
-        if reconcile {
-            return try await operations.run {
-                try await self.files.reconcileFiles()
-                return try await self.files.snapshot()
+        do {
+            let snapshot = try await operations.run {
+                if reconcile { try await self.files.reconcileFiles() }
+                var value = try await self.files.snapshot()
+                value.indexBytes = await self.indexMeter.read()
+                try Task.checkCancellation()
+                return value
             }
+            guard !closed else { throw ResourceStorageError.closed }
+            return snapshot
+        } catch is CancellationError where closed && !Task.isCancelled {
+            // Account shutdown cancels the scoped read. Its caller still
+            // needs to distinguish this from dismissing the storage view.
+            throw ResourceStorageError.closed
         }
-        return try await files.snapshot()
     }
 
     /// Creating/reconnecting a native session is account work too. Close drains

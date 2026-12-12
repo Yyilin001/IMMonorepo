@@ -120,6 +120,11 @@ struct ResourceOperationScopeTests {
         let work = Task {
             if capability { try await engine.refreshCapabilitiesIfNeeded() }
             else {
+                // Only an earlier create of unknown outcome needs remote
+                // reconciliation. An untouched upload cancels entirely locally.
+                let owner = UUID()
+                _ = try #require(try await store.claimResourceStep(id: id, owner: owner, now: Date()))
+                try await store.failResourceStep(id: id, owner: owner, code: "transport", retryAt: Date())
                 try await engine.cancel(id: id)
                 #expect(try await store.resourceTransfer(id: id)?.cancellationRequested == true)
                 _ = try await engine.resume(id: id)

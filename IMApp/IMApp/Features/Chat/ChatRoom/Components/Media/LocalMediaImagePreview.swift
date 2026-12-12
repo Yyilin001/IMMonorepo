@@ -12,12 +12,15 @@ struct LocalMediaImagePreview: View {
     let onUnavailable: @MainActor () -> Void
     let maximumPixelSize: Int
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
+    let loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
     @Environment(\.mediaThumbnailCache) private var thumbnailCache
     @State private var model: LocalMediaImagePreviewModel?
 
     init(downloaded: DownloadedConversationMedia, accessibilityLabel: String, accessibilityValue: String,
          accessibilityIdentifier: String, initialImage: PlatformImage? = nil, maximumPixelSize: Int = 2048,
-         loadOriginal: (@MainActor () async -> PlatformImage?)? = nil, onUnavailable: @escaping @MainActor () -> Void) {
+         loadOriginal: (@MainActor () async -> PlatformImage?)? = nil,
+         loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil,
+         onUnavailable: @escaping @MainActor () -> Void) {
         self.downloaded = downloaded
         self.accessibilityLabel = accessibilityLabel
         self.accessibilityValue = accessibilityValue
@@ -26,12 +29,13 @@ struct LocalMediaImagePreview: View {
         self.onUnavailable = onUnavailable
         self.maximumPixelSize = maximumPixelSize
         self.loadOriginal = loadOriginal
+        self.loadNativeOriginal = loadNativeOriginal
     }
 
     var body: some View {
         Group {
             if let image = model?.image ?? initialImage {
-                ZoomableConversationImage(image: image, loadOriginal: loadOriginal)
+                ZoomableConversationImage(image: image, originalSize: accessibilityValue, loadOriginal: loadOriginal, loadNativeOriginal: loadNativeOriginal)
             } else {
                 ConversationMediaPlaceholder()
             }

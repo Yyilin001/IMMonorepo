@@ -48,6 +48,9 @@ nonisolated final class ConversationMediaFileLease: Sendable, Identifiable {
 }
 
 protocol ConversationMediaDownloading: Sendable {
+    func downloadFavorite(_ media: MediaReference, favoriteID: UUID) async throws -> DownloadedConversationMedia
+    func playback(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourcePlaybackSession?
+    func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourceOriginalAvailability?
     func cachedFile(_ media: MediaReference, message: MediaMessageLocation?) async throws -> DownloadedConversationMedia?
     func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia
     func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia?
@@ -65,6 +68,11 @@ protocol ConversationMediaDownloading: Sendable {
 }
 
 extension ConversationMediaDownloading {
+    func downloadFavorite(_ media: MediaReference, favoriteID: UUID) async throws -> DownloadedConversationMedia {
+        throw MediaFileAccessError.unavailable
+    }
+    func playback(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourcePlaybackSession? { nil }
+    func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourceOriginalAvailability? { nil }
     func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? { nil }
     func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia {
         throw MediaFileAccessError.unavailable
@@ -139,6 +147,14 @@ enum DeviceLocalStoragePolicy {
 /// Presentation adapter for the account ResourceCenter. It owns no paths,
 /// cache records or pin counters; ClientKit owns all byte lifetimes.
 actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, ConversationMediaCacheDiscarding {
+    func playback(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourcePlaybackSession? {
+        try requireOpen()
+        let session = try await cache.playback(media, message: message)
+        do { try requireOpen(); try Task.checkCancellation(); return session }
+        catch { await session?.close(); throw error }
+    }
+
+    private var maintenance: Task<Void, Never>?
     private let business: ResourceService?
     private let cache: ResourceDownloadCache
     private let center: ResourceCenter
@@ -164,11 +180,37 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         catch ResourceStorageError.closed { throw CancellationError() }
         catch DirectoryServiceError.closed { throw CancellationError() }
         try requireOpen()
-        let use = try await file.borrowFile()
-        do { try await performMaintenance(); await use.release() }
-        catch { await use.release(); throw error }
-        try requireOpen()
+        scheduleMaintenance()
         return .init(file)
+    }
+
+    func originalAvailability(_ media: MediaReference, message: MediaMessageLocation) async throws -> ResourceOriginalAvailability? {
+        try requireOpen()
+        return try await cache.originalAvailability(media, message: message)
+    }
+
+    func downloadFavorite(_ media: MediaReference, favoriteID: UUID) async throws -> DownloadedConversationMedia {
+        try requireOpen()
+        let file = try await cache.downloadFavorite(media, favoriteID: favoriteID)
+        try requireOpen()
+        try Task.checkCancellation()
+        scheduleMaintenance()
+        return .init(file)
+    }
+
+    private func scheduleMaintenance() {
+        guard maintenance == nil, !closed else { return }
+        maintenance = Task {
+            defer { maintenance = nil }
+            do {
+                // Coalesce a burst of completions. Foreground access and quota
+                // admission remain independent of this best-effort sweep.
+                try await Task.sleep(for: .seconds(2))
+                try await performMaintenance()
+            } catch is CancellationError {} catch {
+                // The next sweep and account activation both reconcile files.
+            }
+        }
     }
 
     func borrowCached(_ media: MediaReference, message: MediaMessageLocation?) async throws -> ConversationMediaFileLease? {
@@ -233,6 +275,8 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
     /// removes the incarnation only after all real consumers and I/O drain.
     func close() async throws {
         closed = true
+        maintenance?.cancel()
+        await maintenance?.value
         await center.close()
     }
 

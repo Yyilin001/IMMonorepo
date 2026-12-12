@@ -26,8 +26,14 @@ extension OSSUploadTransport: NativeUploadPublishing {
                 return CopySource(key: partKey(mediaID: mediaID, checksum: checksum, number: part.number), etag: etag)
             }
         }
-        while try await verified.next() != nil { try Task.checkCancellation() }
-        return try await storage.copyVerified(sources, destination: destination, expected: expected)
+        var blocks = ResourceBlockHasher()
+        while let chunk = try await verified.next() {
+            try Task.checkCancellation()
+            try blocks.update(chunk)
+        }
+        let manifest = try blocks.manifest(verifiedChecksum: .init(sha256WireBytes: expected.sha256))
+        let copy = try await storage.copyVerified(sources, destination: destination, expected: expected)
+        return try .init(reference: copy.reference, byteCount: copy.byteCount, sha256: copy.sha256, blockManifest: manifest)
     }
 }
 

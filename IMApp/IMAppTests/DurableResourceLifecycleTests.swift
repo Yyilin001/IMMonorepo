@@ -12,10 +12,10 @@ import UniformTypeIdentifiers
 @Suite("Durable account resource closure", .timeLimit(.minutes(1)))
 struct DurableResourceLifecycleTests {
     @Test(arguments: [false, true])
-    func avatarCopyQueriesItsOriginalResultBeforeCreatingAnImport(serverAlreadyCopied: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "avatar-copy-recovery-\(UUID())")
+    func interruptedCopyQueriesItsOriginalResultBeforeCreatingAnImport(serverAlreadyCopied: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "room-copy-recovery-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
-        let user = UserID(uuid: UUID()), id = UUID()
+        let user = UserID(uuid: UUID()), room = RoomID(uuid: UUID()), id = UUID()
         let store = try GRDBLocalSyncStore(databaseURL: root.appending(path: "IM.sqlite"), installationBinding: .init(value: UUID()), userID: user)
         let resources = try await makeAppResourceTestCenter(store: store, root: root)
         let transfers = ResourceTransferEngine(store: store, control: NoLifecycleUpload(), executor: NoLifecycleUpload(), resources: resources)
@@ -23,11 +23,14 @@ struct DurableResourceLifecycleTests {
         let groups = GroupAvatarIntentEngine(actorUserID: user, store: store, transfers: transfers, submissions: NoLifecycleGroupCommand())
         let request = try ResourceImportRequest(operationID: .init(uuid: UUID()),
             source: .message(location: .init(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID())),
-                mediaID: .init(uuid: UUID()), variantID: nil), targetUsage: .userAvatar, targetMediaID: .init(uuid: UUID()))
-        let imports = RecoveredProfileImport(request: request, user: user, alreadyCopied: serverAlreadyCopied)
+                mediaID: .init(uuid: UUID()), variantID: nil), targetUsage: .messageAttachment(room), targetMediaID: .init(uuid: UUID()))
+        let imports = RecoveredRoomImport(request: request, room: room, alreadyCopied: serverAlreadyCopied)
         let sender = DurableConversationSendService(store: store, engine: transfers, resources: resources,
             messageOperations: .init(accountID: user, store: store, client: NoLifecycleMessageTransport()), imports: imports, groupAvatars: groups)
         try await store.prepareResourceImport(id: id, request: request)
+        // Simulate a process interruption after the server may have created
+        // a copy, but before the response was persisted on the device.
+        try #require(try await store.claimResourceImport(id, owner: UUID(), now: Date().addingTimeInterval(-3)))
         let worker = Task { try await sender.runRecovery() }
         do {
             let deadline = ContinuousClock.now + .seconds(10)
@@ -35,7 +38,7 @@ struct DurableResourceLifecycleTests {
                 try #require(ContinuousClock.now < deadline)
                 try await Task.sleep(for: .milliseconds(5))
             }
-            #expect(await imports.queries == [.init(home: .account(user), operationID: request.operationID)])
+            #expect(await imports.queries == [.init(home: .room(room), operationID: request.operationID)])
             #expect(await imports.creations == (serverAlreadyCopied ? [] : [request]))
             #expect(try await store.resourceImport(id: id)?.status?.mediaID == request.targetMediaID)
         } catch {
@@ -163,6 +166,16 @@ struct DurableResourceLifecycleTests {
         let worker = Task { try await sender.runRecovery() }
         do {
             await imports.entered()
+            // A request in another room may block on the storage provider for
+            // a long time. A later ready message must still reach the outbox.
+            let independent = try SendIntent(id: UUID(), roomID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()),
+                text: "independent", attachmentJobIDs: [])
+            try await store.freezeSendIntent(independent)
+            let handoffDeadline = ContinuousClock.now + .seconds(3)
+            while try await store.dueOperationWork(now: Date(), kinds: [.sendMessage]).map(\.intentID) != [independent.id] {
+                try #require(ContinuousClock.now < handoffDeadline)
+                try await Task.sleep(for: .milliseconds(20))
+            }
             try await resources.pauseTransfer(.serverImport(id))
             #expect(try await store.managedResourceTransfers(.init()).entries.first?.phase == .pausing)
             await #expect(throws: ResourceTransferManagementError.actionUnavailable) { try await resources.resumeTransfer(.serverImport(id)) }
@@ -181,7 +194,7 @@ struct DurableResourceLifecycleTests {
             #expect(await imports.created == [request.operationID])
             #expect(await imports.queried == [locator])
             #expect(try await store.preparingSendIntents().count == 1)
-            #expect(try await store.dueOperationWork(now: Date(), kinds: [.sendMessage]).isEmpty)
+            #expect(try await store.dueOperationWork(now: Date(), kinds: [.sendMessage]).map(\.intentID) == [independent.id])
         } catch {
             await imports.finish(); worker.cancel(); _ = await worker.result
             await sender.close(); await resources.close(); try? await store.close(); throw error
@@ -225,7 +238,7 @@ struct DurableResourceLifecycleTests {
         }
         while try await store.resourceImport(id: id)?.status?.state != .cancelled { try #require(ContinuousClock.now < deadline); try await Task.sleep(for: .milliseconds(10)) }
         let expected = Array(repeating: request.operationID, count: retryCancellation ? 2 : 1)
-        #expect(await imports.createdOperations == expected)
+        #expect(await imports.createdOperations.isEmpty)
         #expect(await imports.cancelledOperations == expected)
         #expect(try await store.dueOperationWork(now: Date(), kinds: [.sendMessage]).isEmpty)
         #expect(try await sender.pending(in: room).isEmpty)
@@ -384,7 +397,8 @@ struct DurableResourceLifecycleTests {
         #expect(saved.request == request && saved.status == nil)
         #expect(saved.cancellationRequested == !recovery)
         #expect(try await store.dueResourceImports(now: .distantFuture).map(\.id) == [id])
-        #expect(await imports.cancelCalls == 0)
+        #expect(await imports.cancelCalls == (recovery ? 0 : 1))
+        #expect(await imports.createCalls == (recovery ? 1 : 0))
         #expect(try await store.dueOperationWork(now:Date(),kinds:[.sendMessage]).isEmpty)
         await resources.close(); try await store.close()
         let attachment = StagedConversationAttachment(id: UUID(), displayName: "a.png", contentType: "image/png", byteCount: 1)
@@ -402,14 +416,14 @@ struct DurableResourceLifecycleTests {
     }
 }
 
-private actor RecoveredProfileImport: ResourceImportControlling {
+private actor RecoveredRoomImport: ResourceImportControlling {
     let request: ResourceImportRequest
-    let user: UserID
+    let room: RoomID
     let alreadyCopied: Bool
     private(set) var queries: [ResourceImportLocator] = []
     private(set) var creations: [ResourceImportRequest] = []
-    init(request: ResourceImportRequest, user: UserID, alreadyCopied: Bool) {
-        self.request = request; self.user = user; self.alreadyCopied = alreadyCopied
+    init(request: ResourceImportRequest, room: RoomID, alreadyCopied: Bool) {
+        self.request = request; self.room = room; self.alreadyCopied = alreadyCopied
     }
     func create(_ request: ResourceImportRequest) throws -> ResourceImportStatus {
         creations.append(request)
@@ -421,7 +435,7 @@ private actor RecoveredProfileImport: ResourceImportControlling {
         return try ready()
     }
     private func ready() throws -> ResourceImportStatus {
-        try .init(locator: .init(home: .account(user), operationID: request.operationID),
+        try .init(locator: .init(home: .room(room), operationID: request.operationID),
             mediaID: request.targetMediaID, state: .ready, bindableUntil: Date().addingTimeInterval(100))
     }
     func cancel(_ locator: ResourceImportLocator) throws -> ResourceImportStatus { throw ResourceJournalError.invalidRecord }
@@ -487,21 +501,32 @@ private actor LateResourceImport: ResourceImportControlling {
     private let cancellations = AsyncStream<Void>.makeStream()
     private var continuation: CheckedContinuation<Void, Never>?
     private(set) var cancelCalls = 0
-    func create(_ request: ResourceImportRequest) async throws -> ResourceImportStatus {
+    private(set) var createCalls = 0
+    private func hold() async {
         await withTaskCancellationHandler {
             await withCheckedContinuation {
                 continuation = $0
                 starts.continuation.yield(())
             }
         } onCancel: { cancellations.continuation.yield(()) }
+    }
+    func create(_ request: ResourceImportRequest) async throws -> ResourceImportStatus {
+        createCalls += 1
+        await hold()
         return try .init(locator: .init(home: .room(.init(uuid: UUID())), operationID: request.operationID),
             mediaID: request.targetMediaID, state: .ready, bindableUntil: Date().addingTimeInterval(60))
     }
     func entered() async { var iterator = starts.stream.makeAsyncIterator(); _ = await iterator.next() }
     func cancelled() async { var iterator = cancellations.stream.makeAsyncIterator(); _ = await iterator.next() }
     func release() { continuation?.resume(); continuation = nil }
-    func status(_ locator: ResourceImportLocator) throws -> ResourceImportStatus { throw CancellationError() }
-    func cancel(_ locator: ResourceImportLocator) throws -> ResourceImportStatus { cancelCalls += 1; throw CancellationError() }
+    func status(_ locator: ResourceImportLocator) throws -> ResourceImportStatus {
+        throw HTTPFailure(kind: .httpStatus, service: "resources", statusCode: 404)
+    }
+    func cancel(_ locator: ResourceImportLocator) async throws -> ResourceImportStatus {
+        cancelCalls += 1
+        await hold()
+        throw CancellationError()
+    }
 }
 
 private struct NoMetadataImport: ResourceImportControlling {
