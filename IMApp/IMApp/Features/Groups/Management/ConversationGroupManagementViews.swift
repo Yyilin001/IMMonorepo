@@ -9,41 +9,6 @@ import UIKit
 import AppKit
 #endif
 
-/// 会话详情内的群公告横幅。
-///
-/// 展示最新公告摘要，点击后进入编辑页；横幅本身不发起网络请求。
-struct GroupAnnouncementBanner: View {
-    let announcement: ClientGroupAnnouncement
-    let edit: () -> Void
-
-    var body: some View {
-        Button(action: edit) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "megaphone.fill")
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("群公告")
-                        .font(.caption.weight(.semibold))
-                    Text(announcement.body)
-                        .font(.subheadline)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.08))
-        .accessibilityLabel("群公告")
-        .accessibilityValue(announcement.body)
-        .accessibilityHint("打开群公告详情")
-        .accessibilityIdentifier("im.group.announcement.banner")
-    }
-}
-
 /// 群公告编辑页。
 ///
 /// 保存前只做长度与空内容校验，最终权限与版本冲突仍由服务端裁决。

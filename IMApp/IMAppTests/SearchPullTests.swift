@@ -4,13 +4,16 @@ import Testing
 import UIKit
 @testable import IMApp
 
-@Suite("列表下拉搜索")
+@Suite("列表与聊天记录搜索")
 struct SearchPullTests {
     @MainActor
     @Test("系统搜索框只提交选词后的中文，过滤输入法的拼音中间态")
     func searchAfterComposition() throws {
         var query = ""
-        let coordinator = SystemListSearchBar.Coordinator(text: Binding(get: { query }, set: { query = $0 }))
+        let coordinator = SystemListSearchBar.Coordinator(
+            text: Binding(get: { query }, set: { query = $0 }),
+            mode: .pullToSearch
+        )
         let bar = UISearchBar()
         let field = bar.searchTextField
         field.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
@@ -20,6 +23,24 @@ struct SearchPullTests {
         field.unmarkText()
         coordinator.searchBar(bar, textDidChange: "你")
         #expect(query == "你")
+    }
+
+    @MainActor
+    @Test("聊天记录常驻搜索框跟随编辑状态，收起键盘后保留关键词")
+    func persistentSearchEditing() {
+        var query = ""
+        var isEditing = false
+        let coordinator = SystemListSearchBar.Coordinator(
+            text: Binding(get: { query }, set: { query = $0 }),
+            mode: .persistent(isEditing: Binding(get: { isEditing }, set: { isEditing = $0 }))
+        )
+        let bar = UISearchBar()
+        coordinator.searchBarTextDidBeginEditing(bar)
+        #expect(isEditing)
+        coordinator.searchBar(bar, textDidChange: "文件")
+        coordinator.searchBarTextDidEndEditing(bar)
+        #expect(!isEditing)
+        #expect(query == "文件")
     }
 
     @Test("越过阈值后仅在松手时触发一次，轻微回弹不撤销")

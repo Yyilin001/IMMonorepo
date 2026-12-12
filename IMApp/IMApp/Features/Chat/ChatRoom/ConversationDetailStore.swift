@@ -43,7 +43,9 @@ final class ConversationDetailStore {
     private let readReceiptReporter: (any ConversationReadReporting)?
     private let favoriteSnapshots: FavoriteSnapshotService?
     private let messageForwarder: (any MessageForwarding)?
-    let forwardTargets: [ConversationForwardTarget]
+    private let makeForwardTargets: @MainActor () -> [ConversationForwardTarget]
+    // 转发或复制附件时才遍历会话列表，避免在导航首帧构造所有转发目标。
+    @ObservationIgnored private(set) lazy var forwardTargets = makeForwardTargets()
     private let groupAvatarManager: (any GroupAvatarManaging)?
     private let nameOperations: ProfileNameService?
     private let userID: String
@@ -120,7 +122,19 @@ final class ConversationDetailStore {
     private var initialCatchUpWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var preCatchUpLastSequence: UInt64?
     private var hasDeferredCatchUpTimeline = false
-    private(set) var messageActionFeedback: String?
+    struct ActionNotice: Identifiable {
+        let id = UUID()
+        let text: String
+    }
+    var messageActionNotice: ActionNotice?
+    private(set) var messageActionFeedback: String? {
+        didSet { if messageActionFeedback != nil { messageActionNotice = nil } }
+    }
+
+    private func showActionNotice(_ text: String) {
+        messageActionFeedback = nil
+        messageActionNotice = ActionNotice(text: text)
+    }
     @ObservationIgnored private(set) var mediaDownloadStates: [MediaID: ConversationMediaDownloadState] = [:]
     @ObservationIgnored private(set) var initialImagePreviews: [MediaID: SendableImage] = [:]
     @ObservationIgnored private let mediaNodes = MediaStateNodeStore()
@@ -332,7 +346,7 @@ final class ConversationDetailStore {
         readReceiptReporter = environment.messages.readReceiptReporter
         favoriteSnapshots = environment.messages.favoriteSnapshots
         messageForwarder = environment.messages.forwarder
-        forwardTargets = context.forwardTargets
+        makeForwardTargets = context.makeForwardTargets
         groupAvatarManager = environment.groups.avatarManager
         nameOperations = environment.groups.nameOperations
         liveActivity = ConversationActivityStore(
@@ -1212,7 +1226,7 @@ final class ConversationDetailStore {
             let source = try MediaMessageLocation(roomID: .init(roomID), messageID: .init(message.id))
             let sources = message.media.map { ResourceImportSource.message(location: source, mediaID: $0.mediaID, variantID: nil) }
             try await durable.copyAttachments(sources: sources, to: .init(targetRoomID))
-            messageActionFeedback = "已保存附件复制意图，准备完成后发送到目标会话。"
+            showActionNotice("正在复制附件，完成后将自动发送。")
             return true
         } catch is CancellationError { return false }
         catch { messageActionFeedback = "暂时无法复制附件。"; return false }
@@ -1703,15 +1717,15 @@ final class ConversationDetailStore {
                 if let parsedMessageID = try? MessageID(message.id) {
                     Task { await DeliveredNotificationReconciler.shared.reconcileWithdrawnMessage(parsedMessageID) }
                 }
-                messageActionFeedback = "撤回已提交，正在同步。"
+                messageActionFeedback = nil
                 await refresh()
             case .queuedForRetry:
                 if let parsedMessageID = try? MessageID(message.id) {
                     Task { await DeliveredNotificationReconciler.shared.reconcileWithdrawnMessage(parsedMessageID) }
                 }
                 messageActionFeedback = "撤回请求已安全保存，连接恢复后会重试。"
-            case .rejected(let code):
-                messageActionFeedback = "撤回被拒绝（\(code)），请刷新后重试。"
+            case .rejected:
+                messageActionFeedback = "无法撤回这条消息，请刷新后重试。"
             }
         } catch is CancellationError {
             return
@@ -1755,20 +1769,22 @@ final class ConversationDetailStore {
             try Task.checkCancellation()
             switch outcome {
             case .accepted:
-                messageActionFeedback = "编辑已提交，正在同步。"
+                messageActionFeedback = nil
                 await refresh()
                 return true
             case .queuedForRetry:
                 messageActionFeedback = "编辑已安全保存，连接恢复后会重试。"
                 return true
             case .rejected(let code):
-                messageActionFeedback = "编辑被拒绝（\(code)），请刷新后重试。"
+                messageActionFeedback = code == "REVISION_CONFLICT"
+                    ? "这条消息已更新，请查看最新内容后再编辑。"
+                    : "无法编辑这条消息，请刷新后重试。"
                 return false
             }
         } catch is CancellationError {
             return false
         } catch MessageMutationAdmissionError.confirmationRequired {
-            messageActionFeedback = "上一份编辑结果尚未确认。请先继续确认原编辑，草稿仍可保留。"
+            messageActionFeedback = "上次编辑尚未确认，请在会话设置中继续同步。"
             return false
         } catch {
             messageActionFeedback = "无法保存编辑。"
@@ -1781,7 +1797,7 @@ final class ConversationDetailStore {
         guard !message.isWithdrawn, let favoriteSnapshots else { return }
         do {
             _ = try await favoriteSnapshots.create(roomID: .init(roomID), messageID: .init(message.id), revision: message.revision)
-            messageActionFeedback = "已存入本机收藏，等待同步。"
+            showActionNotice("已收藏")
         } catch is CancellationError { } catch { messageActionFeedback = "无法保存收藏。" }
     }
 
@@ -1851,7 +1867,7 @@ final class ConversationDetailStore {
             switch try await messageForwarder.forward(sources: sources, targetRoomIDs: targetRoomIDs) {
             case .completed(let succeeded, let failed):
                 if failed == 0 {
-                    messageActionFeedback = "已转发 \(succeeded) 条消息，正在同步。"
+                    showActionNotice("已转发 \(succeeded) 条消息")
                 } else {
                     messageActionFeedback = "已转发 \(succeeded) 条；\(failed) 条未能发送。"
                 }
@@ -1859,17 +1875,17 @@ final class ConversationDetailStore {
                 await refresh()
                 return true
             case .queued:
-                messageActionFeedback = "转发任务已保存，剩余消息会继续处理。"
+                showActionNotice("正在转发，可在会话设置中查看进度。")
                 endForwardSelection()
                 return true
-            case .rejected(let code):
-                messageActionFeedback = "转发被拒绝（\(code)）。"
+            case .rejected:
+                messageActionFeedback = "无法转发所选消息，请检查后重试。"
                 return false
             }
         } catch is CancellationError {
             return false
         } catch ForwardPlanAdmissionError.confirmationRequired {
-            messageActionFeedback = "原转发结果仍待确认，请继续原计划，避免重复发送。"
+            messageActionFeedback = "上次转发尚未确认，请在会话设置中继续处理。"
             return false
         } catch OperationWorkError.capacityExceeded {
             messageActionFeedback = "待处理任务已达上限，已选择的消息和目标仍保留。"

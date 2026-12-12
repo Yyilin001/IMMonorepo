@@ -84,8 +84,8 @@ private struct ConversationMediaAttachmentRowContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-        if presentation.kind == .file, let descriptor = presentation.resourceDescriptor {
-            Label(descriptor.displayName.value, systemImage: "doc")
+        if presentation.kind == .file {
+            Label(presentation.resourceDescriptor?.displayName.value ?? "文件", systemImage: "doc")
                 .font(.subheadline).lineLimit(2)
                 .accessibilityIdentifier(identifier + ".name")
             Text(byteCountLabel).font(.caption).foregroundStyle(secondaryContentColor)
@@ -118,14 +118,10 @@ private struct ConversationMediaAttachmentRowContent: View {
         }
         }
         if let transfer = mediaNode.transfer, let library {
-            ResourceTransferStatusView(transfer: transfer)
-            ResourceTransferControls(center: library.center, transfer: transfer).id(transfer.id)
-        } else if mediaNode.needsAuthorization {
-            Label("已在本机，联网后验证", systemImage: "lock").font(.caption)
-        }
-        if case .downloaded(let downloaded) = mediaNode.downloadState {
-            ResourceOriginalShareButton(downloaded: downloaded, presentation: presentation,
-                onFailure: { store.mediaFileUnavailable(downloaded) })
+            MessageDownloadProgress(transfer: transfer)
+            if !transfer.actions.isEmpty {
+                ResourceTransferControls(center: library.center, transfer: transfer).id(transfer.id)
+            }
         }
         }
         .environment(store)
@@ -432,7 +428,7 @@ private struct ConversationMediaAttachmentRowContent: View {
     }
 
     private var downloadTitle: String {
-        mediaNode.needsAuthorization ? "验证并打开" : "下载\(kindLabel)"
+        mediaNode.needsAuthorization ? "联网打开" : "下载\(kindLabel)"
     }
 
     private var byteCountLabel: String {
@@ -505,6 +501,30 @@ struct ResourceQuickLook: NSViewRepresentable {
     }
 }
 #endif
+
+/// 消息里只展示整个附件的进度，单个分段的字节数不能当作完整下载进度。
+private struct MessageDownloadProgress: View {
+    let transfer: ManagedResourceTransfer
+
+    var body: some View {
+        if transfer.waitingReason != nil || transfer.phase != .transferring {
+            Text(transfer.statusDescription).font(.caption)
+        } else if let total = transfer.totalBytes, total > 0, let completed = completedBytes, completed > 0 {
+            ProgressView(value: Double(min(completed, total)), total: Double(total))
+                .frame(maxWidth: 160)
+                .accessibilityLabel("正在下载")
+        } else {
+            ProgressView("正在下载").font(.caption).controlSize(.small)
+        }
+    }
+
+    private var completedBytes: Int64? {
+        if let sample = transfer.attemptProgress, sample.partNumber == nil, sample.expectedBytes == transfer.totalBytes {
+            return sample.transferredBytes
+        }
+        return transfer.confirmedBytes
+    }
+}
 
 enum MediaDurationFormatting {
     static func formatted(_ milliseconds: Int64?) -> String? {

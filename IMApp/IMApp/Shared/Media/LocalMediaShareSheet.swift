@@ -96,40 +96,43 @@ struct LocalMediaShareSheet: View {
 }
 #endif
 
-/// Share only a named export lease. UIKit or AppKit owns it through the end
-/// of the activity, including a system picker presented above the first sheet.
-struct ResourceOriginalShareButton: View {
-    let downloaded: DownloadedConversationMedia
-    let presentation: MediaPresentation
-    let onFailure: @MainActor () -> Void
-    @Environment(ConversationDetailStore.self) private var conversation: ConversationDetailStore?
-    @State private var preparing = false
+/// 菜单在选择后立即消失，导出任务和系统分享面板由消息气泡持有。
+struct MessageOriginalSharePresenter: ViewModifier {
+    let store: ConversationDetailStore
+    let message: ConversationMessageItem
+    @Binding var selection: MediaReference?
     @State private var lease: ConversationMediaFileLease?
     @State private var failure: String?
 
-    var body: some View {
-        Button("分享原件", systemImage: "square.and.arrow.up") { preparing = true }
-            .font(.caption)
-            .frame(minHeight: 44)
-            .disabled(preparing)
-            .task(id: preparing) {
-                guard preparing else { return }
-                defer { preparing = false }
+    func body(content: Content) -> some View {
+        content
+            .task(id: selection) {
+                guard let media = selection else { return }
+                defer { if selection == media { selection = nil } }
+                guard !message.isWithdrawn, message.media.contains(media),
+                      case .downloaded(let downloaded) = store.mediaDownloadState(for: media) else { return }
+                let presentation = message.presentation(for: media)
                 do {
                     let original = try await downloaded.borrowFile()
                     let value = try await LocalMediaShareSheet.prepareLease(original, kind: presentation.kind,
                         contentType: presentation.contentType, displayName: presentation.resourceDescriptor?.displayName)
-                    guard !Task.isCancelled else { await value.release(); return }
-                    failure = nil
+                    guard !Task.isCancelled, selection == media else { await value.release(); return }
                     lease = value
-                } catch is CancellationError {} catch MediaFileAccessError.unavailable { onFailure() }
+                } catch is CancellationError {} catch MediaFileAccessError.unavailable { store.mediaFileUnavailable(downloaded) }
                 catch { failure = ResourceFailure.message(error) }
             }
             .sheet(item: $lease) { value in
                 LocalMediaShareSheet(lease: value)
-                    .onAppear { conversation?.setMediaPresented(true, id: value.id) }
-                    .onDisappear { conversation?.setMediaPresented(false, id: value.id) }
+                    .onAppear { store.setMediaPresented(true, id: value.id) }
+                    .onDisappear { store.setMediaPresented(false, id: value.id) }
             }
-        if let failure { Text(failure).font(.caption) }
+            .onChange(of: message.isWithdrawn) { _, withdrawn in
+                if withdrawn { selection = nil; lease = nil }
+            }
+            .alert("无法分享原件", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
     }
 }

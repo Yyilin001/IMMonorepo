@@ -90,9 +90,8 @@ struct ConversationAttachmentRow: View {
 
     private func attachmentStatusText(for state: ConversationAttachmentItem.State) -> String {
         switch state {
-        case .staged: "\(ResourceDisplay.bytes(attachment.attachment.byteCount)) · 已就绪"
-        case .uploading: "正在上传并等待安全扫描"
-        case .available: "已准备发送"
+        case .staged, .available: ResourceDisplay.bytes(attachment.attachment.byteCount)
+        case .uploading: "正在上传"
         case .failed: "上传失败，可重试"
         }
     }

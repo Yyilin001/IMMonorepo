@@ -125,14 +125,16 @@ struct PullToSearch<Content: View>: View {
         let active = isPresented || !empty
         let showGuidance = active && empty
         VStack(spacing: 0) {
+            #if os(iOS)
             if active {
-                searchBar
+                InlineSearchBar(text: $text, isActive: $isPresented, prompt: prompt, identifier: identifier)
                     .transition(reduceMotion ? .opacity : .offset(y: -8).combined(with: .opacity))
             } else if needsButton {
                 Button(prompt, systemImage: "magnifyingglass") { isPresented = true }
                     .frame(minHeight: 44)
                     .accessibilityIdentifier(identifier + ".open")
             }
+            #endif
             content(SearchPullObserver(enabled: !active) { isPresented = true })
                 .opacity(showGuidance ? 0 : 1)
                 .allowsHitTesting(!showGuidance)
@@ -147,30 +149,9 @@ struct PullToSearch<Content: View>: View {
                 }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: active)
-    }
-
-    private var searchBar: some View {
-        #if os(iOS)
-        HStack(spacing: 0) {
-            SystemListSearchBar(text: $text, prompt: prompt, identifier: identifier)
-            Button {
-                KeyboardDismissal.dismiss()
-                text = ""
-                isPresented = false
-            } label: {
-                Text("取消")
-                    .fixedSize()
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityIdentifier(identifier + ".cancel")
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 12)
-        #else
-        InlineSearchBar(text: $text, isActive: $isPresented, prompt: prompt, identifier: identifier)
+        #if !os(iOS)
+        .platformSearchable(text: $text, isPresented: $isPresented, prompt: prompt)
+        .onReceive(NotificationCenter.default.publisher(for: .imFocusInlineSearch)) { _ in isPresented = true }
         #endif
     }
 }

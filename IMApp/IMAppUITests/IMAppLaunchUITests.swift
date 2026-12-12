@@ -17,6 +17,42 @@ final class IMAppLaunchUITests: XCTestCase {
     }
 
     @MainActor
+    func testChatKeepsAnnouncementInSettingsAndUsesSystemSearch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["ui-testing-signed-out", "ui-testing-pull-search", "populated"]
+        app.launch()
+        let room = app.descendants(matching: .any)["im.conversation.group.sample-100"]
+        XCTAssertTrue(room.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        room.tap()
+        let message = app.descendants(matching: .any)["im.message.body.weekend"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertEqual(message.label, "周末见")
+        XCTAssertFalse(app.buttons["im.group.announcement.banner"].exists)
+        XCTAssertFalse(app.staticTexts["周六下午两点读书会"].exists)
+        let settings = app.buttons["im.conversation.detail.tools"]
+        XCTAssertTrue(settings.isHittable)
+        settings.tap()
+        let announcement = app.buttons["im.group.announcement"]
+        XCTAssertTrue(announcement.waitForExistence(timeout: 5))
+        announcement.tap()
+        let body = app.textViews["im.group.announcement.body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertEqual(body.value as? String, "周六下午两点读书会")
+        app.buttons["im.group.announcement.cancel"].tap()
+        app.buttons["im.message.search.current-room"].tap()
+        let field = app.searchFields["im.message.search.query"]
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        field.tap()
+        field.typeText("123")
+        XCTAssertEqual(field.value as? String, "123")
+        app.buttons["im.message.search.query.cancel"].tap()
+        XCTAssertTrue(field.isHittable)
+        XCTAssertNotEqual(field.value as? String, "123")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+    }
+
+    @MainActor
     func testPullSearchFindsRowsAfterScrollingBackToTop() {
         let app = XCUIApplication()
         app.launchArguments = ["ui-testing-signed-out", "ui-testing-pull-search", "populated"]

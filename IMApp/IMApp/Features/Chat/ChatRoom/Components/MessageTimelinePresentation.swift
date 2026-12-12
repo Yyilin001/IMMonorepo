@@ -180,7 +180,10 @@ struct PendingMessageRow: View {
                 .foregroundStyle(.white)
                 .modifier(MessageBubbleSurface(isOutgoing: true))
                 HStack {
-                    Text(pending.status).foregroundStyle(.secondary)
+                    // 上传百分比已在每个附件上展示，保留等待、失败和处理中的提示。
+                    if !pending.reportsUpload || (pending.uploadProgress ?? 1) >= 1 {
+                        Text(pending.status).foregroundStyle(.secondary)
+                    }
                     if pending.canRetry { Button(pending.retryTitle, action: retry) }
                     if pending.canCancel { Button("取消", action: cancel) }
                 }
@@ -270,7 +273,7 @@ private struct PendingFileUploadCard: View {
                 Image(systemName: "paperclip")
                     .font(.body.weight(.medium))
                     .foregroundStyle(.white.opacity(0.9))
-                Text(targetProgress == nil ? "正在准备附件" : (displayedProgress >= 1 ? "附件已上传" : "正在上传附件"))
+                Text("附件")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -364,12 +367,6 @@ private struct PendingImagePreview: View {
                         Color.black.opacity(0.75)
                     } else {
                         ConversationMediaPlaceholder()
-                    }
-                    if image.isVideo {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 40))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white.opacity(0.85), .black.opacity(0.45))
                     }
                 }
                 .overlay(alignment: .topLeading) {

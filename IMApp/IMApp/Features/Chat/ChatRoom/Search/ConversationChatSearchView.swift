@@ -283,15 +283,20 @@ private struct ConversationChatSearchContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
             InlineSearchBar(
                 text: $searchStore.query,
                 prompt: searchPrompt,
                 identifier: "im.message.search.query"
             )
+            #endif
             filterBar
             Divider()
             contentBody
         }
+        #if !os(iOS)
+        .platformSearchable(text: $searchStore.query, prompt: searchPrompt, alwaysVisible: true)
+        #endif
         .pageSurface()
         .navigationTitle("搜索聊天记录")
         .platformInlineNavigationTitle()

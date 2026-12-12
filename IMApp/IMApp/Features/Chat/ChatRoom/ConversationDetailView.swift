@@ -11,13 +11,10 @@ import AppKit
 
 struct ConversationDetailView: View {
     @Environment(\.accountResourceLibrary) private var resourceLibrary
-    @State private var groupCapabilityPath = NavigationPath()
-
     private enum PresentedDetailSheet: Identifiable {
         case groupReadReceipts(ConversationMessageItem)
         case edit(ConversationMessageItem)
         case forward
-        case groupAnnouncement
 
         var id: String {
             switch self {
@@ -27,20 +24,6 @@ struct ConversationDetailView: View {
                 "edit-\(message.id)"
             case .forward:
                 "forward"
-            case .groupAnnouncement:
-                "groupAnnouncement"
-            }
-        }
-    }
-
-    private enum PresentedSheet: Identifiable {
-        case detail(PresentedDetailSheet)
-        case groupCapability(GroupManagementStore.GroupCapabilityReconfirmation)
-
-        var id: String {
-            switch self {
-            case .detail(let sheet): "detail-" + sheet.id
-            case .groupCapability(let proposal): "group-capability-\(proposal.id)"
             }
         }
     }
@@ -101,29 +84,7 @@ struct ConversationDetailView: View {
         }
     }
 
-    private var presentedSheetBinding: Binding<PresentedSheet?> {
-        Binding(
-            get: {
-                if let proposal = store.groupManagement.groupCapabilityReconfirmation { return .groupCapability(proposal) }
-                return presentedDetailSheet.map(PresentedSheet.detail)
-            },
-            set: { value in
-                switch value {
-                case .detail(let sheet):
-                    presentedDetailSheet = sheet
-                case .groupCapability:
-                    break
-                case nil:
-                    presentedDetailSheet = nil
-                    store.groupManagement.groupCapabilityReconfirmation = nil
-                }
-            }
-        )
-    }
-
     var body: some View {
-        @Bindable var store = store
-        @Bindable var groupManagement = store.groupManagement
         Group {
             switch store.state {
             case .loading:
@@ -146,139 +107,27 @@ struct ConversationDetailView: View {
                             .background(VisualStyle.surface)
                             .accessibilityIdentifier("im.chat.relationship-banner")
                     }
-                    if store.readSyncNeedsAttention {
-                        HStack {
-                            Text("已读状态同步已暂停，本地阅读记录仍保留。")
-                                .font(.footnote)
-                            Button("继续同步") { Task { await store.resumeReadSync() } }
-                                .disabled(store.isResumingReadSync)
-                                .accessibilityIdentifier("im.readSync.resume")
-                        }.padding()
-                    }
-                    if store.readSyncArchiveCandidate != nil {
-                        VStack(alignment: .leading) {
-                            Text("当前无法核对原已读结果。归档仅停止跟踪，不表示成功或失败。")
-                                .font(.footnote)
-                            Button("归档本次核对") { Task { await store.archiveUnavailableReadSync() } }
-                                .disabled(store.isResumingReadSync)
-                        }.padding(.horizontal)
-                    }
-                    if !store.readSyncArchives.isEmpty {
-                        DisclosureGroup("已归档的已读核对（\(store.readSyncArchives.count)）") {
-                            ForEach(store.readSyncArchives) { archive in
-                                VStack(alignment: .leading) {
-                                    Text("已读状态暂未同步")
-
-                                    Button("重试同步") {
-                                        Task { await store.restoreReadSyncArchive(archive.id) }
-                                    }.disabled(store.isResumingReadSync)
-                                }.font(.footnote)
-                            }
-                        }.padding(.horizontal)
-                    }
-                    if let feedback = store.readSyncFeedback {
-                        Text(feedback).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
-                    }
-                    ForEach(store.groupManagement.groupCapabilityPending,id:\.id) { pending in
-                        HStack {
-                            Text(groupCapabilityTitle(pending.intent.action))
-                            if pending.work?.execution == .committed { Text("服务器已确认") }
-                            else if pending.work?.execution == .closed { Text("服务器确认未执行") }
-                            else if pending.work?.execution == .rejected || pending.work?.execution == .conflicted { Text("未执行，请刷新后重新操作") }
-                            else if pending.work?.scheduling == .needsAttention {
-                                Text("原操作结果待确认")
-                                Button("重试") { Task { await store.groupManagement.continueGroupCapability(pending) } }
-                            } else if pending.confirmationRequired {
-                                Text("需要重新确认")
-                                Button("查看并确认") { Task { await store.groupManagement.prepareGroupCapabilityReconfirmation(pending) } }
-                            }
-                            else { Text(pending.work==nil ? "正在准备操作" : "正在处理") }
-                            if pending.work==nil { Button("取消确认") { Task { await store.groupManagement.discardGroupCapability(pending) } } }
-                        }.font(.caption).padding(.horizontal)
-                    }
-                    ForEach(store.groupManagement.membershipPending,id:\.id) { pending in
-                        HStack {
-                            Text(pending.intent.action == .add ? "添加成员确认" : "移除成员确认")
-                            if pending.work?.execution == .committed { Text("原操作已获服务器确认") }
-                            else if pending.work?.execution == .closed { Text("服务器确认未执行") }
-                            else if pending.work?.execution == .rejected || pending.work?.execution == .conflicted { Text("未获准执行，请刷新成员状态") }
-                            else if pending.work?.scheduling == .needsAttention {
-                                Text("原操作结果待确认")
-                                Button("重试") { Task { await store.groupManagement.continueMembership(pending) } }
-                            } else if pending.confirmationRequired {
-                                Text("成员状态已变化，请重新确认")
-                                Button("重新确认") { Task { await store.groupManagement.continueMembership(pending) } }
-                            } else { Text(pending.work==nil ? "正在准备操作" : "正在处理") }
-                            if pending.work==nil { Button("取消确认") { Task { await store.groupManagement.discardMembership(pending) } } }
-                        }.font(.caption).padding(.horizontal)
-                    }
-                    ForEach(store.groupManagement.memberAdministrationPending,id:\.id) { pending in
-                        HStack {
-                            Text(pending.intent.action == .remove ? "成员移除" : "成员禁言")
-                            if pending.work?.execution == .committed { Text("服务器已确认原操作结果") }
-                            else if pending.work?.execution == .closed { Text("服务器确认未执行") }
-                            else if pending.work?.execution == .rejected || pending.work?.execution == .conflicted { Text("未获准执行，请刷新成员状态") }
-                            else if pending.work?.scheduling == .needsAttention {
-                                Text("原操作结果待确认")
-                                Button("重试") { Task { await store.groupManagement.continueMemberAdministration(pending) } }
-                            } else if pending.confirmationRequired {
-                                Text("确认窗口已结束或权限需重新核对")
-                                Button("重新确认") { Task { await store.groupManagement.continueMemberAdministration(pending) } }
-                            } else { Text(pending.work == nil ? "正在准备操作" : "正在处理") }
-                            if pending.work==nil { Button("取消确认") { Task { await store.groupManagement.discardMemberAdministration(pending) } } }
-                        }.font(.caption).padding(.horizontal)
-                    }
-                    ForEach(store.groupManagement.messageRemovalPending, id: \.work.id) { pending in
-                        VStack(alignment: .leading) {
-                            Text(store.groupManagement.messageRemovalStatus(pending)).font(.footnote)
-                            if pending.work.scheduling == .needsAttention {
-                                Button("继续核对原移除") { Task { await store.groupManagement.resumeMessageRemoval(pending.work.id) } }
-                            }
-                        }
-                    }
-                    ForEach(store.forwardPlans,id:\.work.id) { plan in
-                        HStack {
-                            Text("转发：\(plan.succeeded) 已接受，\(plan.rejected) 拒绝，\(plan.cancelled) 未启动取消，\(plan.unresolved) 待确认")
-                            if plan.work.scheduling == .needsAttention {
-                                Button("继续确认") { Task { await store.resumeForwardPlan(plan.work.id) } }
-                            }
-                            if !plan.work.execution.isTerminal && !plan.cancellationRequested {
-                                Button("停止剩余") { Task { await store.cancelRemainingForwardPlan(plan.work.id) } }
-                            }
-                        }.font(.caption).padding(.horizontal).disabled(store.changingForwardPlanID != nil)
-                    }
-                    if let feedback=store.forwardSyncFeedback { Text(feedback).font(.caption).padding(.horizontal) }
-                    ForEach(store.messageMutations, id:\.work.id) { snapshot in
-                        if snapshot.work.scheduling == .needsAttention {
-                            HStack {
-                                Text("消息修改结果仍待确认，原操作已保留。")
-                                    .font(.footnote)
-                                Button("继续确认") { Task { await store.resumeMessageMutation(snapshot.work.id) } }
-                                    .disabled(store.resumingMutationID != nil)
-                                    .accessibilityIdentifier("im.messageMutation.resume.\(snapshot.work.id.uuidString)")
-                            }.padding()
-                        } else if snapshot.work.execution == .conflicted {
-                            Text("消息已被更新，修改草稿已保留。请刷新当前消息后重新编辑。")
-                                .font(.footnote).padding()
-                        } else if snapshot.work.execution == .expiredUnsubmitted {
-                            Text("消息修改尚未提交且已超过确认期限，请重新检查当前消息。")
-                                .font(.footnote).padding()
-                        }
-                    }
-                    if let feedback=store.mutationSyncFeedback {
-                        Text(feedback).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
-                    }
-
-                    if store.isGroupConversation, let announcement = store.groupManagement.groupAnnouncement, !announcement.body.isEmpty {
-                        GroupAnnouncementBanner(announcement: announcement) {
-                            presentedDetailSheet = .groupAnnouncement
-                        }
-                    }
                     conversationTimeline
                 }
             }
         }
         .pageSurface()
+        .overlay(alignment: .top) {
+            if let notice = store.messageActionNotice {
+                Text(notice.text)
+                    .font(.subheadline)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .padding()
+                    .allowsHitTesting(false)
+                    .task(id: notice.id) {
+                        announceAccessibilityAnnouncement(notice.text)
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        if store.messageActionNotice?.id == notice.id { store.messageActionNotice = nil }
+                    }
+            }
+        }
         #if os(macOS)
         .navigationTitle(store.presentationKey != nil || store.isGroupConversation ? "" : "会话")
         #else
@@ -314,50 +163,16 @@ struct ConversationDetailView: View {
                 .duoHorizontalOnlyAxis()
             }
         }
-        .platformInlineNavigationTitle()
         .toolbar { conversationToolbar }
-        .sheet(item: presentedSheetBinding) { presented in
+        .sheet(item: $presentedDetailSheet) { sheet in
             Group {
-                switch presented {
-                case .detail(let sheet):
-                    switch sheet {
-                    case .groupReadReceipts(let message):
-                        GroupReadReceiptsSheet(store: store.groupReadReceipts, message: message)
-                    case .edit(let message):
-                        MessageEditSheet(store: store, message: message)
-                    case .forward:
-                        ForwardMessagesSheet(store: store)
-                    case .groupAnnouncement:
-                        GroupAnnouncementSheet(store: store.groupManagement)
-                    }
-                case .groupCapability(let proposal):
-                    NavigationStack(path: $groupCapabilityPath) {
-                        Form {
-                            Section("重新确认群操作") {
-                                Text(groupCapabilityTitle(proposal.action))
-                                switch proposal.action {
-                                case .pin(_,let desired,_): Text(desired ? "将这条消息置顶" : "取消这条消息的置顶")
-                                case .announcement(let body,_): Text(body)
-                                case .rolePermissions(let role,let permissions,_):
-                                    Text(role == .admin ? "角色：管理员" : "角色：普通成员")
-                                    Text(permissions.isEmpty ? "不授予上述群权限" : permissions.map(\.title).sorted().joined(separator:"、"))
-                                case .transferOwnership(let target,_):
-                                    Text("转让群主后，你将成为普通成员。接任成员：")
-                                    if let key = store.groupManagement.groupPresentationKey(for: target) { AuthorizedProfileNameView(key: key) }
-                                case .dissolve: Text("所有成员都将退出群聊，解散后无法恢复。")
-                                case .memberRole(_,let role,_): Text(role == .admin ? "将原目标成员设为管理员" : "将原目标成员设为普通成员")
-                                }
-                                Text("请确认操作内容，提交后将在后台处理。")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                            Button("确认提交") { Task { await store.groupManagement.confirmGroupCapability(proposal) } }
-                                .buttonStyle(PrimaryButtonStyle())
-                            Button("返回",role:.cancel) { store.groupManagement.groupCapabilityReconfirmation=nil }
-                                .buttonStyle(PlatformListRowButtonStyle())
-                        }
-                        .groupedPageSurface()
-                        .navigationTitle("确认群操作")
-                    }
+                switch sheet {
+                case .groupReadReceipts(let message):
+                    GroupReadReceiptsSheet(store: store.groupReadReceipts, message: message)
+                case .edit(let message):
+                    MessageEditSheet(store: store, message: message)
+                case .forward:
+                    ForwardMessagesSheet(store: store)
                 }
             }
             .platformSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 460, idealHeight: 560)
@@ -393,12 +208,12 @@ struct ConversationDetailView: View {
         .task(id: store.composer.trackedSendIntentID) { await store.composer.observeSendConfirmation() }
         .task(id: store.composer.pendingResourceSendPage) { await store.observeResourceSends() }
         .task(id: store.composer.observesUploads) { await store.composer.observeUploadProgress() }
-        .task { await store.observeReadSync() }
         .task {
             if let resourceLibrary { await store.observeDownloads(in: resourceLibrary.center) }
         }
         .onAppear {
             timelineIsPresented = true
+            store.groupManagement.beginMessageRemovalPage()
             if let target = userContext?.navigation.takeSearchResult(for: store.roomID) {
                 focusMessage(target)
             }
@@ -412,18 +227,17 @@ struct ConversationDetailView: View {
         }
         .onDisappear {
             timelineIsPresented = false
+            store.messageActionNotice = nil
+            store.groupManagement.endMessageRemovalPage()
             store.cancelInitialImagePreviews()
             store.stopReportingVisibleMessages()
             visibleMessage = nil
         }
-        .task { await store.observeMessageMutations() }
-        .task { await store.groupManagement.observeMessageRemoval() }
         .task {
             await store.groupManagement.loadGroupMembers()
             guard !Task.isCancelled else { return }
             await store.groupManagement.loadGroupRolePolicies()
         }
-        .onDisappear { store.groupManagement.endMessageRemovalPage() }
         .task(id: store.groupManagement.messageRemovalProposal?.expires) {
             guard let expires = store.groupManagement.messageRemovalProposal?.expires else { return }
             do { try await Task.sleep(until: expires, clock: .continuous) }
@@ -449,13 +263,12 @@ struct ConversationDetailView: View {
             }
         } message: { confirmation in
             if case .removeMessage = confirmation {
-                Text("此操作将对所有成员移除消息。状态或权限变化时，服务器会拒绝原确认。")
+                Text("移除后，所有群成员都将无法查看这条消息。")
             }
         }
         .task { await store.groupManagement.observeGroupCapabilities() }
         .task { await store.groupManagement.observeMembership() }
         .task { await store.groupManagement.observeMemberAdministration() }
-        .task { await store.observeForwardPlans() }
         .task { await store.liveActivity.observe() }
         .task(id: focusedMessageID) {
             guard let focusedMessageID else { return }
@@ -497,17 +310,6 @@ struct ConversationDetailView: View {
         }
     }
 
-    private func groupCapabilityTitle(_ action:GroupCapabilityAction) -> String {
-        switch action {
-        case .pin: "消息置顶"
-        case .announcement: "群公告"
-        case .rolePermissions: "群权限"
-        case .memberRole: "成员角色"
-        case .transferOwnership: "群主转让"
-        case .dissolve: "解散群聊"
-        }
-    }
-
     private var headerActivityText: String? {
         if !store.liveActivity.typingUserIDs.isEmpty {
             if store.isGroupConversation {
@@ -533,7 +335,7 @@ struct ConversationDetailView: View {
     }
 
     private var readableMessage: VisibleConversationMessage? {
-        guard timelineIsPresented, scenePhase == .active, presentedSheetBinding.wrappedValue == nil,
+        guard timelineIsPresented, scenePhase == .active, presentedDetailSheet == nil,
               activeConfirmation == nil, !isPresentingAttachmentImporter,
               !isPresentingPhotoPicker, !isPresentingCamera, store.coveringMedia.isEmpty else { return nil }
         return visibleMessage
@@ -624,7 +426,7 @@ struct ConversationDetailView: View {
 
     private var floatingComposer: some View {
         VStack(spacing: 0) {
-            if store.initialCatchUpState == .catchingUpInBackground {
+            if store.initialCatchUpState == .catchingUpInBackground, store.timeline.isEmpty, store.composer.pendingResourceSends.isEmpty {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text("正在同步最新消息…")
@@ -715,7 +517,7 @@ struct ConversationDetailView: View {
                     }
                     .accessibilityIdentifier("im.message.action-feedback")
             }
-            if let feedback = store.groupManagement.feedback {
+            if let feedback = store.groupManagement.messageFeedback {
                 Text(feedback)
                     .font(.caption)
                     .foregroundStyle(.secondary)

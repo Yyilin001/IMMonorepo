@@ -238,7 +238,7 @@ actor DurableConversationSendService: DurableConversationSending {
             guard total > 0 else { return }
             uploadProgress = sent / total
             if reportsUpload {
-                status = sent >= total ? "正在确认上传" : "正在上传 \(Int(sent * 100 / total))%"
+                status = sent >= total ? "发送中" : "正在上传 \(Int(sent * 100 / total))%"
             }
         }
     }
@@ -296,9 +296,9 @@ actor DurableConversationSendService: DurableConversationSending {
             } else if intent.isUserPaused {
                 status = "附件准备已暂停，可取消后重新发送"
             } else if intent.isPaused {
-                status = "上传已暂停，可重试"
+                status = "上传已暂停"
             } else if intent.isProcessing {
-                status = "正在安全处理"
+                status = "正在处理附件"
             } else if intent.completed == intent.total {
                 status = "等待发送"
             } else {
@@ -326,14 +326,12 @@ actor DurableConversationSendService: DurableConversationSending {
         for submitted in snapshot.submitted {
             let status = switch submitted.status {
             case .pending: "等待发送"
-            case .waitingForNetwork: "等待网络连接后发送"
-            case .waitingForAuthentication: "等待登录恢复后发送"
-            case .acceptedAwaitingProjection: "服务器已受理，等待消息同步"
-            case .confirmingOutcome: "正在确认原消息的发送结果"
-            case .needsAttention: "原消息结果未知，确认已暂停"
-            case .expiredUnsubmitted: "消息尚未提交，已超过发送确认期限"
-            case .closed: "服务器已确认这条消息未发送"
-            case .rejected: "这条消息未能发送"
+            case .waitingForNetwork: "等待网络连接"
+            case .waitingForAuthentication: "等待登录"
+            case .acceptedAwaitingProjection, .confirmingOutcome: "发送中"
+            case .needsAttention: "发送结果待确认"
+            case .expiredUnsubmitted: "发送超时"
+            case .closed, .rejected: "发送失败"
             }
             let localImages = snapshot.localImages[submitted.id] ?? []
             var jobProgress: [UUID: Double] = [:]

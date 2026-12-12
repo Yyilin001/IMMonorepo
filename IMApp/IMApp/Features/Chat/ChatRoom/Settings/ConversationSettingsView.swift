@@ -35,6 +35,7 @@ struct ConversationSettingsView: View {
     }
 
     var body: some View {
+        @Bindable var group = store.groupManagement
         Form {
             identitySection
             if store.canSearchMessages || resourceLibrary != nil {
@@ -104,6 +105,7 @@ struct ConversationSettingsView: View {
                 }.disabled(isUpdating)
             }
             if store.isGroupConversation { groupSections }
+            ConversationPendingActions(store: store)
             if let feedback = context?.conversations.conversationStateFeedback {
                 Section { Text(feedback).font(.footnote).foregroundStyle(.secondary) }
             }
@@ -115,6 +117,17 @@ struct ConversationSettingsView: View {
         .navigationTitle(store.isGroupConversation ? "群聊设置" : "会话设置")
         .platformInlineNavigationTitle()
         .accessibilityIdentifier("im.chat-settings")
+        .task { await store.observeReadSync() }
+        .task { await store.observeMessageMutations() }
+        .task { await store.observeForwardPlans() }
+        .task { if store.isGroupConversation { await group.observeGroupCapabilities() } }
+        .task { if store.isGroupConversation { await group.observeMembership() } }
+        .task { if store.isGroupConversation { await group.observeMemberAdministration() } }
+        .task { await group.observeMessageRemoval() }
+        .sheet(item: $group.groupCapabilityReconfirmation) { proposal in
+            GroupActionConfirmation(store: group, proposal: proposal)
+                .platformSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 460, idealHeight: 560)
+        }
         .sheet(item: $presentedSheet) { sheet in
             Group {
                 switch sheet {

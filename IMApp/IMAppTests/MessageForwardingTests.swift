@@ -75,7 +75,8 @@ struct MessageForwardingTests {
             store.beginForwardSelection()
             for message in store.messages { store.toggleForwardSelection(for: message) }
             #expect(await store.forwardSelectedMessages(to: self.targets(1)))
-            #expect(store.messageActionFeedback == "转发任务已保存，剩余消息会继续处理。")
+            #expect(store.messageActionFeedback == nil)
+            #expect(store.messageActionNotice?.text == "正在转发，可在会话设置中查看进度。")
             #expect(!store.isSelectingMessagesForForward)
             #expect(store.selectedForwardMessageIDs.isEmpty)
             let work=try #require(try await local.dueOperationWork(now:Date(),kinds:[.forwardMessage]).first)

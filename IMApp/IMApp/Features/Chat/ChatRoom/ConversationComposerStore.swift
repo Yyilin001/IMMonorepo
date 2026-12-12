@@ -121,7 +121,7 @@ final class ConversationComposerStore {
     }
 
     func pendingObservationFailed() {
-        sendFeedback = "发送进度观察已暂停，重新进入会话后可继续查看。"
+        sendFeedback = "暂时无法更新发送进度，请重新进入会话查看。"
     }
 
     func observeResourceSends() async {
@@ -185,7 +185,7 @@ final class ConversationComposerStore {
             return .none
         }
         guard let sender else {
-            sendFeedback = "实时网关尚未可用，无法发送。"
+            sendFeedback = "暂时无法发送消息，请稍后重试。"
             return .none
         }
         let frozenAttachments = attachments.map(\.attachment)
@@ -231,7 +231,7 @@ final class ConversationComposerStore {
             // must not leave its submitted draft available for a second send.
             switch outcome {
             case .accepted:
-                sendFeedback = "已发送，正在同步。"
+                sendFeedback = nil
                 await discardAttachmentsAfterDurableSend()
                 clearDraft(ifUnchangedSince: submittedDraftRevision)
                 mentionHandlesText = ""

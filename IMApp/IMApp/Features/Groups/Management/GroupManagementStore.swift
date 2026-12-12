@@ -27,6 +27,7 @@ final class GroupManagementStore {
     let kind: ConversationKind
     var isGroupConversation: Bool { kind.isGroup }
     private(set) var feedback: String?
+    private(set) var messageFeedback: String?
     @ObservationIgnored private var metadataReadGeneration: UInt64 = 0
 
     private(set) var groupMembers: [GroupMemberItem] = []
@@ -231,8 +232,15 @@ final class GroupManagementStore {
         return GroupPermissionDefaults.allows(role: role, permission: .moderateMessages,
             configured: groupRolePolicies.first(where: { $0.role == role })?.permissions)
     }
+    // 移除确认只在当前聊天页内有效。设置页订阅待处理记录时不能改变确认的有效期。
+    func beginMessageRemovalPage() {
+        guard isGroupConversation, messageModerator != nil, !removalPageActive else { return }
+        removalPageActive = true
+        removalGeneration = UUID()
+    }
     func endMessageRemovalPage() {
         removalPageActive = false; removalGeneration = UUID(); messageRemovalProposal = nil
+        messageFeedback = nil
     }
     func messageRemovalStatus(_ pending: MessageModerationPending) -> String {
         if let receipt = pending.receipt {
@@ -247,25 +255,19 @@ final class GroupManagementStore {
     }
     func observeMessageRemoval() async {
         guard let messageModerator, isGroupConversation else { return }
-        removalPageActive = true
-        removalGeneration = UUID()
-        let generation = removalGeneration
-        defer {
-            if removalGeneration == generation { removalPageActive = false; messageRemovalProposal = nil }
-        }
         do {
             for try await values in await messageModerator.updates() {
                 try Task.checkCancellation()
-                guard removalPageActive, removalGeneration == generation else { return }
                 messageRemovalPending = values.filter { $0.intent.roomID.rawValue == roomID }
             }
         } catch is CancellationError {} catch {
-            if removalPageActive, removalGeneration == generation { feedback = "移除状态暂不可读，原操作仍保留。" }
+            if !Task.isCancelled { feedback = "移除状态暂不可读，原操作仍保留。" }
         }
     }
     func prepareMessageRemoval(_ message: ConversationMessageItem) async {
         guard removalPageActive, !removalIsPreparing, !removalIsSaving, canManageMessages, !message.isWithdrawn, let messageModerator,
               let room = try? RoomID(roomID), let id = try? MessageID(message.id) else { return }
+        messageFeedback = nil
         removalIsPreparing = true
         defer { removalIsPreparing = false }
         messageRemovalProposal = nil
@@ -279,14 +281,14 @@ final class GroupManagementStore {
             messageRemovalProposal = .init(id: UUID(), baseline: baseline, generation: generation, expires: expires, confirmedUntil: end,
                 policies: groupRolePolicies, membershipRevision: groupMemberRevision)
         } catch is CancellationError {} catch {
-            if removalPageActive, removalGeneration == generation { feedback = "无法读取当前消息管理基线。" }
+            if removalPageActive, removalGeneration == generation { messageFeedback = "暂时无法移除消息，请稍后重试。" }
         }
     }
     func confirmMessageRemoval(_ proposal: MessageRemovalProposal) async {
         guard let messageModerator, !removalIsSaving, consumedRemovalProposalID != proposal.id else { return }
         guard removalPageActive, removalGeneration == proposal.generation, canManageMessages, proposal.expires > .now,
               proposal.policies == groupRolePolicies, proposal.membershipRevision == groupMemberRevision else {
-            if removalPageActive { feedback = "确认已过期或权限变化，请重新读取消息状态。" }; return
+            if removalPageActive { messageFeedback = "确认已过期或权限已变化，请重试。" }; return
         }
         consumedRemovalProposalID = proposal.id
         removalIsSaving = true
@@ -297,17 +299,16 @@ final class GroupManagementStore {
             _ = try await messageModerator.enqueue(baseline: proposal.baseline,
                 reason: .init("moderation_removal"), confirmedUntil: proposal.confirmedUntil)
             guard !Task.isCancelled, removalPageActive, removalGeneration == generation else { return }
-            feedback = "管理移除已保存，正在核对原操作。"
+            messageFeedback = nil
         } catch is CancellationError {} catch {
-            if removalPageActive, removalGeneration == generation { feedback = "无法保存管理移除确认。" }
+            if removalPageActive, removalGeneration == generation { messageFeedback = "无法移除消息，请重试。" }
         }
     }
     func resumeMessageRemoval(_ id: UUID) async {
         guard let messageModerator, messageRemovalPending.contains(where: { $0.work.id == id && $0.work.scheduling == .needsAttention }) else { return }
-        let generation = removalGeneration
         do { try await messageModerator.resume(id: id) }
         catch is CancellationError {} catch {
-            if removalPageActive, removalGeneration == generation { feedback = "暂时无法继续核对原移除操作。" }
+            if !Task.isCancelled { feedback = "暂时无法继续核对原移除操作。" }
         }
     }
 
@@ -315,20 +316,21 @@ final class GroupManagementStore {
     func pinInGroup(_ message: ConversationMessageItem) async {
         guard isGroupConversation,!message.isWithdrawn,messageActions.begin(message.id) else { return }
         defer { messageActions.finish(message.id) }
-        guard let groupMessagePinner else { feedback="置顶消息暂不可用。";return }
+        messageFeedback = nil
+        guard let groupMessagePinner else { messageFeedback = "置顶消息暂不可用。"; return }
         do {
             let baseline=try await groupMessagePinner.pinBaseline(roomID:roomID,messageID:message.id)
             try Task.checkCancellation()
             pendingPinBaseline=baseline
-        } catch is CancellationError {} catch { feedback="无法读取最新置顶状态，请稍后重试。" }
+        } catch is CancellationError {} catch { messageFeedback = "无法读取最新置顶状态，请稍后重试。" }
     }
     func confirmPinInGroup(_ baseline:PinnedMessageBaseline) async {
         guard let groupMessagePinner else { return }
         pendingPinBaseline=nil
         do {
             _ = try await groupMessagePinner.setPinned(roomID:roomID,messageID:baseline.messageID.rawValue,isPinned:!baseline.isPinned,expectedRoomSequence:baseline.roomSequence)
-            feedback="置顶确认已保存；两分钟内核对，状态变化或超时需重新确认。"
-        } catch is CancellationError {} catch { feedback="无法保存置顶确认。" }
+            messageFeedback = nil
+        } catch is CancellationError {} catch { messageFeedback = "无法更新置顶状态，请重试。" }
     }
 
     func saveGroupAnnouncement(_ body: String) async -> Bool {

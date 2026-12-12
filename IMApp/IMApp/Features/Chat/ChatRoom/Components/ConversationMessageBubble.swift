@@ -12,6 +12,7 @@ struct ConversationMessageBubble: View {
     let beginEditing: () -> Void
     let showReadReceipts: () -> Void
     let beginForward: () -> Void
+    @State private var originalToShare: MediaReference?
 
     private var textOnly: Bool {
         !message.text.isEmpty && message.replyTo == nil && message.mentions.isEmpty &&
@@ -84,6 +85,7 @@ struct ConversationMessageBubble: View {
                         ? attachmentSummary + ", " + message.createdAt.formatted(.dateTime.hour().minute())
                         : attachmentSummary)
                     .accessibilityIdentifier("im.message.attachments.\(message.id)")
+                    .modifier(MessageOriginalSharePresenter(store: store, message: message, selection: $originalToShare))
                 }
             }
             .modifier(MessageBubbleSurface(isOutgoing: message.isOutgoing, isWithdrawn: message.isWithdrawn, hasPaddedText: textOnly))
@@ -117,6 +119,13 @@ struct ConversationMessageBubble: View {
         if !message.isWithdrawn {
             Button("转发", systemImage: "arrowshape.turn.up.right") { beginForward() }
                 .accessibilityIdentifier("im.message.forward.\(message.id)")
+            if !message.media.isEmpty {
+                MessageOriginalShareActions(
+                    message: message,
+                    nodes: message.media.map { store.mediaStateNode(for: $0.mediaID) },
+                    selection: $originalToShare
+                )
+            }
         }
         if store.canEditMessage(message) {
             Button("编辑", systemImage: "pencil") { beginEditing() }
@@ -169,6 +178,33 @@ struct ConversationMessageBubble: View {
         case (true, 0): return "提及所有人"
         case (true, _): return "提及所有人及 \(userCount) 位成员"
         case (false, _): return "提及 \(userCount) 位成员"
+        }
+    }
+}
+
+/// 节点池使用弱引用，菜单和气泡需要持有同一组节点以跟随下载状态更新。
+private struct MessageOriginalShareActions: View {
+    let message: ConversationMessageItem
+    let nodes: [MediaStateNode]
+    @Binding var selection: MediaReference?
+
+    var body: some View {
+        let originals = message.media.enumerated().filter { index, _ in
+            if case .downloaded = nodes[index].downloadState { return true }
+            return false
+        }
+        if message.media.count == 1, let original = originals.first {
+            Button("分享原件", systemImage: "square.and.arrow.up") { selection = original.element }
+                .accessibilityIdentifier("im.message.share.\(message.id)")
+        } else if !originals.isEmpty {
+            Menu("分享原件", systemImage: "square.and.arrow.up") {
+                ForEach(originals, id: \.element.mediaID) { index, media in
+                    let name = message.presentation(for: media).resourceDescriptor?.displayName.value ?? "附件"
+                    Button("\(index + 1). \(name)") { selection = media }
+                        .accessibilityIdentifier("im.message.share.\(message.id).\(index)")
+                }
+            }
+            .accessibilityIdentifier("im.message.share.\(message.id)")
         }
     }
 }

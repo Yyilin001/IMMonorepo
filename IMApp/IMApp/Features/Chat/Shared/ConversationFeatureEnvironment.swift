@@ -203,7 +203,7 @@ struct ConversationDetailContext {
     let roomID: String
     let title: String
     let kind: ConversationKind
-    let forwardTargets: [ConversationForwardTarget]
+    let makeForwardTargets: @MainActor () -> [ConversationForwardTarget]
     let initialDraft: String?
     let initialMentionHandles: String?
 
@@ -211,7 +211,7 @@ struct ConversationDetailContext {
         roomID: String,
         title: String = "会话",
         kind: ConversationKind,
-        forwardTargets: [ConversationForwardTarget] = [],
+        makeForwardTargets: @escaping @MainActor () -> [ConversationForwardTarget] = { [] },
         initialDraft: String? = nil,
         initialMentionHandles: String? = nil,
         presentationKey: ProfileViewLookupKey? = nil
@@ -220,7 +220,7 @@ struct ConversationDetailContext {
         self.roomID = roomID
         self.title = title
         self.kind = kind
-        self.forwardTargets = forwardTargets
+        self.makeForwardTargets = makeForwardTargets
         self.initialDraft = initialDraft
         self.initialMentionHandles = initialMentionHandles
     }

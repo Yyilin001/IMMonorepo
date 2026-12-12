@@ -1619,7 +1619,7 @@ struct ConversationStoreTests {
             .init(text: "请关注", roomID: "room-group", mentions: expectedMentions)
         ])
         #expect(store.composer.mentionHandlesText.isEmpty)
-        #expect(store.composer.sendFeedback == "已发送，正在同步。")
+        #expect(store.composer.sendFeedback == nil)
     }
 
     @Test func groupMessageSendsEveryoneMentionWhenTheIdentityDirectoryIsUnavailable() async {
@@ -1641,7 +1641,7 @@ struct ConversationStoreTests {
             .init(text: "全体注意", roomID: "room-group", mentions: [.everyone])
         ])
         #expect(store.composer.mentionHandlesText.isEmpty)
-        #expect(store.composer.sendFeedback == "已发送，正在同步。")
+        #expect(store.composer.sendFeedback == nil)
     }
 
     @Test func groupMessageDoesNotSendDuplicateMentionTargets() async {
@@ -1840,7 +1840,7 @@ struct ConversationStoreTests {
 
         #expect(await withdrawer.requests() == [.init(messageID: "message-a", roomID: "room-a", expectedMessageRevision: 4)])
         #expect(await source.messageRequestCount() == 1)
-        #expect(store.messageActionFeedback == "撤回已提交，正在同步。")
+        #expect(store.messageActionFeedback == nil)
     }
 
     @Test func messageWithdrawalAllowsOnlyOneInFlightActionPerMessage() async throws {
@@ -1932,7 +1932,7 @@ struct ConversationStoreTests {
         #expect(shouldDismissEditor)
         #expect(await editor.requests() == [.init(messageID: "message-a", roomID: "room-a", expectedMessageRevision: 5, text: "新文本")])
         #expect(await source.messageRequestCount() == 1)
-        #expect(store.messageActionFeedback == "编辑已提交，正在同步。")
+        #expect(store.messageActionFeedback == nil)
     }
 
     @Test func oversizedMessageEditKeepsEditorOpenBeforeEnqueue() async {
@@ -1957,7 +1957,7 @@ struct ConversationStoreTests {
 
         #expect(!shouldDismissEditor)
         #expect(await editor.requests().count == 1)
-        #expect(store.messageActionFeedback == "编辑被拒绝（REVISION_CONFLICT），请刷新后重试。")
+        #expect(store.messageActionFeedback == "这条消息已更新，请查看最新内容后再编辑。")
     }
 
     @Test func messageMutationUnknownKeepsSavedDraftAndRequiresExplicitContinuation() async throws {
@@ -3930,7 +3930,7 @@ private func makeConversationDetailStore(
             roomID: roomID,
             title: title,
             kind: kind,
-            forwardTargets: forwardTargets,
+            makeForwardTargets: { forwardTargets },
             initialDraft: initialDraft,
             initialMentionHandles: initialMentionHandles
         )
@@ -5799,16 +5799,26 @@ extension ConversationStoreTests {
         let baseline = try MessageModerationBaseline(roomID: f.room, messageID: .init(uuid: UUID()), messageRevision: 1, membershipRevision: 1, isRedacted: false)
         let id = try await service.enqueue(baseline: baseline, reason: .init("moderation_removal"))
         let detail = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: []), sender: nil, messageModerator: service, userID: f.account.rawValue, roomID: f.room.rawValue, kind: .group)
+        detail.groupManagement.beginMessageRemovalPage()
         let observer = Task { await detail.groupManagement.observeMessageRemoval() }
+        defer { observer.cancel() }
         let deadline = ContinuousClock.now + .seconds(3)
         while detail.groupManagement.messageRemovalPending.isEmpty { try #require(ContinuousClock.now < deadline); await Task.yield() }
         #expect(detail.groupManagement.messageRemovalPending.first?.work.id == id)
         #expect(!detail.groupManagement.canManageMessages)
         detail.groupManagement.endMessageRemovalPage()
+        // 返回设置页后，聊天页失效的确认不影响设置页接收待处理记录。
+        let second = try MessageModerationBaseline(roomID: f.room, messageID: .init(uuid: UUID()), messageRevision: 1, membershipRevision: 1, isRedacted: false)
+        let secondID = try await service.enqueue(baseline: second, reason: .init("moderation_removal"))
+        while !detail.groupManagement.messageRemovalPending.contains(where: { $0.work.id == secondID }) {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
         let proposal = GroupManagementStore.MessageRemovalProposal(id: UUID(), baseline: baseline, generation: UUID(), expires: .now + .seconds(120), confirmedUntil: Date().addingTimeInterval(120), policies: [], membershipRevision: 1)
         await detail.groupManagement.confirmMessageRemoval(proposal)
         await detail.groupManagement.confirmMessageRemoval(proposal)
         #expect(detail.groupManagement.feedback == nil)
+        #expect(detail.groupManagement.messageFeedback == nil)
         observer.cancel(); await observer.value
         #expect(try await f.store.messageModerationPending(id: id).intent.messageID == baseline.messageID)
         #expect(await remote.calls == 0)
@@ -5940,4 +5950,122 @@ private struct GroupLifecycleNoNetworkClient: GroupCapabilityOperationClient {
     func admit(_ intent: GroupCapabilityIntent) async throws -> GroupCapabilityAdmissionResult { throw CancellationError() }
     func submit(_ command: GroupCapabilityCommand) async throws -> GroupCapabilityRecoveryResult { throw CancellationError() }
     func recover(_ command: GroupCapabilityCommand, action: OperationRecoveryRequest.Action) async throws -> GroupCapabilityRecoveryResult { throw CancellationError() }
+}
+
+extension ConversationStoreTests {
+    @Test("从会话列表推入群聊时，转场开始就有群名和设置按钮")
+    func conversationHeaderIsReadyWhenPushBegins() async throws {
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let rooms = ["周末出游", "读书会"].map {
+            ConversationListItem(id: RoomID(uuid: UUID()).rawValue, title: $0,
+                                 preview: "", lastActivity: .now, isOutgoing: false, kind: .group)
+        }
+        let source = SequencedConversationDataSource()
+        let list = makeConversationListStore(dataSource: source, userID: UserID(uuid: UUID()).rawValue)
+        let load = Task { await list.refresh() }
+        await source.waitUntilSummaryRequestCount(1)
+        await source.completeSummaryRequest(at: 0, with: rooms)
+        await load.value
+
+        let navigation = RootNavigationStore()
+        let presentation = ConversationSnapshotPresentation()
+        let probe = ConversationPushProbe.Controller()
+        let host = UIHostingController(rootView: NavigationStack(path: navigation.pathBinding) {
+            ConversationSnapshotList(store: list, query: "", navigation: navigation, presentation: presentation)
+                .background(ConversationPushProbe(controller: probe))
+                .navigationTitle("消息")
+                .conversationDestinations(.init(conversationStore: list, groupInvitationStore: nil, navigation: navigation))
+        })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            Task { for index in rooms.indices { await source.completeMessageRequest(at: index, with: []) } }
+        }
+        func waitUntil(_ stage: String, _ condition: @MainActor () async -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !(await condition()) {
+                try #require(ContinuousClock.now < deadline, "等待\(stage)")
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        for (index, room) in rooms.enumerated() {
+            try await waitUntil("会话列表展示") { probe.visible && presentation.snapshot.rows.count == rooms.count }
+            probe.header = nil
+            let roomID = try RoomID(room.id)
+            list.prefetchRoomOnEntry(roomID: room.id)
+            withAnimation { navigation.pushConversation(.init(roomID: roomID)) }
+            try await waitUntil("捕获转场开始时的导航栏") { probe.header != nil }
+            let header = try #require(probe.header)
+            #expect(header.title == room.title)
+            #expect(header.hasPrincipal)
+            #expect(header.hasTools)
+            try await waitUntil("消息读取仍阻塞时完成推入") {
+                guard probe.navigationController?.transitionCoordinator == nil else { return false }
+                return await source.hasPendingMessageRequest(at: index)
+            }
+            await source.completeMessageRequest(at: index, with: [])
+            withAnimation { navigation.popLast() }
+        }
+        try await waitUntil("回到会话列表") { probe.visible }
+    }
+
+    @Test("进入会话时不枚举转发目标，打开选择器后复用同一份结果")
+    func forwardTargetsAreBuiltOnFirstUse() {
+        var reads = 0
+        let store = ConversationDetailStore(
+            environment: .init(userID: UserID(uuid: UUID()).rawValue,
+                               projections: .init(dataSource: ConversationDataSourceFake(summaries: [], messages: []))),
+            context: .init(roomID: RoomID(uuid: UUID()).rawValue, kind: .group, makeForwardTargets: {
+                reads += 1
+                return []
+            }))
+        #expect(reads == 0)
+        #expect(store.forwardTargets.isEmpty)
+        #expect(store.forwardTargets.isEmpty)
+        #expect(reads == 1)
+    }
+}
+
+private extension SequencedConversationDataSource {
+    func hasPendingMessageRequest(at index: Int) -> Bool {
+        messageContinuations.indices.contains(index) && messageContinuations[index] != nil
+    }
+}
+
+/// 在源页面记录推入动画开始时的值，避免后续 SwiftUI 更新补上工具栏后误通过。
+private struct ConversationPushProbe: UIViewControllerRepresentable {
+    let controller: Controller
+    func makeUIViewController(context: Context) -> Controller { controller }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        var visible = false
+        var header: (title: String?, hasPrincipal: Bool, hasTools: Bool)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            visible = true
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            visible = false
+            transitionCoordinator?.animate(alongsideTransition: { [weak self] context in
+                guard let item = context.viewController(forKey: .to)?.navigationItem else { return }
+                self?.header = (
+                    item.title,
+                    item.titleView != nil || !item.centerItemGroups.isEmpty,
+                    item.rightBarButtonItem != nil || !item.trailingItemGroups.isEmpty
+                )
+            }, completion: nil)
+        }
+    }
 }

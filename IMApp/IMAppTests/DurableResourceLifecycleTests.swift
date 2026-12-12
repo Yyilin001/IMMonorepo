@@ -11,6 +11,17 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite("Durable account resource closure", .timeLimit(.minutes(1)))
 struct DurableResourceLifecycleTests {
+    @Test func messageBubblesSeparatePendingConfirmationFromResend() {
+        let statuses: [SubmittedSendIntent.Status] = [.acceptedAwaitingProjection, .confirmingOutcome, .needsAttention, .closed, .rejected]
+        let submitted = statuses.map { SubmittedSendIntent(id: UUID(), createdAt: .now, text: "消息", status: $0) }
+        let snapshot = PendingResourceSendSnapshot(preparing: [], submitted: submitted, hasNext: false, localImages: [:])
+        let items = DurableConversationSendService.present(snapshot, recoveryError: nil).items
+
+        #expect(items.map(\.status) == ["发送中", "发送中", "发送结果待确认", "发送失败", "发送失败"])
+        #expect(items.filter(\.canRetry).map(\.retryTitle) == ["继续确认", "重新发送", "重新发送"])
+        #expect(items.filter(\.canCancel).map(\.id) == submitted.suffix(2).map(\.id))
+    }
+
     @Test(arguments: [false, true])
     func interruptedCopyQueriesItsOriginalResultBeforeCreatingAnImport(serverAlreadyCopied: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "room-copy-recovery-\(UUID())")

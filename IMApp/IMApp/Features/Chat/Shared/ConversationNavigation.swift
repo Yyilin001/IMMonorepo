@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import IMClientKit
 import IMCore
@@ -20,48 +21,53 @@ struct ConversationNavigationDependencies {
 struct HostedConversationDetailView: View {
     let dependencies: ConversationNavigationDependencies
     let route: ConversationRoute
-    @State private var activeVisibility: (roomID: RoomID, token: UUID)?
-    @State private var store: ConversationDetailStore?
 
     var body: some View {
-        Group {
-            if let store {
-                ConversationDetailView(
-                    store: store,
-                    initiallyFocusedMessageID: route.messageID?.rawValue)
-                    .id(store.roomID)
-            } else {
-                ProgressView("正在加载消息…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .pageSurface()
-            }
+        ConversationRoomPage(dependencies: dependencies, route: route)
+            .id(route.roomID)
+    }
+}
+
+private struct ConversationRoomPage: View {
+    // StateObject 的延迟初始化让每个导航实例只创建一次详情，首轮布局就有标题和工具栏。
+    @MainActor private final class Owner: ObservableObject {
+        let store: ConversationDetailStore
+
+        init(_ dependencies: ConversationNavigationDependencies, roomID: String) {
+            let fixture = dependencies.fixtureRoomID == roomID
+            store = dependencies.conversationStore.detailStore(
+                for: roomID,
+                initialDraft: fixture ? dependencies.fixtureInitialMessage : nil,
+                initialMentionHandles: fixture ? dependencies.fixtureInitialMentionHandles : nil
+            )
         }
-        .task(id: route.roomID) {
-            if let previous = activeVisibility, previous.roomID != route.roomID {
-                dependencies.conversationStore.cancelEntryImages(in: previous.roomID)
-                dependencies.onConversationDisappear?(previous.token)
-                activeVisibility = nil
-            }
-            if activeVisibility == nil {
+    }
+
+    let dependencies: ConversationNavigationDependencies
+    let route: ConversationRoute
+    @StateObject private var owner: Owner
+    @State private var activeVisibility: UUID?
+
+    init(dependencies: ConversationNavigationDependencies, route: ConversationRoute) {
+        self.dependencies = dependencies
+        self.route = route
+        _owner = StateObject(wrappedValue: Owner(dependencies, roomID: route.roomID.rawValue))
+    }
+
+    var body: some View {
+        ConversationDetailView(store: owner.store, initiallyFocusedMessageID: route.messageID?.rawValue)
+            .onAppear {
+                guard activeVisibility == nil else { return }
                 let token = UUID()
-                activeVisibility = (route.roomID, token)
+                activeVisibility = token
                 dependencies.onConversationAppear?(route.roomID, token)
             }
-            if store?.roomID != route.roomID.rawValue {
-                store = dependencies.conversationStore.detailStore(
-                    for: route.roomID.rawValue,
-                    initialDraft: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMessage : nil,
-                    initialMentionHandles: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMentionHandles : nil
-                )
-            }
-        }
-        .onDisappear {
-            if let active = activeVisibility {
-                dependencies.conversationStore.cancelEntryImages(in: active.roomID)
-                dependencies.onConversationDisappear?(active.token)
+            .onDisappear {
+                guard let token = activeVisibility else { return }
+                dependencies.conversationStore.cancelEntryImages(in: route.roomID)
                 activeVisibility = nil
+                dependencies.onConversationDisappear?(token)
             }
-        }
     }
 }
 

@@ -2,14 +2,20 @@
 import SwiftUI
 import UIKit
 
-/// 保持系统搜索框在当前列表内，两个标签页不共享导航栏的搜索状态。
+/// 使用独立于导航栏的系统搜索框，避免多个标签页共享搜索状态。
 struct SystemListSearchBar: UIViewRepresentable {
+    enum Mode {
+        case pullToSearch
+        case persistent(isEditing: Binding<Bool>)
+    }
+
     @Binding var text: String
     let prompt: String
     let identifier: String
+    let mode: Mode
 
     final class SearchBar: UISearchBar {
-        private var wantsInitialFocus = true
+        fileprivate var wantsInitialFocus = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -21,10 +27,11 @@ struct SystemListSearchBar: UIViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, mode: mode) }
 
     func makeUIView(context: Context) -> SearchBar {
         let bar = SearchBar()
+        if case .pullToSearch = mode { bar.wantsInitialFocus = true }
         bar.searchBarStyle = .minimal
         bar.autocapitalizationType = .none
         bar.autocorrectionType = .no
@@ -35,6 +42,7 @@ struct SystemListSearchBar: UIViewRepresentable {
 
     func updateUIView(_ bar: SearchBar, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.mode = mode
         if bar.searchTextField.accessibilityIdentifier != identifier {
             bar.searchTextField.accessibilityIdentifier = identifier
         }
@@ -51,8 +59,20 @@ struct SystemListSearchBar: UIViewRepresentable {
 
     final class Coordinator: NSObject, UISearchBarDelegate {
         var text: Binding<String>
+        var mode: Mode
 
-        init(text: Binding<String>) { self.text = text }
+        init(text: Binding<String>, mode: Mode) {
+            self.text = text
+            self.mode = mode
+        }
+
+        func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+            if case .persistent(let isEditing) = mode { isEditing.wrappedValue = true }
+        }
+
+        func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
+            if case .persistent(let isEditing) = mode { isEditing.wrappedValue = false }
+        }
 
         func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
             // 中文输入法选词前不发起搜索，也不把旧关键词写回组合中的输入框。

@@ -14,7 +14,7 @@ struct PullSearchUITestView: View {
         let source = SearchDirectory(count: fixture == .populated ? 32 : 0)
         let user = UserID(uuid: UUID())
         _conversations = State(initialValue: ConversationListStore(environment: .init(
-            userID: user.rawValue, projections: .init(dataSource: source)
+            userID: user.rawValue, projections: .init(dataSource: source, messageSearcher: source)
         )))
         _contacts = State(initialValue: ContactsStore(
             dataSource: source, identityResolver: source, socialOperations: source,
@@ -34,13 +34,15 @@ struct PullSearchUITestView: View {
             }
             .navigationTitle(navigation.selectedTab == .conversations ? "消息" : "联系人")
             .platformInlineNavigationTitle()
+            .conversationDestinations(.init(conversationStore: conversations, groupInvitationStore: nil, navigation: navigation))
         }
+        .environment(\.userInteractionContext, .init(contacts: contacts, conversations: conversations, navigation: navigation))
         .task { await contacts.loadInitialLocalContent() }
     }
 }
 
 private struct SearchDirectory: ConversationDataSource, ContactsReading, PublicIdentityPresentationResolving,
-    SocialOperationManaging, DirectConversationOpening {
+    SocialOperationManaging, DirectConversationOpening, ConversationMessageSearching, GroupAnnouncementReading {
     let count: Int
 
     func conversationSummaryPage(for userID: String, isArchived: Bool, before cursor: ClientConversationListCursor?,
@@ -53,7 +55,17 @@ private struct SearchDirectory: ConversationDataSource, ContactsReading, PublicI
         return .init(items: items, nextCursor: nil)
     }
     func timelinePage(in roomID: String, for userID: String, before cursor: ConversationTimelineCursor?,
-                      limit: Int) async throws -> ConversationTimelinePage { .init(items: [], olderCursor: nil) }
+                      limit: Int) async throws -> ConversationTimelinePage {
+        let message = ConversationMessageItem(id: "weekend", revision: 1, text: "周末见",
+            createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        return .init(items: [.message(message, timelineSequence: 1)], olderCursor: nil)
+    }
+    func groupAnnouncement(in roomID: String) async throws -> ClientGroupAnnouncement? {
+        try .init(roomID: RoomID(roomID), body: "周六下午两点读书会", revision: 1, updatedAt: .now)
+    }
+    func searchMessages(_ request: MessageSearchRequest) async throws -> MessageSearchPage {
+        .init(hits: [], nextCursor: nil)
+    }
     func timelineWindow(in roomID: String, for userID: String, around messageID: String,
                         before: Int, after: Int) async throws -> ConversationTimelineLocation { .unavailable }
     func directory() async throws -> [ContactProjection] {

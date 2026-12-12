@@ -759,16 +759,19 @@ final class ConversationListStore {
         let item = collection.item(for: roomID)
         let title = explicitRoomTitles[roomID] ?? item?.title ?? "会话"
         let kind = explicitRoomKinds[roomID] ?? item?.kind ?? .unknown
-        let forwardTargets = collection
-            .filter { $0.id != roomID }
-            .map { ConversationForwardTarget(roomID: $0.id, label: .init(item: $0)) }
         return .init(
             environment: environment,
             context: .init(
                 roomID: roomID,
                 title: title,
                 kind: kind,
-                forwardTargets: forwardTargets,
+                makeForwardTargets: { [weak self] in
+                    guard let self else { return [] }
+                    return self.collection.compactMap { item in
+                        guard item.id != roomID else { return nil }
+                        return ConversationForwardTarget(roomID: item.id, label: .init(item: item))
+                    }
+                },
                 initialDraft: initialDraft,
                 initialMentionHandles: initialMentionHandles,
                 presentationKey: explicitDirectPresentationKeys[roomID] ?? item?.presentationKey
