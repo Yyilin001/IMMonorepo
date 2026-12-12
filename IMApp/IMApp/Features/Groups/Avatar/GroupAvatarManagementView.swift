@@ -53,7 +53,6 @@ struct GroupAvatarManagementView: View {
                 }
             }
             .groupedPageSurface()
-            .refreshable { store.refresh() }
             .navigationTitle("群头像")
             .platformInlineNavigationTitle()
             .toolbar {

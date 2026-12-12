@@ -49,14 +49,36 @@ final class ConversationListStore {
 
     /// Owned by the signed-in root, including when a detail page or the hidden list is open.
     /// A missing account snapshot must not clear a badge that APNs just delivered.
-    func observeUnreadBadge(update: @MainActor @Sendable (Int) async -> Void) async {
+    func observeUnreadBadge(update: @MainActor @Sendable @escaping (Int) async -> Void) async {
         guard let reader = dataSource as? any AccountUnreadBadgeReading else { return }
+        unreadBadgeUpdateHandler = update
+        defer { unreadBadgeUpdateHandler = nil }
         func refreshBadge() async {
             guard !Task.isCancelled,
                   let count = try? await reader.accountUnreadBadgeCount(for: userID),
                   !Task.isCancelled else { return }
-            unmutedUnreadBadgeCount = count
-            await update(count)
+            let zeroed = locallyZeroedRoomIDs
+            var snapshotUnmutedByRoom: [String: UInt64] = [:]
+            if !zeroed.isEmpty, let incremental = dataSource as? any IncrementalConversationReading,
+               let activeItems = try? await incremental.conversationSummaries(for: userID, roomIDs: zeroed, isArchived: false) {
+                guard !Task.isCancelled else { return }
+                let now = Date()
+                for item in activeItems {
+                    if let unread = item.unreadCount, unread > 0,
+                       !item.isArchived, (item.muteUntil.map { $0 <= now } ?? true) {
+                        snapshotUnmutedByRoom[item.id] = unread
+                    }
+                }
+            }
+            for (roomID, entry) in rawUnreadByRoom where snapshotUnmutedByRoom[roomID] == nil && !zeroed.contains(roomID) {
+                if entry.isUnmutedActive {
+                    snapshotUnmutedByRoom[roomID] = entry.count
+                }
+            }
+            authoritativeBadgeSnapshot = (count, snapshotUnmutedByRoom)
+            let effective = effectiveUnreadBadgeCount(from: (count, snapshotUnmutedByRoom))
+            unmutedUnreadBadgeCount = effective
+            await update(effective)
         }
         guard let projectionChangeNotifier else {
             await refreshBadge()
@@ -76,6 +98,126 @@ final class ConversationListStore {
     @ObservationIgnored private var entryImageTask: (roomID: RoomID, task: Task<Void, Never>)?
     @ObservationIgnored private var lastPrioritizedRoomIDs: [RoomID] = []
     @ObservationIgnored private var prioritizeRoomsTask: Task<Void, Never>?
+    @ObservationIgnored private var activeConversationTokens: [UUID: String] = [:]
+    @ObservationIgnored private var pendingLocalClearRoomID: String?
+    @ObservationIgnored private var isForegroundActive = true
+    @ObservationIgnored private var rawUnreadByRoom: [String: (count: UInt64, isUnmutedActive: Bool)] = [:]
+    @ObservationIgnored private var authoritativeBadgeSnapshot: (total: Int, unmutedByRoom: [String: UInt64])?
+    @ObservationIgnored private var unreadBadgeUpdateHandler: (@MainActor @Sendable (Int) async -> Void)?
+
+    private var locallyZeroedRoomIDs: Set<String> {
+        guard isForegroundActive else { return [] }
+        var rooms = Set(activeConversationTokens.values)
+        if let pendingLocalClearRoomID {
+            rooms.insert(pendingLocalClearRoomID)
+        }
+        return rooms
+    }
+
+    /// 用户点击会话时立即本地清零未读数，消除分栏/切页等待 SQLite 与回执同步的延迟与闪烁。
+    func markConversationSelectedLocally(roomID: String) {
+        pendingLocalClearRoomID = roomID
+        applyLocalUnreadClearImmediately(for: roomID)
+    }
+
+    /// 详情页实际可见后接管该房间的本地未读清零态，直至离开或切到后台。
+    func markActiveConversationVisible(roomID: String, token: UUID) {
+        activeConversationTokens[token] = roomID
+        if pendingLocalClearRoomID == roomID {
+            pendingLocalClearRoomID = nil
+        }
+        applyLocalUnreadClearImmediately(for: roomID)
+    }
+
+    /// 详情页离开后释放活跃态，后续未读状态统一以本地持久化与服务端回执为准。
+    func markActiveConversationDisappeared(token: UUID) {
+        guard let roomID = activeConversationTokens.removeValue(forKey: token) else { return }
+        if pendingLocalClearRoomID == roomID {
+            pendingLocalClearRoomID = nil
+        }
+        recomputeLocalBadgeIfNeeded()
+    }
+
+    func setSceneActive(_ active: Bool) {
+        guard isForegroundActive != active else { return }
+        isForegroundActive = active
+        if active {
+            for roomID in locallyZeroedRoomIDs {
+                applyLocalUnreadClearImmediately(for: roomID)
+            }
+        }
+        recomputeLocalBadgeIfNeeded()
+    }
+
+    private func applyLocalUnreadClearImmediately(for roomID: String) {
+        guard isForegroundActive else { return }
+        if let existing = collection.item(for: roomID), let unread = existing.unreadCount, unread > 0 {
+            let isUnmutedActive = !existing.isArchived && (existing.muteUntil.map { $0 <= .now } ?? true)
+            let previous = rawUnreadByRoom[roomID]?.count ?? 0
+            let effectiveUnread = max(previous, unread)
+            rawUnreadByRoom[roomID] = (effectiveUnread, isUnmutedActive)
+            if isUnmutedActive, var snapshot = authoritativeBadgeSnapshot, snapshot.unmutedByRoom[roomID] == nil {
+                snapshot.unmutedByRoom[roomID] = effectiveUnread
+                authoritativeBadgeSnapshot = snapshot
+            }
+            let cleared = existing.withClearedUnread()
+            collection = collection.replacingItem(cleared)
+            Task { [indexActor] in
+                await indexActor.updateExistingItem(cleared)
+            }
+        }
+        recomputeLocalBadgeIfNeeded()
+    }
+
+    private func recordAuthoritativeUnread(_ items: [ConversationListItem], replaceAll: Bool) {
+        if replaceAll {
+            rawUnreadByRoom.removeAll(keepingCapacity: true)
+        }
+        let now = Date()
+        for item in items {
+            if let unread = item.unreadCount, unread > 0 {
+                let isUnmutedActive = !item.isArchived && (item.muteUntil.map { $0 <= now } ?? true)
+                rawUnreadByRoom[item.id] = (unread, isUnmutedActive)
+            } else {
+                rawUnreadByRoom.removeValue(forKey: item.id)
+                if pendingLocalClearRoomID == item.id && !activeConversationTokens.values.contains(item.id) {
+                    pendingLocalClearRoomID = nil
+                }
+            }
+        }
+    }
+
+    private func applyingLocalUnreadOverrides(_ items: [ConversationListItem]) -> [ConversationListItem] {
+        let zeroed = locallyZeroedRoomIDs
+        guard !zeroed.isEmpty else { return items }
+        return items.map { item in
+            zeroed.contains(item.id) ? item.withClearedUnread() : item
+        }
+    }
+
+    private func effectiveUnreadBadgeCount(from snapshot: (total: Int, unmutedByRoom: [String: UInt64])) -> Int {
+        let zeroed = locallyZeroedRoomIDs
+        guard !zeroed.isEmpty else { return snapshot.total }
+        var deduction: UInt64 = 0
+        for roomID in zeroed {
+            if let snapshotCount = snapshot.unmutedByRoom[roomID] {
+                deduction += snapshotCount
+            }
+        }
+        return max(0, snapshot.total - Int(clamping: deduction))
+    }
+
+    private func recomputeLocalBadgeIfNeeded() {
+        guard let snapshot = authoritativeBadgeSnapshot else { return }
+        let effective = effectiveUnreadBadgeCount(from: snapshot)
+        guard effective != unmutedUnreadBadgeCount else { return }
+        unmutedUnreadBadgeCount = effective
+        if let update = unreadBadgeUpdateHandler {
+            Task { @MainActor in
+                await update(effective)
+            }
+        }
+    }
 
     /// 点击会话时并行预读本机图片和第一页未读事件。定位搜索结果时跳过无关的尾页。
     ///
@@ -504,10 +646,13 @@ final class ConversationListStore {
             let refreshed = try await dataSource.allConversationSummaries(for: userID, isArchived: archived)
             try Task.checkCancellation()
             guard generation == refreshGeneration, archived == isShowingArchived else { return }
-            let updated = await indexActor.replaceAll(refreshed, expectedArchived: archived)
+            recordAuthoritativeUnread(refreshed, replaceAll: true)
+            let displayed = applyingLocalUnreadOverrides(refreshed)
+            let updated = await indexActor.replaceAll(displayed, expectedArchived: archived)
             try Task.checkCancellation()
             guard generation == refreshGeneration, archived == isShowingArchived else { return }
             collection = updated
+            recomputeLocalBadgeIfNeeded()
             ProjectionVisibilityScope.conversationCommit?.didPublishSnapshot()
             state = .loaded
             await restoreDurableGroupCreationStatusIfNeeded()
@@ -546,9 +691,15 @@ final class ConversationListStore {
             )
             try Task.checkCancellation()
             guard generation == refreshGeneration, archived == isShowingArchived else { return }
+            let fetchedIDs = Set(fetched.map(\.id))
+            for missingID in roomIDs where !fetchedIDs.contains(missingID) {
+                rawUnreadByRoom.removeValue(forKey: missingID)
+            }
+            recordAuthoritativeUnread(fetched, replaceAll: false)
+            let displayed = applyingLocalUnreadOverrides(fetched)
             let (_, updated) = await indexActor.applyDelta(
                 requestedRoomIDs: roomIDs,
-                fetched: fetched,
+                fetched: displayed,
                 expectedArchived: archived
             )
             try Task.checkCancellation()
@@ -556,6 +707,7 @@ final class ConversationListStore {
             if let updated {
                 collection = updated
             }
+            recomputeLocalBadgeIfNeeded()
             ProjectionVisibilityScope.conversationCommit?.didPublishSnapshot()
             await restoreDurableGroupCreationStatusIfNeeded()
         } catch is CancellationError { return }
@@ -650,6 +802,28 @@ final class ConversationListStore {
         } catch {
             await exported.release()
             throw error
+        }
+    }
+
+    /// 读取收藏图片/动图附件的缩略图（优先命中缓存，自动降采样解码并释放文件租约）。
+    func favoriteImageThumbnail(
+        _ attachment: FavoriteAttachment,
+        in favoriteID: UUID,
+        maximumPixelSize: Int = 240
+    ) async -> PlatformImage? {
+        let kind = MediaPresentation.kind(forContentType: attachment.contentType)
+        guard kind == .image || kind == .animatedImage,
+              let downloader = environment.media.downloader,
+              let thumbnails = environment.media.thumbnails else { return nil }
+        do {
+            let file = try await downloader.downloadFavorite(.init(mediaID: attachment.mediaID), favoriteID: favoriteID)
+            try Task.checkCancellation()
+            let lease = try await file.borrowFile()
+            defer { Task { await lease.release() } }
+            guard !Task.isCancelled else { return nil }
+            return await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: maximumPixelSize)?.image
+        } catch {
+            return nil
         }
     }
 

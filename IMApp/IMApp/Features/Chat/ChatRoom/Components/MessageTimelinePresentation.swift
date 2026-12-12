@@ -144,6 +144,25 @@ struct MessageBubbleSurface: ViewModifier {
     }
 }
 
+struct OptionalMessageBubbleSurface: ViewModifier {
+    let enabled: Bool
+    let isOutgoing: Bool
+    var isWithdrawn = false
+    var hasPaddedText = false
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.modifier(MessageBubbleSurface(
+                isOutgoing: isOutgoing,
+                isWithdrawn: isWithdrawn,
+                hasPaddedText: hasPaddedText
+            ))
+        } else {
+            content
+        }
+    }
+}
+
 struct PendingMessageRow: View {
     let pending: DurableConversationSendService.Pending
     var avatarKey: ProfileViewLookupKey? = nil
@@ -152,11 +171,24 @@ struct PendingMessageRow: View {
     var rememberImage: (@MainActor (PlatformImage, MediaID) -> Void)? = nil
     var borrowImage: (@MainActor (UUID) async throws -> ResourceFileLease)? = nil
 
+    private var imageOnly: Bool {
+        pending.text.isEmpty && !pending.images.isEmpty && pending.fileUploads.isEmpty &&
+            pending.total == pending.images.count && pending.images.allSatisfy { !$0.isVideo }
+    }
+
+    private var fileOnly: Bool {
+        pending.text.isEmpty && pending.images.isEmpty && pending.total > 0
+    }
+
+    private var usesStandaloneMediaSurface: Bool {
+        imageOnly || fileOnly
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Spacer(minLength: 44)
             VStack(alignment: .trailing, spacing: 5) {
-                VStack(alignment: .trailing, spacing: 3) {
+                VStack(alignment: .trailing, spacing: 6) {
                     if !pending.text.isEmpty || (pending.images.isEmpty && pending.total == 0) {
                         Text(verbatim: pending.text.isEmpty ? "附件" : pending.text)
                     }
@@ -165,20 +197,32 @@ struct PendingMessageRow: View {
                             PendingImagePreview(
                                 image: image,
                                 targetProgress: pending.jobProgress[image.jobID] ?? 0.0,
+                                cornerRadius: imageOnly ? 14 : 10,
                                 remember: rememberImage,
                                 borrow: borrowImage
                             )
                         }
                     }
                     ForEach(pending.fileUploads, id: \.jobID) { upload in
-                        PendingFileUploadCard(targetProgress: pending.jobProgress[upload.jobID] ?? 0)
+                        PendingFileUploadCard(
+                            targetProgress: pending.jobProgress[upload.jobID] ?? 0,
+                            totalBytes: upload.totalBytes,
+                            isStandaloneCard: fileOnly
+                        )
                     }
                     ForEach(0..<max(0, pending.total - pending.images.count - pending.fileUploads.count), id: \.self) { _ in
-                        PendingFileUploadCard(targetProgress: nil)
+                        PendingFileUploadCard(
+                            targetProgress: nil,
+                            totalBytes: nil,
+                            isStandaloneCard: fileOnly
+                        )
                     }
                 }
-                .foregroundStyle(.white)
-                .modifier(MessageBubbleSurface(isOutgoing: true))
+                .foregroundStyle(usesStandaloneMediaSurface ? Color.primary : Color.white)
+                .modifier(OptionalMessageBubbleSurface(
+                    enabled: !usesStandaloneMediaSurface,
+                    isOutgoing: true
+                ))
                 HStack {
                     // 上传百分比已在每个附件上展示，保留等待、失败和处理中的提示。
                     if !pending.reportsUpload || (pending.uploadProgress ?? 1) >= 1 {
@@ -259,45 +303,82 @@ struct UploadProgressOverlayBar: View, @preconcurrency Animatable {
 
 private struct PendingFileUploadCard: View {
     let targetProgress: Double?
+    let totalBytes: Int64?
+    let isStandaloneCard: Bool
     @State private var displayedProgress: Double
 
-    init(targetProgress: Double?) {
+    init(targetProgress: Double?, totalBytes: Int64? = nil, isStandaloneCard: Bool = false) {
         self.targetProgress = targetProgress
+        self.totalBytes = totalBytes
+        self.isStandaloneCard = isStandaloneCard
         _displayedProgress = State(initialValue: min(1.0, max(0.0, targetProgress ?? 0)))
+    }
+
+    private var subtitleText: String {
+        var parts: [String] = []
+        if let totalBytes, totalBytes > 0 {
+            parts.append(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))
+        }
+        if targetProgress != nil {
+            parts.append("上传中 \(Int((displayedProgress * 100).rounded()))%")
+        } else {
+            parts.append("正在准备")
+        }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         let clampedTarget = min(1.0, max(0.0, targetProgress ?? 0))
+        let shape = RoundedRectangle(cornerRadius: isStandaloneCard ? 14 : 12, style: .continuous)
+        let primaryColor: Color = isStandaloneCard ? .primary : .white
+        let secondaryColor: Color = isStandaloneCard ? .secondary : .white.opacity(0.82)
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "paperclip")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                Text("附件")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                if targetProgress != nil {
-                    Text("\(Int(displayedProgress * 100))%")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(isStandaloneCard ? VisualStyle.accent.opacity(0.14) : Color.white.opacity(0.2))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "doc.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(isStandaloneCard ? VisualStyle.accent : .white)
                 }
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("文件附件")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(primaryColor)
+                        .lineLimit(1)
+                    Text(subtitleText)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(secondaryColor)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             DitherProgressBar(
                 progress: displayedProgress,
-                rows: 4,
-                cellSize: 2.5,
+                rows: 3,
+                cellSize: 2.4,
                 spacing: 0.9,
-                filledColor: .white,
-                emptyColor: .white.opacity(0.28)
+                filledColor: isStandaloneCard ? VisualStyle.accent : .white,
+                emptyColor: isStandaloneCard ? VisualStyle.accent.opacity(0.18) : .white.opacity(0.28)
             )
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 12)
-        .frame(width: 220)
-        .frame(minHeight: 84)
-        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 11)
+        .frame(width: isStandaloneCard ? 248 : 232, alignment: .leading)
+        .background(
+            isStandaloneCard ? VisualStyle.incoming : Color.white.opacity(0.14),
+            in: shape
+        )
+        .overlay {
+            if isStandaloneCard {
+                shape.strokeBorder(VisualStyle.separator, lineWidth: 0.5).allowsHitTesting(false)
+            }
+        }
+        .shadow(color: isStandaloneCard ? .black.opacity(0.04) : .clear, radius: 3, y: 1)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("待发送附件")
         .accessibilityValue(targetProgress == nil ? "正在准备附件" : "\(Int(displayedProgress * 100))%")
@@ -313,6 +394,7 @@ private struct PendingFileUploadCard: View {
 private struct PendingImagePreview: View {
     let image: PendingResourceSendSnapshot.LocalImage
     let targetProgress: Double
+    let cornerRadius: CGFloat
     let remember: (@MainActor (PlatformImage, MediaID) -> Void)?
     let borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
     @Environment(\.imWindowSize) private var imWindowSize
@@ -323,11 +405,13 @@ private struct PendingImagePreview: View {
     init(
         image: PendingResourceSendSnapshot.LocalImage,
         targetProgress: Double,
+        cornerRadius: CGFloat = 10,
         remember: (@MainActor (PlatformImage, MediaID) -> Void)?,
         borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
     ) {
         self.image = image
         self.targetProgress = targetProgress
+        self.cornerRadius = cornerRadius
         self.remember = remember
         self.borrow = borrow
         let clamped = min(1.0, max(0.0, targetProgress))
@@ -394,8 +478,8 @@ private struct PendingImagePreview: View {
                         .transition(.opacity)
                 }
             }
-            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .accessibilityLabel(image.isVideo ? "待发送视频" : "待发送图片")
         .accessibilityValue("已上传 \(Int(displayedProgress * 100))%")

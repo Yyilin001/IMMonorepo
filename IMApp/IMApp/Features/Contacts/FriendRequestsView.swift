@@ -86,7 +86,7 @@ struct FriendRequestsView: View {
         Button {
             userProfile = .init(key: .init(userID: item.userID, context: .relationship))
         } label: {
-            ContactRow(item: item)
+            ContactRow(item: item, showsHandle: true)
         }
         .buttonStyle(.plain)
     }

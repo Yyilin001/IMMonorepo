@@ -305,6 +305,7 @@ struct ProfileAvatar: View {
 struct ProfilePresentationView<Content: View>: View {
     let key: ProfileViewLookupKey
     var size: CGFloat? = nil
+    var observesScrollVisibility: Bool = true
     @ViewBuilder let content: (UserPresentation) -> Content
     @Environment(\.avatarPipeline) private var pipeline
     @Environment(\.authorPresentationPageScope) private var pageScope
@@ -327,7 +328,7 @@ struct ProfilePresentationView<Content: View>: View {
         let pixels = size.map { min(512, max(1, Int($0 * scale))) }
         let node = pipeline.users.node(for: key, scope: scope, pipeline: pipeline, pixels: pixels)
         return UserNodeView(node: node, activation: scope.activation, pixels: pixels,
-                            phase: phase, content: content)
+                            phase: phase, observesScrollVisibility: observesScrollVisibility, content: content)
     }
 }
 
@@ -336,6 +337,7 @@ private struct UserNodeView<Content: View>: View {
     let activation: ProfilePageActivation?
     let pixels: Int?
     let phase: ScenePhase
+    let observesScrollVisibility: Bool
     let content: (UserPresentation) -> Content
     @State private var visible = false
 
@@ -347,7 +349,7 @@ private struct UserNodeView<Content: View>: View {
                 await node.observe(pixels: pixels)
             }
             .onAppear { visible = true }
-            .onPlatformScrollVisibilityChange(threshold: 0.1) { visible = $0 }
+            .modifier(OptionalScrollVisibilityModifier(enabled: observesScrollVisibility) { visible = $0 })
             .onDisappear { visible = false }
     }
 
@@ -356,6 +358,20 @@ private struct UserNodeView<Content: View>: View {
         let activation: ProfilePageActivation?
         let pixels: Int?
         let active: Bool
+    }
+}
+
+private struct OptionalScrollVisibilityModifier: ViewModifier {
+    let enabled: Bool
+    let action: (Bool) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onPlatformScrollVisibilityChange(threshold: 0.1, action)
+        } else {
+            content
+        }
     }
 }
 

@@ -31,12 +31,36 @@ struct FavoriteMessagesSheet: View {
                         selected = item.snapshot.id
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(item.snapshot.sourceName).font(.caption).foregroundStyle(.secondary)
-                        Text(item.snapshot.text.isEmpty ? item.snapshot.attachments.map(\.name).joined(separator: "、") : item.snapshot.text)
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        FavoriteStatus(item: item)
+                    let visualAttachments = item.snapshot.attachments.filter {
+                        let kind = MediaPresentation.kind(forContentType: $0.contentType)
+                        return kind == .image || kind == .animatedImage
+                    }
+                    let summaryText: String = {
+                        if !item.snapshot.text.isEmpty { return item.snapshot.text }
+                        let names = item.snapshot.attachments.map(\.name).joined(separator: "、")
+                        return names.isEmpty ? "附件消息" : names
+                    }()
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(item.snapshot.sourceName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Text(summaryText)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            FavoriteStatus(item: item)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if item.state == .saved, let firstImage = visualAttachments.first {
+                            FavoriteAttachmentThumbnail(
+                                store: store,
+                                favoriteID: item.snapshot.id,
+                                attachment: firstImage,
+                                extraCount: max(0, visualAttachments.count - 1),
+                                size: 56
+                            )
+                        }
                     }
                     .padding(.vertical, 4)
                 }
@@ -81,15 +105,68 @@ struct FavoriteMessagesSheet: View {
 private struct FavoriteStatus: View {
     let item: LocalFavorite
     var body: some View {
-        HStack {
+        HStack(spacing: 6) {
             Text(Date(timeIntervalSince1970: Double(item.snapshot.savedAtMS) / 1000),
                  format: .dateTime.year().month().day().hour().minute())
+                .lineLimit(1)
             switch item.state {
-            case .pending: Text("待同步")
-            case .failed: Text("未能收藏，原消息已变化、不可读取或内容过大")
+            case .pending: Text("待同步").lineLimit(1)
+            case .failed: Text("未能收藏，原消息已变化、不可读取或内容过大").lineLimit(1)
             case .saved: EmptyView()
             }
         }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct FavoriteAttachmentThumbnail: View {
+    let store: ConversationListStore
+    let favoriteID: UUID
+    let attachment: FavoriteAttachment
+    var extraCount: Int = 0
+    var size: CGFloat = 56
+    @State private var image: PlatformImage?
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+    }
+
+    var body: some View {
+        ZStack {
+            shape.fill(Color.secondary.opacity(0.12))
+            if let image {
+                Image(platformImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipped()
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: size * 0.34, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(alignment: .bottomTrailing) {
+            if extraCount > 0 {
+                Text("+\(extraCount)")
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .padding(4)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: "\(favoriteID.uuidString):\(attachment.mediaID.rawValue)") {
+            image = await store.favoriteImageThumbnail(
+                attachment,
+                in: favoriteID,
+                maximumPixelSize: max(160, Int((size * 3).rounded()))
+            )
+        }
     }
 }
 
@@ -129,21 +206,23 @@ private struct FavoriteDetail: View {
     let store: ConversationListStore
     @Environment(\.dismiss) private var dismiss
     @State private var opening: FavoriteAttachment?
-    @State private var export: FavoriteAttachment?
-    @State private var shareLease: ConversationMediaFileLease?
-    @State private var exportFailure: String?
     @State private var model = FavoriteDetailModel()
     @State private var confirmDelete = false
 
     var body: some View {
         PlatformGroupedList {
             Section {
-                Text(item.snapshot.senderName).font(.headline)
-                Text(item.snapshot.sourceName)
+                Text(item.snapshot.senderName).font(.headline).lineLimit(1)
+                Text(item.snapshot.sourceName).lineLimit(1)
                 Text(Date(timeIntervalSince1970: Double(item.snapshot.messageTimeMS) / 1000), format: .dateTime)
+                    .lineLimit(1)
                 FavoriteStatus(item: item)
             }
-            if let reply = item.snapshot.replyPreview, !reply.isEmpty { Label(reply, systemImage: "arrowshape.turn.up.left").foregroundStyle(.secondary) }
+            if let reply = item.snapshot.replyPreview, !reply.isEmpty {
+                Label(reply, systemImage: "arrowshape.turn.up.left")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
             if !item.snapshot.text.isEmpty {
                 RichMessageText(text: item.snapshot.text, entities: item.snapshot.entities)
                     .textSelection(.enabled)
@@ -151,28 +230,42 @@ private struct FavoriteDetail: View {
             if !item.snapshot.attachments.isEmpty {
                 Section("附件") {
                     ForEach(item.snapshot.attachments, id: \.mediaID) { attachment in
-                        HStack {
+                        let kind = MediaPresentation.kind(forContentType: attachment.contentType)
+                        HStack(spacing: 12) {
                             Button { opening = attachment } label: {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(attachment.name).lineLimit(2)
-                                        Text(ResourceDisplay.bytes(attachment.byteCount)).font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 12) {
+                                    if item.state == .saved, kind == .image || kind == .animatedImage {
+                                        FavoriteAttachmentThumbnail(
+                                            store: store,
+                                            favoriteID: item.snapshot.id,
+                                            attachment: attachment,
+                                            size: 48
+                                        )
+                                    } else {
+                                        Image(systemName: ResourceDisplay.symbol(kind))
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(VisualStyle.accent)
+                                            .frame(width: 48, height: 48)
+                                            .background(VisualStyle.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                     }
-                                } icon: {
-                                    Image(systemName: ResourceDisplay.symbol(MediaPresentation.kind(forContentType: attachment.contentType)))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(attachment.name)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                            .truncationMode(.middle)
+                                        Text(ResourceDisplay.bytes(attachment.byteCount))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                             .buttonStyle(.borderless)
                             Spacer()
-                            Button("分享原件", systemImage: "square.and.arrow.up") { export = attachment }
-                                .buttonStyle(.borderless)
-                                .labelStyle(.iconOnly)
-                                .frame(minWidth: 44, minHeight: 44)
                         }
-                        .disabled(item.state != .saved || opening != nil || export != nil)
+                        .disabled(item.state != .saved || opening != nil)
                     }
-                    if opening != nil || export != nil { ProgressView("正在读取附件") }
-                    if let exportFailure { Text(exportFailure).font(.footnote) }
+                    if opening != nil { ProgressView("正在读取附件") }
 
                 }
             }
@@ -197,25 +290,12 @@ private struct FavoriteDetail: View {
                 try await store.favoriteFile(attachment, in: favoriteID)
             }
         }
-        .task(id: export) {
-            guard let export else { return }
-            defer { self.export = nil }
-            exportFailure = nil
-            do {
-                let value = try await store.favoriteFile(export, in: item.snapshot.id)
-                guard !Task.isCancelled, item.state == .saved else { await value.release(); return }
-                shareLease = value
-            } catch is CancellationError {} catch { exportFailure = ResourceFailure.message(error) }
-        }
         .onChange(of: item.state) { _, state in
             if state != .saved {
                 opening = nil
-                export = nil
-                shareLease = nil
                 Task { await model.closePreview() }
             }
         }
-        .sheet(item: $shareLease) { LocalMediaShareSheet(lease: $0) }
         .quickLookPreview(previewBinding)
     }
 

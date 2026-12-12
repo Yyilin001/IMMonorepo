@@ -71,7 +71,7 @@ struct ResourceTransferStatusView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(transfer.statusDescription)
+            Text(transfer.statusDescription).lineLimit(2)
             if let sample = transfer.attemptProgress, sample.expectedBytes > 0 {
                 let current = max(0, min(sample.transferredBytes, sample.expectedBytes))
                 let scope = sample.partNumber.map { "第 \($0) 片" } ?? (sample.expectedBytes == transfer.totalBytes ? "" : "当前分段")
@@ -79,11 +79,14 @@ struct ResourceTransferStatusView: View {
                     .accessibilityLabel(scope.isEmpty ? "传输进度" : scope)
                 Text("\(scope) \(ResourceDisplay.bytes(current)) / \(ResourceDisplay.bytes(sample.expectedBytes))")
                     .monospacedDigit()
+                    .lineLimit(1)
             } else if let total = transfer.totalBytes, total > 0 {
                 if let done = transfer.confirmedBytes, done > 0 && done < total {
                     Text("已确认 \(ResourceDisplay.bytes(done)) / \(ResourceDisplay.bytes(total))")
+                        .lineLimit(1)
                 } else {
                     Text(ResourceDisplay.bytes(total))
+                        .lineLimit(1)
                 }
             }
         }

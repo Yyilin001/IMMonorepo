@@ -66,6 +66,23 @@ struct ConversationListItem: Hashable, Identifiable, Sendable {
         self.muteUntil = muteUntil
         self.unreadCount = unreadCount
     }
+
+    func withClearedUnread() -> ConversationListItem {
+        guard let unreadCount, unreadCount > 0 else { return self }
+        return ConversationListItem(
+            id: id,
+            title: title,
+            preview: preview,
+            lastActivity: lastActivity,
+            isOutgoing: isOutgoing,
+            kind: kind,
+            isPinned: isPinned,
+            isArchived: isArchived,
+            muteUntil: muteUntil,
+            unreadCount: 0,
+            presentationKey: presentationKey
+        )
+    }
 }
 
 /// 转发选择器中展示的值类型目标。

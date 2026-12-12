@@ -102,7 +102,7 @@ private enum ChatCameraPhotoNormalizer {
             source.draw(in: CGRect(origin: .zero, size: targetSize))
         }
         try Task.checkCancellation()
-        guard let data = rendered.jpegData(compressionQuality: 0.85),
+        guard let data = rendered.jpegData(compressionQuality: 0.88),
               !data.isEmpty,
               let cgImage = rendered.cgImage else {
             throw PhotoLibraryImage.ImportError.unreadable

@@ -210,6 +210,11 @@ struct ProjectionChangeTests {
         #expect(tombstone.contains(.conversationDetails))
         let roomProfile = ProjectionTransactionObserver.change(table: "room_profile_projections", kind: .update).scopes
         #expect(roomProfile.contains(.conversationDetails))
+        for table in ["room_read_watermarks", "read_receipt_intents", "read_receipt_operations"] {
+            let scopes = ProjectionTransactionObserver.change(table: table, kind: .insert).scopes
+            #expect(scopes.contains(.conversations))
+            #expect(scopes.contains(.conversationTimeline))
+        }
     }
 
     private func makeStore() throws -> GRDBLocalSyncStore {

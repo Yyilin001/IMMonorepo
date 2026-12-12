@@ -523,7 +523,6 @@ struct GroupMembersSheet: View {
                 case .removeMember: Text("移出后，对方将无法接收该群的新消息。")
                 }
             }
-            .refreshable { await store.loadGroupMembers(reset: true) }
             .task { await store.loadGroupMembers(reset: true) }
             .sheet(item: presentedSheetBinding) { presented in
             switch presented {

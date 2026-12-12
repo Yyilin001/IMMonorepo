@@ -69,6 +69,8 @@ protocol ConversationMediaDownloading: Sendable {
     func localFile(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia?
     func localBubblePreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
                             thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview?
+    func localOriginalImage(_ media: MediaReference, message: MediaMessageLocation,
+                            thumbnails: LocalMediaThumbnailCache, maximumPixelSize: Int) async throws -> SendableImage?
     func expandedPreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
                          thumbnails: LocalMediaThumbnailCache) async throws -> SendableImage?
     func localImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia?
@@ -90,6 +92,15 @@ protocol ConversationMediaDownloading: Sendable {
 extension ConversationMediaDownloading {
     func localBubblePreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
                             thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview? { nil }
+    func localOriginalImage(_ media: MediaReference, message: MediaMessageLocation,
+                            thumbnails: LocalMediaThumbnailCache, maximumPixelSize: Int) async throws -> SendableImage? {
+        guard let file = try await localFile(media, message: message) else { return nil }
+        let lease = try await file.borrowFile()
+        let image = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: maximumPixelSize, priority: .visible)
+        await lease.release()
+        try Task.checkCancellation()
+        return image
+    }
     func expandedPreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
                          thumbnails: LocalMediaThumbnailCache) async throws -> SendableImage? { nil }
 
@@ -221,7 +232,8 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         } else {
             guard bubbleReads.count < 16 else { throw MediaFileAccessError.overloaded }
             work = SharedOperation { [cache] in
-                try await Self.decodeLocal(cache: cache, media: media, message: message, size: .thumbnail,
+                try await Self.decodeLocal(cache: cache, media: media, message: message, size: .large,
+                    acceptAlternateSize: true, maximumPixelSize: ConversationDetailStore.bubbleImageMaxPixelSize,
                     allowOriginal: key.allowOriginal, thumbnails: thumbnails)
             }
             bubbleReads[key] = BubbleRead(operation: work)
@@ -242,13 +254,15 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         return value
     }
 
-    /// 整个解码过程只持有一次租约。气泡可用大预览下采样，点开大图时只接受大预览或本机原件。
+    /// 整个解码过程只持有一次租约。气泡优先复用大预览或本机原件按气泡分辨率下采样，
+    /// 点开大图预览时只接受大预览或本机原件。
     private static func decodeLocal(cache: ResourceDownloadCache, media: MediaReference, message: MediaMessageLocation,
-                                    size: MediaImagePreviewSize, allowOriginal: Bool,
+                                    size: MediaImagePreviewSize, acceptAlternateSize: Bool, maximumPixelSize: Int,
+                                    allowOriginal: Bool,
                                     thumbnails: LocalMediaThumbnailCache) async throws -> ConversationBubblePreview? {
         let file: ResourceCachedFile, lease: ResourceFileLease, original: Bool
         if let local = try await cache.borrowLocalImagePreview(media, message: message, size: size,
-                                                               acceptAlternateSize: size == .thumbnail) {
+                                                               acceptAlternateSize: acceptAlternateSize) {
             file = local.file
             lease = local.lease
             original = false
@@ -257,11 +271,21 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
             lease = local.lease
             original = true
         } else { return nil }
-        let image = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: size.rawValue, priority: .visible)
+        let image = await thumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: maximumPixelSize, priority: .visible)
         await lease.release()
         try Task.checkCancellation()
         guard let image else { throw MediaFileAccessError.unavailable }
         return .init(file: .init(file), image: image, isOriginal: original)
+    }
+
+    func localOriginalImage(_ media: MediaReference, message: MediaMessageLocation,
+                            thumbnails: LocalMediaThumbnailCache, maximumPixelSize: Int) async throws -> SendableImage? {
+        try requireOpen()
+        guard let local = try await cache.borrowLocalFile(media, message: message) else { return nil }
+        let image = await thumbnails.thumbnail(fileURL: local.lease.fileURL, maximumPixelSize: maximumPixelSize, priority: .visible)
+        await local.lease.release()
+        try requireOpen()
+        return image
     }
 
     func expandedPreview(_ media: MediaReference, message: MediaMessageLocation, presentation: MediaPresentation,
@@ -269,7 +293,9 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         try requireOpen()
         guard media.mediaID == presentation.mediaID else { throw MediaFileAccessError.unavailable }
         if let local = try await Self.decodeLocal(cache: cache, media: media, message: message, size: .large,
-                                                 allowOriginal: presentation.canDownsampleLocalOriginal, thumbnails: thumbnails) {
+                                                  acceptAlternateSize: false,
+                                                  maximumPixelSize: MediaImagePreviewSize.large.rawValue,
+                                                  allowOriginal: presentation.canDownsampleLocalOriginal, thumbnails: thumbnails) {
             try requireOpen()
             return local.image
         }

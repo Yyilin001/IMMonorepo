@@ -13,7 +13,7 @@ struct PhotoLibraryImage: Transferable, Sendable {
     enum ImportError: Error, Equatable { case tooLarge, unreadable }
     let content: NormalizedPhoto
     static let maximumInputBytes = 50 * 1_024 * 1_024
-    static let maximumPixelSize = 2_048
+    static let maximumPixelSize = 2_560
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .image) { received in
@@ -60,7 +60,7 @@ struct PhotoLibraryImage: Transferable, Sendable {
             throw ImportError.unreadable
         }
         guard let destination = CGImageDestinationCreateWithDataConsumer(consumer, type.identifier as CFString, 1, nil) else { throw ImportError.unreadable }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
         let finalized = CGImageDestinationFinalize(destination)
         try Task.checkCancellation()
         let data = try buffer.result()

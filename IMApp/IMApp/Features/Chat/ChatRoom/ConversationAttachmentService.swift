@@ -302,9 +302,9 @@ actor FileConversationAttachmentStager: ConversationAttachmentStaging {
         _ image: CGImage, dimensions: LocalResourceImageDimensions
     ) -> ResourceClientPreviews? {
         guard let poster = previewJPEG(image, dimensions: dimensions, edges: [1280, 960, 640, 480],
-                                       qualities: [0.88, 0.72, 0.55, 0.38], maximumBytes: ResourceClientPreviews.maximumPosterBytes),
+                                       qualities: [0.90, 0.85, 0.80, 0.75, 0.68, 0.58, 0.48, 0.38], maximumBytes: ResourceClientPreviews.maximumPosterBytes),
               let thumbnail = previewJPEG(image, dimensions: dimensions, edges: [320, 240],
-                                          qualities: [0.82, 0.65, 0.45], maximumBytes: ResourceClientPreviews.maximumThumbnailBytes)
+                                          qualities: [0.86, 0.80, 0.72, 0.62, 0.50], maximumBytes: ResourceClientPreviews.maximumThumbnailBytes)
         else { return nil }
         return try? ResourceClientPreviews(thumbnailJPEG: thumbnail, posterJPEG: poster)
     }

@@ -3,23 +3,28 @@ import IMCore
 import SwiftUI
 
 struct ConversationImageLayout: Layout {
+    static let defaultWidth: CGFloat = 220
+    static let minHeight: CGFloat = 80
+
     let dimensions: LocalResourceImageDimensions?
     var maxHeight: CGFloat = 320
 
     static func size(
         dimensions: LocalResourceImageDimensions?,
-        availableWidth: CGFloat = 260,
+        availableWidth: CGFloat = defaultWidth,
         maxHeight: CGFloat = 320
     ) -> CGSize {
-        let width = min(260, availableWidth.isFinite ? max(1, availableWidth) : 260)
+        let width = min(defaultWidth, availableWidth.isFinite ? max(1, availableWidth) : defaultWidth)
         let ratio = dimensions.map { CGFloat($0.width) / CGFloat($0.height) } ?? (4.0 / 3.0)
         let clampedMaxHeight = maxHeight.isFinite ? max(1, maxHeight) : 320
-        let height = min(clampedMaxHeight, width / ratio)
-        return .init(width: height * ratio, height: height)
+        let naturalHeight = width / max(0.01, ratio)
+        let floorHeight = min(minHeight, clampedMaxHeight)
+        let height = min(clampedMaxHeight, max(floorHeight, naturalHeight))
+        return .init(width: width, height: height)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        Self.size(dimensions: dimensions, availableWidth: proposal.width ?? 260, maxHeight: maxHeight)
+        Self.size(dimensions: dimensions, availableWidth: proposal.width ?? Self.defaultWidth, maxHeight: maxHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

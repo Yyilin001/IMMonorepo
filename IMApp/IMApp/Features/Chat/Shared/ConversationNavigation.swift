@@ -24,18 +24,30 @@ struct HostedConversationDetailView: View {
 
     var body: some View {
         ConversationRoomPage(dependencies: dependencies, route: route)
-            .id(route.roomID)
     }
 }
 
 private struct ConversationRoomPage: View {
-    // StateObject 的延迟初始化让每个导航实例只创建一次详情，首轮布局就有标题和工具栏。
+    // StateObject 的延迟初始化让每个导航实例只创建一次详情，首轮布局就有标题和工具栏；
+    // 不在外层套 `.id(route.roomID)`，避免阻断 NavigationStack 在推入首帧读取导航栏偏好。
     @MainActor private final class Owner: ObservableObject {
-        let store: ConversationDetailStore
+        @Published var store: ConversationDetailStore
 
         init(_ dependencies: ConversationNavigationDependencies, roomID: String) {
+            store = Self.makeStore(dependencies, roomID: roomID)
+        }
+
+        func switchIfNeeded(to roomID: String, dependencies: ConversationNavigationDependencies) {
+            guard store.roomID != roomID else { return }
+            store = Self.makeStore(dependencies, roomID: roomID)
+        }
+
+        private static func makeStore(
+            _ dependencies: ConversationNavigationDependencies,
+            roomID: String
+        ) -> ConversationDetailStore {
             let fixture = dependencies.fixtureRoomID == roomID
-            store = dependencies.conversationStore.detailStore(
+            return dependencies.conversationStore.detailStore(
                 for: roomID,
                 initialDraft: fixture ? dependencies.fixtureInitialMessage : nil,
                 initialMentionHandles: fixture ? dependencies.fixtureInitialMentionHandles : nil
@@ -46,7 +58,7 @@ private struct ConversationRoomPage: View {
     let dependencies: ConversationNavigationDependencies
     let route: ConversationRoute
     @StateObject private var owner: Owner
-    @State private var activeVisibility: UUID?
+    @State private var activeVisibility: (roomID: RoomID, token: UUID)?
 
     init(dependencies: ConversationNavigationDependencies, route: ConversationRoute) {
         self.dependencies = dependencies
@@ -57,17 +69,32 @@ private struct ConversationRoomPage: View {
     var body: some View {
         ConversationDetailView(store: owner.store, initiallyFocusedMessageID: route.messageID?.rawValue)
             .onAppear {
-                guard activeVisibility == nil else { return }
-                let token = UUID()
-                activeVisibility = token
-                dependencies.onConversationAppear?(route.roomID, token)
+                owner.switchIfNeeded(to: route.roomID.rawValue, dependencies: dependencies)
+                activateVisibility(for: route.roomID)
+            }
+            .onChange(of: route.roomID) { _, nextRoomID in
+                deactivateVisibility()
+                owner.switchIfNeeded(to: nextRoomID.rawValue, dependencies: dependencies)
+                activateVisibility(for: nextRoomID)
             }
             .onDisappear {
-                guard let token = activeVisibility else { return }
-                dependencies.conversationStore.cancelEntryImages(in: route.roomID)
-                activeVisibility = nil
-                dependencies.onConversationDisappear?(token)
+                deactivateVisibility()
             }
+    }
+
+    private func activateVisibility(for roomID: RoomID) {
+        if let current = activeVisibility, current.roomID == roomID { return }
+        deactivateVisibility()
+        let token = UUID()
+        activeVisibility = (roomID, token)
+        dependencies.onConversationAppear?(roomID, token)
+    }
+
+    private func deactivateVisibility() {
+        guard let current = activeVisibility else { return }
+        dependencies.conversationStore.cancelEntryImages(in: current.roomID)
+        activeVisibility = nil
+        dependencies.onConversationDisappear?(current.token)
     }
 }
 

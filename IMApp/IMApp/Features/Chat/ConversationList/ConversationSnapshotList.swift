@@ -226,6 +226,7 @@ private struct ConversationObservedRowContent: View {
         Button {
             if openSwipe != nil { openSwipe = nil }
             else if let roomID = try? RoomID(item.id) {
+                store.markConversationSelectedLocally(roomID: item.id)
                 store.prefetchRoomOnEntry(roomID: item.id)
                 navigation.pushConversation(.init(roomID: roomID))
             }

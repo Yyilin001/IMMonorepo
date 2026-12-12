@@ -214,7 +214,6 @@ struct ResourceStorageSettings: View {
         .navigationTitle("管理存储空间")
         .platformInlineNavigationTitle()
         .task { await reload() }
-        .refreshable { await reload() }
         .alert("清理本机缓存？", isPresented: hasPlan, presenting: plan) { value in
             Button("清理", role: .destructive) { Task { await clean(value) } }
             Button("取消", role: .cancel) {}

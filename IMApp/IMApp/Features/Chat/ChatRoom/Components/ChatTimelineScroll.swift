@@ -526,6 +526,9 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
                         collectionView.insertItems(at: paths)
                     }
                 }
+                if !hasCompletedInitialScroll && !displayedRowIDs.isEmpty && collectionView.bounds.height > 0 {
+                    hasCompletedInitialScroll = true
+                }
                 if (wasNearBottom || followsTail) && !parent.historical {
                     scrollToBottom(in: collectionView, animated: (newCount - oldCount) == 1)
                 }
@@ -700,6 +703,11 @@ private struct NativeChatTimelineView<Header: View, Row: View>: UIViewController
                 followsTail = distanceFromBottom(in: scrollView) <= 20 && !parent.historical
             }
         }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            followsTail = distanceFromBottom(in: scrollView) <= 20 && !parent.historical
+            scheduleVisibilityUpdate()
+        }
     }
 }
 
@@ -835,7 +843,13 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
             self.tableView = tableView
             let nc = NotificationCenter.default
 
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didEndSheetNotification] {
+            for name in [
+                NSWindow.didBecomeKeyNotification,
+                NSWindow.didResignKeyNotification,
+                NSWindow.didBecomeMainNotification,
+                NSWindow.didResignMainNotification,
+                NSWindow.didEndSheetNotification
+            ] {
                 observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     Task { @MainActor in self?.scheduleVisibilityUpdate() }
                 })
@@ -911,7 +925,7 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
 
         private func lastVisibleMessage() -> VisibleConversationMessage? {
             guard hasCompletedInitialScroll, let scrollView, let tableView,
-                  let window = tableView.window, window.isKeyWindow, window.attachedSheet == nil else { return nil }
+                  let window = tableView.window, (window.isKeyWindow || window.isMainWindow), window.attachedSheet == nil else { return nil }
             let clip = scrollView.contentView
             var bounds = clip.bounds
             bounds.origin.y += scrollView.contentInsets.top
@@ -1076,6 +1090,9 @@ private struct NativeChatTimelineView<Header: View, Row: View>: NSViewRepresenta
                 let range = IndexSet(integersIn: (oldCount + 1)..<(newCount + 1))
                 withoutScrollCallbacks {
                     tableView.insertRows(at: range, withAnimation: [])
+                }
+                if !hasCompletedInitialScroll && !displayedRowIDs.isEmpty && scrollView.contentView.bounds.height > 1 {
+                    hasCompletedInitialScroll = true
                 }
                 if (wasNearBottom || followsTail) && !isLiveScrolling && !parent.historical {
                     followsTail = true

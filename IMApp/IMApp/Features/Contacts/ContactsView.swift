@@ -83,8 +83,9 @@ struct ContactsRootView: View {
             Text(searching ? "搜索结果" : "我的好友")
                 .font(.headline)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
-                .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 2, trailing: 20))
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
                 .listRowSeparator(.hidden)
 
             if friends.isEmpty {
@@ -122,7 +123,7 @@ struct ContactsRootView: View {
                     }
                     .buttonStyle(PlatformListRowButtonStyle())
                     .listRowBackground(isSelected ? VisualStyle.accent.opacity(0.14) : nil)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                     .listRowSeparatorTint(VisualStyle.separator)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("im.contacts.friend.\(item.id)")
@@ -131,6 +132,7 @@ struct ContactsRootView: View {
             }
         }
         .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 44)
         .platformScrollDismissesKeyboardImmediately()
         .modifier(ListViewportContainer(viewport: store.friendsViewport, coordinateSpace: "im.contacts.friends.viewport"))
         .accessibilityIdentifier("im.contacts.list")
@@ -173,7 +175,7 @@ struct ContactsRootView: View {
                     }
                     .accessibilityHidden(true)
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
             }
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)

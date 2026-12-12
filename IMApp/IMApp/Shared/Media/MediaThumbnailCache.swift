@@ -64,7 +64,7 @@ actor LocalMediaThumbnailCache {
         let maximumPixelSize: Int
         let kind: Kind
 
-        var isSmallImage: Bool { kind == .image && maximumPixelSize <= MediaImagePreviewSize.thumbnail.rawValue }
+        var isSmallImage: Bool { kind == .image && maximumPixelSize <= 960 }
         var reservation: Int { ((maximumPixelSize * 4 + 63) / 64) * 64 * maximumPixelSize }
     }
 
@@ -83,7 +83,7 @@ actor LocalMediaThumbnailCache {
     }
 
     private let maximumEntryCount = 256
-    private let maximumDecodedBytes = 32 * 1_024 * 1_024
+    private let maximumDecodedBytes = 64 * 1_024 * 1_024
     private var decodedBytes = 0
     private var reservedDecodeBytes = 0
     private var costs: [Key: Int] = [:]
@@ -115,7 +115,7 @@ actor LocalMediaThumbnailCache {
     /// - Returns: 有效缩略图；关闭、取消、目录不匹配或解码失败时为 nil。
     ///   同一请求的一个等待者取消不会直接取消其他等待者共享的解码任务。
     func thumbnail(fileURL: URL, maximumPixelSize: Int, kind: Kind = .image, priority: Priority = .visible) async -> SendableImage? {
-        guard !isClosed, !Task.isCancelled, fileURL.isFileURL, (1...2_048).contains(maximumPixelSize) else { return nil }
+        guard !isClosed, !Task.isCancelled, fileURL.isFileURL, (1...2_560).contains(maximumPixelSize) else { return nil }
         let input = Key(path: fileURL.standardizedFileURL.path, maximumPixelSize: maximumPixelSize, kind: kind)
         let fileURL = Self.canonicalFileURL(fileURL)
         guard fileURL.isFileURL,

@@ -124,7 +124,7 @@ struct ConversationStoreTests {
         let file = try await files.download(media)
         let pixel = SendableImage(image: UIGraphicsImageRenderer(size: .init(width: 40, height: 80)).image { _ in })
         let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
-            #expect(size == 320 || size == 1280 || size == 2048); return pixel
+            #expect(size == 320 || size == 960 || size == 1280 || size == 2560); return pixel
         }
         let reader = ConversationMediaDownloaderFake(result: .success(file), cached: file)
         let message = ConversationMessageItem(id: UUID().uuidString, revision: 1, text: "",
@@ -136,7 +136,7 @@ struct ConversationStoreTests {
         let searchImage = await store.loadSearchMediaThumbnail(presentation: message.mediaPresentations[0], messageID: try .init(message.id))
         #expect(searchImage === pixel.image)
         await store.loadImagePreview(media, from: message)
-        #expect(await reader.requestedSizes == [.thumbnail, .thumbnail])
+        #expect(await reader.requestedSizes == [.thumbnail, .large])
         let dimensions = try #require(store.previewDimensions(for: media.mediaID))
         #expect(dimensions.height == dimensions.width * 2)
         #expect(await reader.requests().isEmpty)
@@ -161,7 +161,7 @@ struct ConversationStoreTests {
         let reader = ConversationMediaDownloaderFake(result: .success(try await files.download(media)))
         let pixel = SendableImage(image: UIGraphicsImageRenderer(size: .init(width: 20, height: 40)).image { _ in })
         let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
-            #expect(size == 2048)
+            #expect(size == 2560)
             return pixel
         }
         let roomID = RoomID(uuid: UUID())
@@ -233,7 +233,7 @@ struct ConversationStoreTests {
         defer { release.continuation.finish() }
         let image = SendableImage(image: UIImage())
         let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
-            #expect(size == 320)
+            #expect(size == 960)
             await decoded.record()
             for await _ in release.stream { break }
             return image
@@ -277,7 +277,7 @@ struct ConversationStoreTests {
         try await reopened.close()
     }
 
-    @Test("聊天气泡只请求 320，点开后再取大预览，重开大图不重复下载")
+    @Test("聊天气泡拉取高清大预览并按 960 解码，点开大图复用同一预览不重复下载且不自动下原图")
     func bubbleRequestsLargeRenditionOnlyInViewer() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "bubble-viewer-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -290,27 +290,126 @@ struct ConversationStoreTests {
         let message = ConversationMessageItem(id: location.messageID.rawValue, revision: 1, text: "", media: [media],
             mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image, contentType: "image/png", byteCount: 4)],
             createdAt: .now, isOutgoing: false, isWithdrawn: false)
-        let small = SendableImage(image: UIImage()), large = SendableImage(image: UIImage())
+        let bubble = SendableImage(image: UIImage()), large = SendableImage(image: UIImage())
         let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
-            #expect(size == 320 || size == 1280)
-            return size == 320 ? small : large
+            #expect(size == 960 || size == 1280)
+            return size == 960 ? bubble : large
         }
         let source = ConversationDataSourceFake(summaries: [], messages: [message])
         let store = makeConversationDetailStore(dataSource: source, sender: nil, userID: "user",
             roomID: location.roomID.rawValue, mediaDownloader: files.downloader, mediaThumbnails: thumbnails)
         await store.refresh()
         await store.loadImagePreview(media, from: message)
-        #expect(await resolver.sizes == [.thumbnail])
-        #expect(store.initialImagePreviews[media.mediaID]?.image === small.image)
+        #expect(await resolver.sizes == [.large])
+        #expect(store.initialImagePreviews[media.mediaID]?.image === bubble.image)
         for _ in 0..<2 {
             #expect(await store.expandedImage(media, from: message) === large.image)
-            #expect(store.initialImagePreviews[media.mediaID]?.image === small.image)
+            #expect(store.initialImagePreviews[media.mediaID]?.image === bubble.image)
         }
-        #expect(await resolver.sizes == [.thumbnail, .large])
+        #expect(await resolver.sizes == [.large])
         #expect(await resolver.originalCalls == 0)
         await source.replaceMessages([])
         await store.refresh()
         #expect(await store.expandedImage(media, from: message) == nil)
+        await thumbnails.close()
+        try await files.close()
+    }
+
+    @Test("点击查看原图后再次打开自动复用本机原图，原件被清理后回退预览并重新需要下载")
+    func cachedOriginalReusedUntilCleanedUp() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "cached-original-reuse-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previewData = Data([1, 2, 3, 4])
+        let originalData = Data([5, 6, 7, 8, 9])
+        let previewChecksum = "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a"
+        let originalChecksum = "761ca8fd7dd51248e00a7dc1c746bbde94e51cb06aa67194843c495a863e0106"
+        actor DistinctResolver: ClientMediaDownloadTargetResolver {
+            let previewChecksum: String
+            let originalChecksum: String
+            private(set) var previewCalls = 0
+            private(set) var originalCalls = 0
+            init(previewChecksum: String, originalChecksum: String) {
+                self.previewChecksum = previewChecksum
+                self.originalChecksum = originalChecksum
+            }
+            func resolveDownloadTarget(mediaID: MediaID, message: MediaMessageLocation?) throws -> ClientMediaTransferTarget {
+                originalCalls += 1
+                return try .init(downloadPlan: .init(mode: .httpGet, url: #require(URL(string: "https://media.invalid/original")),
+                    expiresAt: .distantFuture, expectedByteCount: 5, checksum: .init(value: originalChecksum)))
+            }
+            func resolveImagePreviewTarget(mediaID: MediaID, message: MediaMessageLocation, size: MediaImagePreviewSize) throws -> ClientMediaTransferTarget {
+                previewCalls += 1
+                let variant = try ResourceVariantDescriptor(
+                    key: .init(resource: .init(home: .room(message.roomID), mediaID: mediaID),
+                               rendition: .derived(id: .init(uuid: try #require(mediaID.uuidValue)), version: .init(1))),
+                    checksum: .init(value: previewChecksum), byteCount: 4)
+                return try .init(downloadPlan: .init(mode: .httpGet, url: #require(URL(string: "https://media.invalid/preview")),
+                    expiresAt: .distantFuture, expectedByteCount: 4, checksum: .init(value: previewChecksum)), preview: variant)
+            }
+        }
+        struct DistinctByteTransfer: ClientMediaByteTransfer {
+            let previewData: Data
+            let originalData: Data
+            func upload(fileURL _: URL, target _: ClientMediaTransferTarget) async throws {
+                throw MediaByteTransferFakeFailure.uploadIsUnexpected
+            }
+            func download(target: ClientMediaTransferTarget, destinationURL: URL) async throws {
+                let data = target.url.path == "/original" ? originalData : previewData
+                try data.write(to: destinationURL, options: .atomic)
+            }
+        }
+        let resolver = DistinctResolver(previewChecksum: previewChecksum, originalChecksum: originalChecksum)
+        let files = try await makeResourceMediaTestDownloader(
+            downloader: .init(targetResolver: resolver, byteTransfer: DistinctByteTransfer(previewData: previewData, originalData: originalData)),
+            directory: root
+        )
+        let media = MediaReference(mediaID: .init(uuid: UUID()))
+        let location = MediaMessageLocation(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()))
+        let descriptor = try ResourceDescriptor(key: .init(home: .room(location.roomID), mediaID: media.mediaID),
+            revision: 1, displayName: .init("photo.png"), contentType: "image/png", byteCount: 5,
+            checksum: .init(value: originalChecksum), state: .ready)
+        try await files.store.indexResource(descriptor, reference: .message(location, ordinal: 0), businessRevision: 1)
+        let message = ConversationMessageItem(id: location.messageID.rawValue, revision: 1, text: "", media: [media],
+            mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image, contentType: "image/png", byteCount: 5)],
+            createdAt: .now, isOutgoing: false, isWithdrawn: false)
+        let bubble = SendableImage(image: UIImage()), large = SendableImage(image: UIImage()), full = SendableImage(image: UIImage())
+        let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
+            switch size {
+            case 960: return bubble
+            case 1280: return large
+            case 2560: return full
+            default:
+                Issue.record("Unexpected decode size: \(size)")
+                return nil
+            }
+        }
+        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: [message]),
+            sender: nil, userID: "user", roomID: location.roomID.rawValue,
+            mediaDownloader: files.downloader, mediaThumbnails: thumbnails)
+        await store.refresh()
+        await store.loadImagePreview(media, from: message)
+
+        // 1. 从未点击查看原图前，本机原图检查返回 nil 且不触发原图下载。
+        #expect(await store.cachedOriginalImage(media, from: message) == nil)
+        #expect(await store.expandedImage(media, from: message) === large.image)
+        #expect(await resolver.originalCalls == 0)
+
+        // 2. 用户显式点击「查看原图」下载原件。
+        #expect(await store.originalImage(media, from: message) === full.image)
+        #expect(await resolver.originalCalls == 1)
+
+        // 3. 再次打开图片详情，直接复用本机原图，不触发重复下载。
+        #expect(await store.cachedOriginalImage(media, from: message) === full.image)
+        #expect(await resolver.originalCalls == 1)
+
+        // 4. 模拟本机原件被存储清理移除：再次打开自动回退 nil，不再误认为有原图，也不自动重下。
+        if case .downloaded(let downloaded) = store.mediaDownloadState(for: media) {
+            try FileManager.default.removeItem(at: downloaded.fileURL)
+        }
+        #expect(await store.cachedOriginalImage(media, from: message) == nil)
+        #expect(store.mediaDownloadState(for: media) == .notDownloaded)
+        #expect(await resolver.originalCalls == 1)
+
         await thumbnails.close()
         try await files.close()
     }

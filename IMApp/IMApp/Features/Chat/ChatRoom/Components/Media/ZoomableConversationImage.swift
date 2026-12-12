@@ -12,6 +12,8 @@ struct ZoomableConversationImage: View {
 
     let image: PlatformImage?
     var originalSize: String? = nil
+    var loadCachedOriginal: (@MainActor () async -> PlatformImage?)? = nil
+    var loadCachedNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil
     var loadExpanded: (@MainActor () async -> PlatformImage?)? = nil
     var loadOriginal: (@MainActor () async -> PlatformImage?)? = nil
     var loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil
@@ -37,7 +39,11 @@ struct ZoomableConversationImage: View {
     var body: some View {
         Button(action: open) {
             if let image {
-                Image(platformImage: image).resizable().scaledToFit()
+                Image(platformImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
             } else {
                 Label("查看原图（\(originalSize ?? "大小未知")）", systemImage: "arrow.down.circle")
                     .font(.caption)
@@ -66,31 +72,40 @@ struct ZoomableConversationImage: View {
     }
 
     private func viewer(preview: PlatformImage?, close: @escaping @MainActor () -> Void) -> some View {
-        NavigationStack {
+        ZStack {
+            Color.black.ignoresSafeArea()
             ConversationOriginalImageView(
                 preview: preview,
                 originalSize: originalSize,
+                loadCachedOriginal: loadCachedOriginal,
+                loadCachedNativeOriginal: loadCachedNativeOriginal,
                 loadExpanded: loadExpanded,
                 loadOriginal: loadOriginal,
                 loadNativeOriginal: loadNativeOriginal,
                 onClose: close
             )
-            .background(.black)
-            .navigationTitle("图片")
-            #if os(iOS)
             .ignoresSafeArea()
-            .platformInlineNavigationTitle()
-            .duoDisableVerticalBar()
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭", systemImage: "xmark", action: close)
-                        .accessibilityIdentifier("im.message.image.close")
-                }
-            }
         }
+        .overlay(alignment: .topTrailing) {
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.black.opacity(0.45), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            .padding(.trailing, 12)
+            .accessibilityLabel("关闭")
+            .accessibilityIdentifier("im.message.image.close")
+        }
+        .preferredColorScheme(.dark)
+        #if os(iOS)
+        .duoDisableVerticalBar()
+        #endif
     }
 }
 
@@ -99,6 +114,8 @@ struct ZoomableConversationImage: View {
 private struct ConversationOriginalImageView: View {
     let preview: PlatformImage?
     let originalSize: String?
+    let loadCachedOriginal: (@MainActor () async -> PlatformImage?)?
+    let loadCachedNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
     let loadExpanded: (@MainActor () async -> PlatformImage?)?
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
     let loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
@@ -109,6 +126,7 @@ private struct ConversationOriginalImageView: View {
     @State private var failed = false
     @State private var loading = false
     @State private var retry = 0
+    @State private var didCheckLocalOriginal = false
     #if os(macOS)
     private let retryAlignment = Alignment.top // 底部留给缩放和导出工具栏。
     #else
@@ -123,11 +141,11 @@ private struct ConversationOriginalImageView: View {
             } else if let image = original ?? expanded ?? preview {
                 ConversationImageZoomView(image: image)
                     .overlay(alignment: retryAlignment) {
-                        if loadOriginal != nil && original == nil {
+                        if loadOriginal != nil && original == nil && didCheckLocalOriginal {
                             if loading {
-                                ProgressView("正在读取原件").padding().foregroundStyle(.white).tint(.white)
+                                ProgressView("正在读取原图").padding().foregroundStyle(.white).tint(.white)
                             } else {
-                                Button(failed ? "重试原件" : "查看原件 · \(originalSize ?? "大小未知")",
+                                Button(failed ? "重试原图" : "查看原图 · \(originalSize ?? "大小未知")",
                                        systemImage: failed ? "arrow.clockwise" : "arrow.down.circle") { retry += 1 }
                                     .buttonStyle(.borderedProminent)
                                     .tint(.black.opacity(0.7))
@@ -161,18 +179,36 @@ private struct ConversationOriginalImageView: View {
         }
             .task(id: retry) {
                 if preview != nil, retry == 0 {
+                    // 优先纯本地检查：若用户曾点过「查看原图」且本地资源未被清理，直接自动展示原图。
+                    if let loadCachedNativeOriginal, let cached = await loadCachedNativeOriginal() {
+                        guard !Task.isCancelled else { await cached.lease.release(); return }
+                        nativeOriginal = cached
+                        didCheckLocalOriginal = true
+                        return
+                    }
+                    if let loadCachedOriginal, let cached = await loadCachedOriginal() {
+                        guard !Task.isCancelled else { return }
+                        original = cached
+                        didCheckLocalOriginal = true
+                        return
+                    }
+                    didCheckLocalOriginal = true
                     guard let image = await loadExpanded?(), !Task.isCancelled else { return }
                     expanded = image
                     return
                 }
                 // A nil preview means the explicit original action was tapped in the row.
+                didCheckLocalOriginal = true
                 guard let loadOriginal else { return }
                 loading = true
                 defer { loading = false }
                 failed = false
                 if let loadNativeOriginal {
                     let presentation = await loadNativeOriginal()
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else {
+                        if let lease = presentation?.lease { await lease.release() }
+                        return
+                    }
                     nativeOriginal = presentation
                     failed = presentation == nil
                     return
@@ -180,6 +216,12 @@ private struct ConversationOriginalImageView: View {
                 let value = await loadOriginal()
                 guard !Task.isCancelled else { return }
                 original = value; failed = value == nil
+            }
+            .onDisappear {
+                if let lease = nativeOriginal?.lease {
+                    nativeOriginal = nil
+                    Task { await lease.release() }
+                }
             }
     }
 }

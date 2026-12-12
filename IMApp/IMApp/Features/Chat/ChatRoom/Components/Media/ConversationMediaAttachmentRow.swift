@@ -18,6 +18,7 @@ struct ConversationMediaAttachmentRow: View {
     let media: MediaReference
     let presentation: MediaPresentation
     let index: Int
+    var isStandaloneSurface: Bool = false
 
     var body: some View {
         // 必须由子 View 强持有 `mediaNode`：MediaStateNodeStore 仅保存弱引用，
@@ -29,7 +30,8 @@ struct ConversationMediaAttachmentRow: View {
             message: message,
             media: media,
             presentation: presentation,
-            index: index
+            index: index,
+            isStandaloneSurface: isStandaloneSurface
         )
     }
 }
@@ -55,6 +57,7 @@ private struct ConversationMediaAttachmentRowContent: View {
     let media: MediaReference
     let presentation: MediaPresentation
     let index: Int
+    let isStandaloneSurface: Bool
     @State private var presentedSheet: PresentedSheet?
     @State private var streamingSheet = false
     @State private var previewRequested = false
@@ -68,7 +71,8 @@ private struct ConversationMediaAttachmentRowContent: View {
         message: ConversationMessageItem,
         media: MediaReference,
         presentation: MediaPresentation,
-        index: Int
+        index: Int,
+        isStandaloneSurface: Bool = false
     ) {
         self.store = store
         self.mediaNode = mediaNode
@@ -76,6 +80,7 @@ private struct ConversationMediaAttachmentRowContent: View {
         self.media = media
         self.presentation = presentation
         self.index = index
+        self.isStandaloneSurface = isStandaloneSurface
         let pendingProgress = message.isOutgoing ? UploadRevealProgressTracker.peek(for: media.mediaID) : nil
         let needsCompletionReveal = (pendingProgress ?? 1.0) < 0.999
         _completionRevealProgress = State(initialValue: needsCompletionReveal ? (pendingProgress ?? 1.0) : 1.0)
@@ -84,113 +89,52 @@ private struct ConversationMediaAttachmentRowContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-        if presentation.kind == .file {
-            Label(presentation.resourceDescriptor?.displayName.value ?? "文件", systemImage: "doc")
-                .font(.subheadline).lineLimit(2)
-                .accessibilityIdentifier(identifier + ".name")
-            Text(byteCountLabel).font(.caption).foregroundStyle(secondaryContentColor)
-        }
-        if presentation.kind == .image || presentation.kind == .animatedImage {
-            imageAttachment(mediaNode: mediaNode)
-        } else if presentation.kind == .video {
-            videoAttachment(mediaNode: mediaNode)
-        } else {
-        switch mediaNode.downloadState {
-        case .notDownloaded:
-            if presentation.kind == .audio {
-                Button("播放音频", systemImage: "play.circle") { streamingSheet = true }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityIdentifier(identifier + ".play")
+            if presentation.kind == .file {
+                fileAttachmentCard(mediaNode: mediaNode)
+            } else if presentation.kind == .image || presentation.kind == .animatedImage {
+                imageAttachment(mediaNode: mediaNode)
+                transferSection(mediaNode: mediaNode)
+            } else if presentation.kind == .video {
+                videoAttachment(mediaNode: mediaNode)
+                transferSection(mediaNode: mediaNode)
+            } else {
+                switch mediaNode.downloadState {
+                case .notDownloaded:
+                    if presentation.kind == .audio {
+                        Button("播放音频", systemImage: "play.circle") { streamingSheet = true }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityIdentifier(identifier + ".play")
+                    }
+                    if mediaNode.transfer == nil { downloadButton(title: downloadTitle, systemImage: "arrow.down.circle") }
+                case .downloading:
+                    if mediaNode.transfer == nil {
+                        Label("正在下载\(kindLabel)", systemImage: "arrow.down.circle")
+                            .font(.caption)
+                            .foregroundStyle(secondaryContentColor)
+                            .accessibilityLabel("正在下载\(kindLabel)")
+                            .accessibilityIdentifier(identifier)
+                    }
+                case .downloaded(let downloaded):
+                    downloadedContent(downloaded)
+                case .failed:
+                    if mediaNode.transfer == nil { downloadButton(title: "重新下载\(kindLabel)", systemImage: "arrow.clockwise") }
+                }
+                transferSection(mediaNode: mediaNode)
             }
-            if mediaNode.transfer == nil { downloadButton(title: downloadTitle, systemImage: "arrow.down.circle") }
-        case .downloading:
-            if mediaNode.transfer == nil {
-                Label("正在下载\(kindLabel)", systemImage: "arrow.down.circle")
-                    .font(.caption)
-                    .foregroundStyle(secondaryContentColor)
-                    .accessibilityLabel("正在下载\(kindLabel)")
-                    .accessibilityIdentifier(identifier)
-            }
-        case .downloaded(let downloaded):
-            downloadedContent(downloaded)
-        case .failed:
-            if mediaNode.transfer == nil { downloadButton(title: "重新下载\(kindLabel)", systemImage: "arrow.clockwise") }
-        }
-        }
-        if let transfer = mediaNode.transfer, let library {
-            MessageDownloadProgress(transfer: transfer)
-            if !transfer.actions.isEmpty {
-                ResourceTransferControls(center: library.center, transfer: transfer).id(transfer.id)
-            }
-        }
         }
         .environment(store)
         .onChange(of: presentedSheet != nil || streamingSheet) { _, shown in store.setMediaPresented(shown, id: coverID) }
-        .foregroundStyle(contentColor)
-        .tint(contentColor)
+        .foregroundStyle(usesNativeCardForeground ? Color.primary : contentColor)
+        .tint(usesNativeCardForeground ? VisualStyle.accent : contentColor)
         .sheet(isPresented: $streamingSheet) {
             player(downloaded: nil)
-        }
-        .onChange(of: message.isWithdrawn) { _, withdrawn in
-            if withdrawn { streamingSheet = false; presentedSheet = nil }
-        }
-        .task(id: [message.id, String(message.revision), media.mediaID.rawValue].joined(separator: ":")) {
-            await store.loadMediaRow(media, from: message, presentation: presentation)
-        }
-        .onDisappear {
-            store.setMediaPresented(false, id: coverID)
-            store.releaseRowFiles(for: media.mediaID)
-            previewRequested = false
-            Task { await model.dismissPreview() }
-        }
-    }
-
-    @ViewBuilder
-    private func downloadedContent(_ downloaded: DownloadedConversationMedia) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if presentation.kind == .image || presentation.kind == .animatedImage {
-                LocalMediaImagePreview(
-                    downloaded: downloaded,
-                    accessibilityLabel: kindLabel,
-                    accessibilityValue: byteCountLabel,
-                    accessibilityIdentifier: identifier + ".preview",
-                    onUnavailable: { store.mediaFileUnavailable(downloaded) }
-                )
-            }
-            if presentation.kind == .audio {
-                Button(playbackTitle, systemImage: playbackSymbol) {
-                    presentedSheet = .player
-                }
-                .font(.caption)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityHint("播放已下载到此设备的\(kindLabel)")
-                .accessibilityIdentifier(identifier + ".play")
-            }
-            if presentation.kind == .file, let descriptor = presentation.resourceDescriptor {
-                Button("查看文件", systemImage: "doc.text.magnifyingglass") { previewRequested = true }
-                    .font(.caption).frame(minWidth: 44, minHeight: 44)
-                    .disabled(previewRequested || model.preview != nil)
-                    .accessibilityIdentifier(identifier + ".open")
-                    .task(id: previewRequested) {
-                        guard previewRequested else { return }
-                        defer { previewRequested = false }
-                        if await model.openFilePreview(downloaded: downloaded, presentation: presentation,
-                                                       descriptor: descriptor) {
-                            store.mediaFileUnavailable(downloaded)
-                        } else if model.preview != nil {
-                            presentedSheet = .preview
-                        }
-                    }
-            }
-            if let failure = model.fileActionFailure {
-                Text(failure).font(.caption).foregroundStyle(secondaryContentColor)
-                    .accessibilityIdentifier(identifier + ".feedback")
-            }
         }
         .sheet(item: $presentedSheet) { sheet in
             switch sheet {
             case .player:
-                player(downloaded: downloaded)
+                if case .downloaded(let downloaded) = mediaNode.downloadState {
+                    player(downloaded: downloaded)
+                }
             case .preview:
                 if let item = model.preview {
                     NavigationStack(path: $quickLookPath) {
@@ -206,7 +150,236 @@ private struct ConversationMediaAttachmentRowContent: View {
         .onChange(of: presentedSheet) { _, value in
             if value == nil { Task { await model.dismissPreview() } }
         }
-        .onDisappear { previewRequested = false; Task { await model.dismissPreview() } }
+        .onChange(of: message.isWithdrawn) { _, withdrawn in
+            if withdrawn { streamingSheet = false; presentedSheet = nil }
+        }
+        .task(id: [message.id, String(message.revision), media.mediaID.rawValue].joined(separator: ":")) {
+            await store.loadMediaRow(media, from: message, presentation: presentation)
+        }
+        .onDisappear {
+            store.setMediaPresented(false, id: coverID)
+            store.releaseRowFiles(for: media.mediaID)
+            previewRequested = false
+            Task { await model.dismissPreview() }
+        }
+    }
+
+    private var usesNativeCardForeground: Bool {
+        isStandaloneSurface && presentation.kind == .file
+    }
+
+    @ViewBuilder
+    private func transferSection(mediaNode: MediaStateNode) -> some View {
+        if let transfer = mediaNode.transfer, let library {
+            MessageDownloadProgress(transfer: transfer)
+            if !transfer.actions.isEmpty {
+                ResourceTransferControls(center: library.center, transfer: transfer).id(transfer.id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileAttachmentCard(mediaNode: MediaStateNode) -> some View {
+        let displayName = presentation.resourceDescriptor?.displayName.value ?? "文件"
+        let badge = FileCardStyle.resolve(fileName: displayName, contentType: presentation.contentType)
+        let cardShape = RoundedRectangle(cornerRadius: isStandaloneSurface ? 14 : 12, style: .continuous)
+        let primaryText: Color = usesNativeCardForeground ? .primary : contentColor
+        let secondaryText: Color = usesNativeCardForeground ? .secondary : secondaryContentColor
+        let downloadedMedia: DownloadedConversationMedia? = {
+            if case .downloaded(let downloaded) = mediaNode.downloadState { return downloaded }
+            return nil
+        }()
+        let subtitle: String = {
+            var parts: [String] = []
+            if !badge.shortLabel.isEmpty { parts.append(badge.shortLabel) }
+            if presentation.byteCount > 0 { parts.append(byteCountLabel) }
+            switch mediaNode.downloadState {
+            case .notDownloaded:
+                parts.append(mediaNode.needsAuthorization ? "联网打开" : "点击下载")
+            case .downloading:
+                parts.append("正在下载")
+            case .downloaded:
+                parts.append("已下载")
+            case .failed:
+                parts.append("下载失败 · 点击重试")
+            }
+            return parts.joined(separator: " · ")
+        }()
+        let cardContent = VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(usesNativeCardForeground ? badge.accent.opacity(0.14) : Color.white.opacity(message.isOutgoing ? 0.2 : 0.12))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: badge.symbol)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(usesNativeCardForeground ? badge.accent : (message.isOutgoing ? .white : badge.accent))
+                }
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(primaryText)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityIdentifier(identifier + ".name")
+                    Text(subtitle)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(secondaryText)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                fileCardTrailingIndicator(state: mediaNode.downloadState, accent: badge.accent)
+            }
+
+            if let transfer = mediaNode.transfer, let library {
+                VStack(alignment: .leading, spacing: 6) {
+                    Divider()
+                        .opacity(usesNativeCardForeground ? 0.6 : 0.25)
+                    MessageDownloadProgress(transfer: transfer, expandsHorizontally: true)
+                    if !transfer.actions.isEmpty {
+                        ResourceTransferControls(center: library.center, transfer: transfer)
+                            .id(transfer.id)
+                            .font(.caption)
+                    }
+                }
+            }
+
+            if let failure = model.fileActionFailure {
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(secondaryText)
+                    .accessibilityIdentifier(identifier + ".feedback")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(width: isStandaloneSurface ? 248 : 232, alignment: .leading)
+        .background(
+            usesNativeCardForeground
+                ? VisualStyle.incoming
+                : (message.isOutgoing ? Color.white.opacity(0.14) : Color.primary.opacity(0.05)),
+            in: cardShape
+        )
+        .overlay {
+            if usesNativeCardForeground {
+                cardShape
+                    .strokeBorder(VisualStyle.separator, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .shadow(color: usesNativeCardForeground ? .black.opacity(0.04) : .clear, radius: 3, y: 1)
+        .contentShape(cardShape)
+
+        Group {
+            if let downloaded = downloadedMedia, let descriptor = presentation.resourceDescriptor {
+                Button {
+                    previewRequested = true
+                } label: {
+                    cardContent
+                }
+                .buttonStyle(.plain)
+                .disabled(previewRequested || model.preview != nil)
+                .accessibilityLabel("查看文件，\(displayName)")
+                .accessibilityValue(byteCountLabel)
+                .accessibilityIdentifier(identifier + ".open")
+                .task(id: previewRequested) {
+                    guard previewRequested else { return }
+                    defer { previewRequested = false }
+                    if await model.openFilePreview(downloaded: downloaded, presentation: presentation,
+                                                   descriptor: descriptor) {
+                        store.mediaFileUnavailable(downloaded)
+                    } else if model.preview != nil {
+                        presentedSheet = .preview
+                    }
+                }
+            } else if case .downloading = mediaNode.downloadState {
+                cardContent
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("正在下载文件，\(displayName)")
+                    .accessibilityIdentifier(identifier)
+            } else {
+                Button {
+                    Task {
+                        await store.downloadMedia(media, from: message)
+                        if case .downloaded = mediaNode.downloadState {
+                            previewRequested = true
+                        }
+                    }
+                } label: {
+                    cardContent
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mediaNode.downloadState == .failed ? "重新下载文件，\(displayName)" : "\(downloadTitle)，\(displayName)")
+                .accessibilityHint("优先使用本机文件，需要时下载，\(byteCountLabel)")
+                .accessibilityIdentifier(identifier)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileCardTrailingIndicator(state: ConversationMediaDownloadState, accent: Color) -> some View {
+        let iconColor: Color = usesNativeCardForeground ? accent : (message.isOutgoing ? .white : accent)
+        let circleFill: Color = usesNativeCardForeground
+            ? accent.opacity(0.12)
+            : Color.white.opacity(message.isOutgoing ? 0.18 : 0.1)
+        ZStack {
+            Circle()
+                .fill(state == .failed ? Color.red.opacity(usesNativeCardForeground ? 0.12 : 0.25) : circleFill)
+                .frame(width: 30, height: 30)
+            switch state {
+            case .notDownloaded:
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(iconColor)
+            case .downloading:
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(iconColor)
+            case .downloaded:
+                Image(systemName: "arrow.up.forward")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(iconColor)
+            case .failed:
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(usesNativeCardForeground ? Color.red : .white)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func downloadedContent(_ downloaded: DownloadedConversationMedia) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if presentation.kind == .image || presentation.kind == .animatedImage {
+                LocalMediaImagePreview(
+                    downloaded: downloaded,
+                    accessibilityLabel: kindLabel,
+                    accessibilityValue: byteCountLabel,
+                    accessibilityIdentifier: identifier + ".preview",
+                    cornerRadius: isStandaloneSurface ? 14 : 10,
+                    onUnavailable: { store.mediaFileUnavailable(downloaded) }
+                )
+            }
+            if presentation.kind == .audio {
+                Button(playbackTitle, systemImage: playbackSymbol) {
+                    presentedSheet = .player
+                }
+                .font(.caption)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityHint("播放已下载到此设备的\(kindLabel)")
+                .accessibilityIdentifier(identifier + ".play")
+            }
+            if let failure = model.fileActionFailure {
+                Text(failure).font(.caption).foregroundStyle(secondaryContentColor)
+                    .accessibilityIdentifier(identifier + ".feedback")
+            }
+        }
     }
 
     private var imageDimensions: LocalResourceImageDimensions? {
@@ -219,11 +392,28 @@ private struct ConversationMediaAttachmentRowContent: View {
 
     /// Preserve the original file for animated images and oversized originals.
     /// Quick Look owns decoding these formats instead of flattening frame zero.
-    private var nativeOriginal: (@MainActor () async -> ResourcePresentation?)? {
-        guard let descriptor = presentation.resourceDescriptor else { return nil }
+    private var usesNativeOriginalViewer: Bool {
+        guard let descriptor = presentation.resourceDescriptor else { return false }
         let largest = max(descriptor.pixelWidth ?? 0, descriptor.pixelHeight ?? 0)
-        guard presentation.kind == .animatedImage || largest > 2048 ||
-                descriptor.byteCount > 2 * 1024 * 1024 else { return nil }
+        return presentation.kind == .animatedImage || largest > 4096 ||
+            descriptor.byteCount > 12 * 1024 * 1024
+    }
+
+    private var cachedNativeOriginal: (@MainActor () async -> ResourcePresentation?)? {
+        guard usesNativeOriginalViewer, let descriptor = presentation.resourceDescriptor else { return nil }
+        return {
+            guard let file = await store.cachedLocalFile(media, from: message), !Task.isCancelled else { return nil }
+            do {
+                let lease = try await LocalMediaShareSheet.prepareLease(file.borrowFile(), kind: presentation.kind,
+                    contentType: presentation.contentType, displayName: descriptor.displayName)
+                guard !Task.isCancelled else { await lease.release(); return nil }
+                return ResourcePresentation(purpose: .preview, descriptor: descriptor, lease: lease)
+            } catch { return nil }
+        }
+    }
+
+    private var nativeOriginal: (@MainActor () async -> ResourcePresentation?)? {
+        guard usesNativeOriginalViewer, let descriptor = presentation.resourceDescriptor else { return nil }
         return {
             await store.downloadMedia(media, from: message)
             guard !Task.isCancelled, case .downloaded(let file) = store.mediaDownloadState(for: media) else { return nil }
@@ -237,7 +427,9 @@ private struct ConversationMediaAttachmentRowContent: View {
     }
 
     private func imageAttachment(mediaNode: MediaStateNode) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let cornerRadius: CGFloat = isStandaloneSurface ? 14 : 10
+        let imageShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return VStack(alignment: .leading, spacing: 6) {
             ConversationImageLayout(
                 dimensions: imageDimensions,
                 maxHeight: DuoLayoutMetrics.mediaBubbleMaxHeight(containerHeight: imWindowSize.height)
@@ -246,7 +438,10 @@ private struct ConversationMediaAttachmentRowContent: View {
                     LocalMediaImagePreview(downloaded: file, accessibilityLabel: kindLabel,
                         accessibilityValue: byteCountLabel, accessibilityIdentifier: identifier + ".preview",
                         initialImage: mediaNode.initialPreview?.image,
-                        maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue,
+                        maximumPixelSize: ConversationDetailStore.bubbleImageMaxPixelSize,
+                        cornerRadius: cornerRadius,
+                        loadCachedOriginal: { await store.cachedOriginalImage(media, from: message) },
+                        loadCachedNativeOriginal: cachedNativeOriginal,
                         loadExpanded: { await store.expandedImage(media, from: message) },
                         loadOriginal: { await store.originalImage(media, from: message) },
                         loadNativeOriginal: nativeOriginal,
@@ -265,7 +460,11 @@ private struct ConversationMediaAttachmentRowContent: View {
                 } else if message.isOutgoing, !message.isWithdrawn,
                           let pixels = store.outgoingPreview(for: media.mediaID) {
                     ZoomableConversationImage(image: pixels, originalSize: byteCountLabel,
-                        loadOriginal: { await store.originalImage(media, from: message) }, loadNativeOriginal: nativeOriginal)
+                        loadCachedOriginal: { await store.cachedOriginalImage(media, from: message) },
+                        loadCachedNativeOriginal: cachedNativeOriginal,
+                        loadExpanded: { await store.expandedImage(media, from: message) },
+                        loadOriginal: { await store.originalImage(media, from: message) },
+                        loadNativeOriginal: nativeOriginal)
                         .progressivePixelReveal(
                             progress: completionRevealProgress,
                             densityScale: 1.0,
@@ -283,8 +482,8 @@ private struct ConversationMediaAttachmentRowContent: View {
                         .transition(.opacity)
                 }
             }
-            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(.secondary.opacity(0.12), in: imageShape)
+            .clipShape(imageShape)
             .task(id: media.mediaID) {
                 UploadRevealProgressTracker.clear(for: media.mediaID)
                 guard completionRevealProgress < 0.999 else { return }
@@ -502,16 +701,54 @@ struct ResourceQuickLook: NSViewRepresentable {
 }
 #endif
 
+private struct FileCardStyle {
+    let symbol: String
+    let accent: Color
+    let shortLabel: String
+
+    static func resolve(fileName: String, contentType: String) -> Self {
+        let ext = (fileName as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let mime = contentType.lowercased()
+        if ext == "pdf" || mime == "application/pdf" {
+            return .init(symbol: "doc.richtext.fill", accent: Color(red: 0.88, green: 0.25, blue: 0.24), shortLabel: "PDF")
+        }
+        if ["doc", "docx", "rtf", "pages"].contains(ext) || mime.contains("word") {
+            return .init(symbol: "doc.text.fill", accent: Color(red: 0.16, green: 0.45, blue: 0.90), shortLabel: ext.isEmpty ? "DOC" : ext.uppercased())
+        }
+        if ["xls", "xlsx", "csv", "numbers"].contains(ext) || mime.contains("spreadsheet") || mime.contains("excel") {
+            return .init(symbol: "tablecells.fill", accent: Color(red: 0.15, green: 0.64, blue: 0.36), shortLabel: ext.isEmpty ? "XLS" : ext.uppercased())
+        }
+        if ["ppt", "pptx", "key"].contains(ext) || mime.contains("presentation") || mime.contains("powerpoint") {
+            return .init(symbol: "chart.bar.doc.horizontal.fill", accent: Color(red: 0.90, green: 0.46, blue: 0.14), shortLabel: ext.isEmpty ? "PPT" : ext.uppercased())
+        }
+        if ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "dmg", "pkg"].contains(ext) || mime.contains("zip") || mime.contains("archive") || mime.contains("compressed") {
+            return .init(symbol: "doc.zipper", accent: Color(red: 0.56, green: 0.36, blue: 0.86), shortLabel: ext.isEmpty ? "ZIP" : ext.uppercased())
+        }
+        if ["mp3", "m4a", "wav", "flac", "aac", "ogg"].contains(ext) || mime.hasPrefix("audio/") {
+            return .init(symbol: "waveform", accent: Color(red: 0.88, green: 0.27, blue: 0.50), shortLabel: ext.isEmpty ? "AUDIO" : ext.uppercased())
+        }
+        if ["swift", "json", "xml", "yaml", "yml", "py", "js", "ts", "tsx", "jsx", "kt", "java", "go", "rs", "c", "cpp", "h", "sh", "sql", "html", "css"].contains(ext) {
+            return .init(symbol: "chevron.left.forwardslash.chevron.right", accent: Color(red: 0.33, green: 0.38, blue: 0.86), shortLabel: ext.uppercased())
+        }
+        if ["txt", "md", "markdown", "log"].contains(ext) || mime.hasPrefix("text/") {
+            return .init(symbol: "doc.plaintext.fill", accent: Color(red: 0.32, green: 0.54, blue: 0.78), shortLabel: ext.isEmpty ? "TXT" : ext.uppercased())
+        }
+        let label = ext.count > 0 && ext.count <= 6 ? ext.uppercased() : "文件"
+        return .init(symbol: "doc.fill", accent: Color(red: 0.42, green: 0.48, blue: 0.56), shortLabel: label)
+    }
+}
+
 /// 消息里只展示整个附件的进度，单个分段的字节数不能当作完整下载进度。
 private struct MessageDownloadProgress: View {
     let transfer: ManagedResourceTransfer
+    var expandsHorizontally: Bool = false
 
     var body: some View {
         if transfer.waitingReason != nil || transfer.phase != .transferring {
             Text(transfer.statusDescription).font(.caption)
         } else if let total = transfer.totalBytes, total > 0, let completed = completedBytes, completed > 0 {
             ProgressView(value: Double(min(completed, total)), total: Double(total))
-                .frame(maxWidth: 160)
+                .frame(maxWidth: expandsHorizontally ? .infinity : 160)
                 .accessibilityLabel("正在下载")
         } else {
             ProgressView("正在下载").font(.caption).controlSize(.small)
@@ -631,7 +868,7 @@ private struct VideoAttachmentBubble: View {
                 let created = LocalMediaImagePreviewModel(
                     initialImage: initialPoster,
                     downloaded: posterFile,
-                    maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue
+                    maximumPixelSize: ConversationDetailStore.bubbleImageMaxPixelSize
                 )
                 posterModel = created
                 return created

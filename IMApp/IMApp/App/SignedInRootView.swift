@@ -156,9 +156,11 @@ struct SignedInRootView: View {
             fixtureInitialMentionHandles: localE2EConversationLaunchFixture?.initialMentionHandles,
             onConversationAppear: { roomID, token in
                 appStore.markConversationVisible(roomID: roomID, token: token)
+                conversationStore.markActiveConversationVisible(roomID: roomID.rawValue, token: token)
             },
             onConversationDisappear: { token in
                 appStore.markConversationDisappeared(token: token)
+                conversationStore.markActiveConversationDisappeared(token: token)
             }
         )
     }
@@ -175,9 +177,13 @@ struct SignedInRootView: View {
             }
             .onAppear {
                 rootNavigation.setLayoutMode(activeLayoutMode)
+                conversationStore.setSceneActive(scenePhase == .active)
             }
             .onChange(of: activeLayoutMode) { _, nextMode in
                 rootNavigation.setLayoutMode(nextMode)
+            }
+            .onChange(of: scenePhase) { _, nextPhase in
+                conversationStore.setSceneActive(nextPhase == .active)
             }
         }
         .observeIMWindowSize { windowSize = $0 }
@@ -273,7 +279,7 @@ struct SignedInRootView: View {
             .navigationTitle(currentSidebarTitle)
             .platformInlineNavigationTitle()
             .duoRootVerticalBarCompression()
-            .toolbar { primaryToolbarContent }
+            .toolbar { primaryToolbarContent(isSplit: false) }
             .conversationDestinations(conversationNavigationDependencies)
             .navigationDestination(for: ContactsRoute.self) { contactsDestination($0) }
             .navigationDestination(for: AccountRoute.self) { accountDestination($0) }
@@ -305,7 +311,7 @@ struct SignedInRootView: View {
             }
             .navigationTitle(currentSidebarTitle)
             .platformInlineNavigationTitle()
-            .toolbar { primaryToolbarContent }
+            .toolbar { primaryToolbarContent(isSplit: true) }
             .navigationSplitViewColumnWidth(
                 min: sidebarWidths.min,
                 ideal: sidebarWidths.ideal,
@@ -365,6 +371,7 @@ struct SignedInRootView: View {
         switch rootNavigation.conversationSelection {
         case let .room(route):
             HostedConversationDetailView(dependencies: conversationNavigationDependencies, route: route)
+                .id(route.roomID)
         case let .localDirect(route):
             if let service = conversationStore.localDirectConversationService,
                let operationID = route.operationID.uuidValue {
@@ -438,16 +445,8 @@ struct SignedInRootView: View {
     }
 
     @ToolbarContentBuilder
-    private var primaryToolbarContent: some ToolbarContent {
-        #if DEBUG
-            if rootNavigation.selectedTab == .conversations {
-                ToolbarItem(placement: .platformTopBarLeading) {
-                    ConversationSimulatorToolbarButton(simulator: conversationSimulator) {
-                        isShowingSimulatorSheet = true
-                    }
-                }
-            }
-        #endif
+    private func primaryToolbarContent(isSplit: Bool) -> some ToolbarContent {
+        let actionPlacement: ToolbarItemPlacement = isSplit ? .platformTopBarLeading : .platformTopBarTrailing
         if rootNavigation.selectedTab == .conversations {
             ToolbarItem(placement: .principal) {
                 ConnectionStatusButton(
@@ -461,12 +460,19 @@ struct SignedInRootView: View {
                 )
             }
             .duoHorizontalOnlyAxis()
-            ToolbarItem(placement: .platformTopBarTrailing) {
+            ToolbarItem(placement: actionPlacement) {
                 conversationToolsMenu
             }
             .duoVerticalPreferredAxis()
+            #if DEBUG
+                ToolbarItem(placement: .platformTopBarLeading) {
+                    ConversationSimulatorToolbarButton(simulator: conversationSimulator) {
+                        isShowingSimulatorSheet = true
+                    }
+                }
+            #endif
         } else if rootNavigation.selectedTab == .contacts {
-            ToolbarItem(placement: .platformTopBarTrailing) {
+            ToolbarItem(placement: actionPlacement) {
                 Button {
                     rootNavigation.push(ContactsRoute.addFriend)
                 } label: {

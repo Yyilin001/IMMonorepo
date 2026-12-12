@@ -88,12 +88,14 @@ struct ConversationDetailView: View {
         Group {
             switch store.state {
             case .loading:
-                ProgressView(store.initialCatchUpState == .ready ? "正在加载消息…" : "正在同步最新消息…")
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed:
                 VStack(spacing: 12) {
                     ContentUnavailableView("无法读取本地消息", systemImage: "exclamationmark.triangle")
                     Button("重试") { Task { await store.refresh() } }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .loaded:
                 VStack(spacing: 0) {
                     if let peerActions, let key = store.presentationKey, peerActions.relationship != nil, peerActions.relationship != .friend {
@@ -112,6 +114,7 @@ struct ConversationDetailView: View {
             }
         }
         .pageSurface()
+        .authorPresentationPage(context: store.authorPresentationContext)
         .overlay(alignment: .top) {
             if let notice = store.messageActionNotice {
                 Text(notice.text)
@@ -132,38 +135,13 @@ struct ConversationDetailView: View {
         .navigationTitle(store.presentationKey != nil || store.isGroupConversation ? "" : "会话")
         #else
         .navigationTitle(store.isGroupConversation ? store.title : "会话")
+        .toolbar(.visible, for: .navigationBar)
         #endif
         .platformInlineNavigationTitle()
         .toolbar {
-            if let key = store.presentationKey {
-                ToolbarItem(placement: .principal) {
-                    Button { userContext?.navigation.push(ConversationDetailDestination.profile(key)) } label: {
-                        ProfilePresentationView(key: key, size: 32) { profile in
-                            HStack(spacing: 8) {
-                                ProfileAvatar(user: profile, size: 32)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(profile.name ?? "用户").font(.headline).lineLimit(1)
-                                    headerActivity
-                                }
-                            }
-                        }
-                    }.buttonStyle(.plain).accessibilityLabel("查看对方资料").accessibilityValue(headerActivityText ?? "").accessibilityIdentifier("im.chat.peer-profile")
-                }
-                .duoHorizontalOnlyAxis()
-            } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        AuthorizedGroupAvatarView(roomID: room, size: 32, fallbackTitle: store.title)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(store.title).font(.headline).lineLimit(1)
-                            headerActivity
-                        }
-                    }
-                }
-                .duoHorizontalOnlyAxis()
-            }
+            conversationPrincipalToolbar
+            conversationToolbar
         }
-        .toolbar { conversationToolbar }
         .sheet(item: $presentedDetailSheet) { sheet in
             Group {
                 switch sheet {
@@ -201,14 +179,13 @@ struct ConversationDetailView: View {
         .chatCameraPicker(isPresented: $isPresentingCamera, isImporting: $isImportingPhotos) { media in
             await stageSelectedMedia(media)
         }
-        .task { _ = await store.composer.restoreDraft() }
-        .task { await store.observeProjectionChanges(skipInitialCatchUpGate: focusedMessageID != nil) }
-        .task { await store.pollVisibleHybridGroupEvents() }
-        .authorPresentationPage(context: store.authorPresentationContext)
+        .task(id: store.roomID) { _ = await store.composer.restoreDraft() }
+        .task(id: store.roomID) { await store.observeProjectionChanges(skipInitialCatchUpGate: focusedMessageID != nil) }
+        .task(id: store.roomID) { await store.pollVisibleHybridGroupEvents() }
         .task(id: store.composer.trackedSendIntentID) { await store.composer.observeSendConfirmation() }
         .task(id: store.composer.pendingResourceSendPage) { await store.observeResourceSends() }
         .task(id: store.composer.observesUploads) { await store.composer.observeUploadProgress() }
-        .task {
+        .task(id: store.roomID) {
             if let resourceLibrary { await store.observeDownloads(in: resourceLibrary.center) }
         }
         .onAppear {
@@ -233,7 +210,7 @@ struct ConversationDetailView: View {
             store.stopReportingVisibleMessages()
             visibleMessage = nil
         }
-        .task {
+        .task(id: store.roomID) {
             await store.groupManagement.loadGroupMembers()
             guard !Task.isCancelled else { return }
             await store.groupManagement.loadGroupRolePolicies()
@@ -266,10 +243,10 @@ struct ConversationDetailView: View {
                 Text("移除后，所有群成员都将无法查看这条消息。")
             }
         }
-        .task { await store.groupManagement.observeGroupCapabilities() }
-        .task { await store.groupManagement.observeMembership() }
-        .task { await store.groupManagement.observeMemberAdministration() }
-        .task { await store.liveActivity.observe() }
+        .task(id: store.roomID) { await store.groupManagement.observeGroupCapabilities() }
+        .task(id: store.roomID) { await store.groupManagement.observeMembership() }
+        .task(id: store.roomID) { await store.groupManagement.observeMemberAdministration() }
+        .task(id: store.roomID) { await store.liveActivity.observe() }
         .task(id: focusedMessageID) {
             guard let focusedMessageID else { return }
             await store.loadTimeline(containing: focusedMessageID)
@@ -728,6 +705,37 @@ struct ConversationDetailView: View {
             && store.directAccountKind != .system
             && store.composer.canSendInDirectConversation != false
             && (!store.composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.composer.attachments.isEmpty)
+    }
+
+    @ToolbarContentBuilder
+    private var conversationPrincipalToolbar: some ToolbarContent {
+        if let key = store.presentationKey {
+            ToolbarItem(placement: .principal) {
+                Button { userContext?.navigation.push(ConversationDetailDestination.profile(key)) } label: {
+                    ProfilePresentationView(key: key, size: 32, observesScrollVisibility: false) { profile in
+                        HStack(spacing: 8) {
+                            ProfileAvatar(user: profile, size: 32)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(profile.name ?? "用户").font(.headline).lineLimit(1)
+                                headerActivity
+                            }
+                        }
+                    }
+                }.buttonStyle(.plain).accessibilityLabel("查看对方资料").accessibilityValue(headerActivityText ?? "").accessibilityIdentifier("im.chat.peer-profile")
+            }
+            .duoHorizontalOnlyAxis()
+        } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    AuthorizedGroupAvatarView(roomID: room, size: 32, fallbackTitle: store.title)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(store.title).font(.headline).lineLimit(1)
+                        headerActivity
+                    }
+                }
+            }
+            .duoHorizontalOnlyAxis()
+        }
     }
 
     @ToolbarContentBuilder

@@ -8,6 +8,10 @@ import Observation
 @Observable
 final class ConversationDetailStore {
     static let initialTimelinePageSize = 80
+    /// 聊天气泡最大 `260×320 pt`，3x 屏点对点清晰度对应 960 px。
+    static let bubbleImageMaxPixelSize = 960
+    /// 默认相册/拍照发图与内置缩放查看器的原图解码上限。
+    static let originalImageMaxPixelSize = 2_560
     private static let timelinePageSize = 80
     /// 触发 1-RTT Tail-First 倒序首屏的最小未拉取缺口阈值。
     static let tailFirstLagThreshold: UInt64 = 200
@@ -1369,12 +1373,16 @@ final class ConversationDetailStore {
                 inspected += 1
                 do {
                     let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
-                    // A large-only cache hit is downsampled to the same bubble
-                    // size. Its handle is still scoped to the large rendition.
-                    for size in [MediaImagePreviewSize.thumbnail, .large] {
-                        guard let file = try await mediaDownloader.cachedImagePreview(media, message: location, size: size),
-                              let image = await mediaThumbnails.cachedThumbnail(fileURL: file.fileURL,
-                                  maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue) else { continue }
+                    // 优先复用大预览与气泡清晰度缓存，兼容旧 320px 缩略图缓存。
+                    for size in [MediaImagePreviewSize.large, .thumbnail] {
+                        guard let file = try await mediaDownloader.cachedImagePreview(media, message: location, size: size) else { continue }
+                        let cachedImage: SendableImage?
+                        if let sharp = await mediaThumbnails.cachedThumbnail(fileURL: file.fileURL, maximumPixelSize: Self.bubbleImageMaxPixelSize) {
+                            cachedImage = sharp
+                        } else {
+                            cachedImage = await mediaThumbnails.cachedThumbnail(fileURL: file.fileURL, maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue)
+                        }
+                        guard let image = cachedImage else { continue }
                         try Task.checkCancellation()
                         guard generation == refreshGeneration else { return }
                         let cost = image.image.estimatedMemoryBytes
@@ -1486,11 +1494,18 @@ final class ConversationDetailStore {
             } else {
                 guard !localOnly, !Task.isCancelled, imagePreviewRequestIDs[media.mediaID] == requestID,
                       containsMedia(media, from: message) else { return }
-                file = try await mediaDownloader.imagePreview(media, message: location, size: .thumbnail)
+                do {
+                    file = try await mediaDownloader.imagePreview(media, message: location, size: .large)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if ResourceFailure.deniesAccess(error) { throw error }
+                    file = try await mediaDownloader.imagePreview(media, message: location, size: .thumbnail)
+                }
                 try Task.checkCancellation()
                 let lease = try await file.borrowFile()
                 let decoded = await mediaThumbnails.thumbnail(fileURL: lease.fileURL,
-                    maximumPixelSize: MediaImagePreviewSize.thumbnail.rawValue, priority: .visible)
+                    maximumPixelSize: Self.bubbleImageMaxPixelSize, priority: .visible)
                 await lease.release()
                 try Task.checkCancellation()
                 guard let decoded else { throw MediaFileAccessError.unavailable }
@@ -1583,6 +1598,59 @@ final class ConversationDetailStore {
         return await originalImage(media, from: message)
     }
 
+    /// 只检查本机已落盘的原图（零网络请求）：
+    /// - 用户此前点击过「查看原件」且本地资源未被清理时，直接返回原图；
+    /// - 从未下载或资源已被清理时返回 `nil`，由查看器展示大预览并重新提供「查看原件」入口。
+    func cachedOriginalImage(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
+        guard !Task.isCancelled, !message.isWithdrawn, containsMedia(media, from: message),
+              let mediaDownloader, let mediaThumbnails else { return nil }
+        do {
+            let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
+            guard let image = try await mediaDownloader.localOriginalImage(
+                media,
+                message: location,
+                thumbnails: mediaThumbnails,
+                maximumPixelSize: Self.originalImageMaxPixelSize
+            ) else {
+                if case .downloaded = mediaDownloadState(for: media) {
+                    setMediaDownloadState(.notDownloaded, for: media.mediaID)
+                }
+                return nil
+            }
+            guard !Task.isCancelled, containsMedia(media, from: message) else { return nil }
+            return image.image
+        } catch {
+            if !Task.isCancelled, ResourceFailure.deniesAccess(error) { clearDeniedMedia(media.mediaID) }
+            else if case .downloaded = mediaDownloadState(for: media) {
+                setMediaDownloadState(.notDownloaded, for: media.mediaID)
+            }
+            return nil
+        }
+    }
+
+    /// 只检查本机已落盘的原件句柄（零网络请求），用于动图或超大原图重开时自动复用。
+    func cachedLocalFile(_ media: MediaReference, from message: ConversationMessageItem) async -> DownloadedConversationMedia? {
+        guard !Task.isCancelled, !message.isWithdrawn, containsMedia(media, from: message),
+              let mediaDownloader else { return nil }
+        do {
+            let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
+            guard let file = try await mediaDownloader.localFile(media, message: location) else {
+                if case .downloaded = mediaDownloadState(for: media) {
+                    setMediaDownloadState(.notDownloaded, for: media.mediaID)
+                }
+                return nil
+            }
+            guard !Task.isCancelled, containsMedia(media, from: message) else { return nil }
+            return file
+        } catch {
+            if !Task.isCancelled, ResourceFailure.deniesAccess(error) { clearDeniedMedia(media.mediaID) }
+            else if case .downloaded = mediaDownloadState(for: media) {
+                setMediaDownloadState(.notDownloaded, for: media.mediaID)
+            }
+            return nil
+        }
+    }
+
     func originalImage(_ media: MediaReference, from message: ConversationMessageItem) async -> PlatformImage? {
         guard !Task.isCancelled, !message.isWithdrawn, messages.contains(where: {
             $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media)
@@ -1591,7 +1659,7 @@ final class ConversationDetailStore {
         guard case .downloaded(let file) = mediaDownloadState(for: media), let mediaThumbnails else { return nil }
         do {
             let lease = try await file.borrowFile()
-            let image = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 2048)
+            let image = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: Self.originalImageMaxPixelSize)
             await lease.release()
             guard !Task.isCancelled, messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }) else { return nil }
             return image?.image

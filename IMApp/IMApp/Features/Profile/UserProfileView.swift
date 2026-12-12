@@ -224,9 +224,6 @@ struct UserProfileSheet: View {
             }
         }
         .background(PlatformSystemColors.systemGroupedBackground)
-        .refreshable {
-            await actions?.refresh()
-        }
         .navigationTitle("用户资料")
         .platformInlineNavigationTitle()
         .toolbar {
@@ -234,21 +231,6 @@ struct UserProfileSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-            }
-            ToolbarItem(placement: .platformTopBarTrailing) {
-                Menu {
-                    if let handle = knownIdentity?.handle.description {
-                        Button("复制公开 ID", systemImage: "doc.on.doc") {
-                            copyHandle(handle)
-                        }
-                    }
-                    Button("刷新资料", systemImage: "arrow.clockwise") {
-                        Task { await actions?.refresh() }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("更多操作")
             }
         }
         .confirmationDialog(
@@ -330,6 +312,7 @@ struct UserProfileSheet: View {
                     } label: {
                         HStack(spacing: 5) {
                             Text(handleText)
+                                .lineLimit(1)
                                 .accessibilityIdentifier("im.user.public-handle")
                             Image(systemName: copiedHandle ? "checkmark" : "doc.on.doc")
                                 .font(.caption2.weight(.semibold))
@@ -394,6 +377,7 @@ struct UserProfileSheet: View {
             Text(title)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(relationship == .stranger ? Color.secondary : style.tint)
+                .lineLimit(1)
                 .accessibilityIdentifier("im.user.relationship")
         }
         .padding(.horizontal, 10)

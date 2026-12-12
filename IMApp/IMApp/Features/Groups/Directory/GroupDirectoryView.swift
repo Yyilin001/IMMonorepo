@@ -124,8 +124,13 @@ struct GroupDirectoryView: View {
                             HStack(spacing: 12) {
                                 AuthorizedGroupAvatarView(roomID: item.roomID, size: 48, fallbackTitle: item.title)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.title).font(.body.weight(.medium))
-                                    if item.isArchived { Label("隐藏的聊天", systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary) }
+                                    Text(item.title).font(.body.weight(.medium)).lineLimit(1)
+                                    if item.isArchived {
+                                        Label("隐藏的聊天", systemImage: "eye.slash")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -158,7 +163,6 @@ struct GroupDirectoryView: View {
             }
             await store.refresh()
         }
-        .refreshable { await store.refresh() }
         .sheet(isPresented: $creating, onDismiss: {
             guard let room = createdRoom else { return }
             createdRoom = nil; title = ""; members = ""

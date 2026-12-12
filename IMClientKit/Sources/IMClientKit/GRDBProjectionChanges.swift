@@ -130,7 +130,13 @@ final class ProjectionTransactionObserver: TransactionObserver {
     /// - Parameter db: 已回滚的数据库。
     func databaseDidRollback(_ db: Database) { pending = .none; presentationRows = [:]; roomRows.removeAll(); hasUnscopedRoomChange = false; willCommit = nil }
 
-    private static let roomScopedTables: Set<String> = ["message_projections", "direct_read_receipt_projections", "room_read_watermarks"]
+    private static let roomScopedTables: Set<String> = [
+        "message_projections",
+        "direct_read_receipt_projections",
+        "room_read_watermarks",
+        "read_receipt_intents",
+        "read_receipt_operations"
+    ]
 
     /// 把单张表的变更映射到可见作用域。
     ///
@@ -195,8 +201,10 @@ final class ProjectionTransactionObserver: TransactionObserver {
                          requiresImmediateRefresh: table == "profile_invalidations" || kind != .insert)
         case "role_policy_recovery_requests":
             return .init(scopes: .conversationMetadata, requiresImmediateRefresh: false)
-        case "direct_read_receipt_projections", "room_read_watermarks", "read_receipt_intents", "read_receipt_operations":
+        case "direct_read_receipt_projections":
             return .init(scopes: .conversationTimeline, requiresImmediateRefresh: false)
+        case "room_read_watermarks", "read_receipt_intents", "read_receipt_operations":
+            return .init(scopes: [.conversations, .conversationTimeline], requiresImmediateRefresh: false)
         case "read_receipt_archives":
             return .init(scopes: [.conversations, .conversationTimeline], requiresImmediateRefresh: false)
         case "send_intents", "message_send_operations", "forward_plan_operations":

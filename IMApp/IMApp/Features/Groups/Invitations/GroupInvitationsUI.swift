@@ -479,7 +479,6 @@ struct GroupInvitationManagementSheet: View {
             .navigationTitle("群邀请与审批")
             .platformInlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.accessibilityIdentifier("im.group-invite.done") } }
-            .refreshable { await store.loadManagement(roomID: roomID) }
             .task { await store.loadManagement(roomID: roomID) }
             .task { await store.observePending(roomID:roomID) }
         }

@@ -362,6 +362,72 @@ struct ConversationListIndexTests {
         #expect(presentation.rowNodes.liveCount == 0)
     }
 
+    @Test("选中与打开活跃会话时立即本地清零未读，分栏收新消息不反弹且统一同步角标")
+    func activeConversationClearsUnreadLocallyAndSuppressesSplitViewBounce() async throws {
+        let t1 = Date(timeIntervalSince1970: 1_000)
+        let t2 = Date(timeIntervalSince1970: 2_000)
+        let t3 = Date(timeIntervalSince1970: 3_000)
+        let t4 = Date(timeIntervalSince1970: 4_000)
+        let source = IncrementalConversationDataSourceSpy(initial: [
+            makeItem(id: "r1", preview: "unread in r1", lastActivity: t2, unreadCount: 3),
+            makeItem(id: "r2", preview: "unread in r2", lastActivity: t1, unreadCount: 2)
+        ])
+        await source.setBadge(5)
+        let notifier = ProjectionChangeNotifier()
+        let store = ConversationListStore(environment: .init(
+            userID: "user-1",
+            projections: .init(dataSource: source),
+            runtime: .init(projectionChangeNotifier: notifier)
+        ))
+        await store.refresh()
+        var reportedBadges: [Int] = []
+        let badgeTask = Task { await store.observeUnreadBadge { reportedBadges.append($0) } }
+        defer { badgeTask.cancel() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.unmutedUnreadBadgeCount != 5 {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+
+        // 1. 点击选中 r1：同步立即清零 r1 未读，并扣减未免打扰总角标（5 -> 2）
+        store.markConversationSelectedLocally(roomID: "r1")
+        #expect(store.item(for: "r1")?.unreadCount == 0)
+        #expect(store.item(for: "r2")?.unreadCount == 2)
+        #expect(store.unmutedUnreadBadgeCount == 2)
+
+        // 2. 分栏详情页接管 r1 后，即使 r1 收到新消息（服务端/SQLite 尚未写完已读），仍保持 0 不反弹
+        let token = UUID()
+        store.markActiveConversationVisible(roomID: "r1", token: token)
+        await source.upsert(makeItem(id: "r1", preview: "new live message", lastActivity: t3, unreadCount: 4))
+        await source.setBadge(6)
+        await store.refresh(request: .init(generation: 2, requiresImmediateRefresh: true, scopes: .conversations, roomIDs: ["r1"]))
+        #expect(store.item(for: "r1")?.preview == "new live message")
+        #expect(store.item(for: "r1")?.unreadCount == 0)
+        #expect(store.unmutedUnreadBadgeCount == 2)
+        let badgeReadsBefore = await source.badgeReads
+        await notifier.publish(.init(scopes: .conversations, requiresImmediateRefresh: true, roomIDs: ["r1"]))
+        while await source.badgeReads == badgeReadsBefore {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(store.unmutedUnreadBadgeCount == 2)
+
+        // 3. 切走详情页并完成已读同步后，其他新消息恢复正常递增
+        store.markActiveConversationDisappeared(token: token)
+        await source.upsert(makeItem(id: "r1", preview: "after leave", lastActivity: t4, unreadCount: 1))
+        await source.setBadge(3)
+        await store.refresh(request: .init(generation: 3, requiresImmediateRefresh: true, scopes: .conversations, roomIDs: ["r1"]))
+        #expect(store.item(for: "r1")?.unreadCount == 1)
+        await notifier.publish(.init(scopes: .conversations, requiresImmediateRefresh: true, roomIDs: ["r1"]))
+        while store.unmutedUnreadBadgeCount != 3 {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        badgeTask.cancel()
+        await badgeTask.value
+    }
+
     private func makeItem(
         id: String,
         preview: String = "msg",

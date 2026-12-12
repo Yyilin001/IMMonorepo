@@ -521,7 +521,6 @@ struct PublicIdentitySettingsView: View {
         .groupedPageSurface()
         .navigationTitle("个人资料").platformInlineNavigationTitle()
         .task { await store.load() }
-        .refreshable { await store.load() }
         .onChange(of: store.currentAvatar?.mediaID) { _, _ in avatarRefreshGeneration += 1 }
         .task(id: avatarRefreshGeneration) {
             guard avatarRefreshGeneration > 0 else { return }

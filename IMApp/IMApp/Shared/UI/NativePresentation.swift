@@ -131,6 +131,7 @@ struct SettingsLabel: View {
                 .accessibilityHidden(true)
             Text(title)
                 .foregroundStyle(Color.primary)
+                .lineLimit(1)
             Spacer()
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -175,10 +176,19 @@ struct AccountHomeView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(displayName.isEmpty ? "我的资料" : displayName)
-                    .font(.title3.weight(.semibold)).foregroundStyle(.primary)
-                if !handle.isEmpty { Text(handle).font(.subheadline).foregroundStyle(.secondary) }
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if !handle.isEmpty {
+                    Text(handle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Text(canOpenPublicIdentity ? "编辑个人资料" : "个人空间")
-                    .font(.caption).foregroundStyle(VisualStyle.accent)
+                    .font(.caption)
+                    .foregroundStyle(VisualStyle.accent)
+                    .lineLimit(1)
             }
             Spacer(minLength: 4)
             if canOpenPublicIdentity {

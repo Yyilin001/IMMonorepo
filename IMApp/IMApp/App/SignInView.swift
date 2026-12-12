@@ -4,19 +4,29 @@ import OSLog
 import SwiftUI
 
 struct SignInView: View {
+    private enum Field: Hashable {
+        case accountHandle
+        case password
+        case publicHandle
+        case displayName
+    }
+
     @State private var accountRecoveryPath = NavigationPath()
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: AppStore
     let authenticationMessage: String?
     @State private var accountHandle = ""
     @State private var password = ""
     @State private var publicHandle = ""
     @State private var displayName = ""
+    @State private var isPasswordVisible = false
     @State private var mode: AppStore.PasswordMode = .signIn
     @State private var inputValidationMessage: String?
     @State private var actionTask: Task<Void, Never>?
     @State private var securityPresented = false
+    @FocusState private var focusedField: Field?
 
     init(
         store: AppStore,
@@ -36,122 +46,95 @@ struct SignInView: View {
         _displayName = State(initialValue: initialDisplayName ?? "")
     }
 
+    private var isCompactForKeyboard: Bool {
+        focusedField != nil
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 24) {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Image(systemName: "bubble.left.and.bubble.right.fill")
-                            .font(.system(size: 32, weight: .semibold))
-                            .foregroundStyle(VisualStyle.accent)
-                            .frame(width: 72, height: 72)
-                            .background(VisualStyle.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 24))
-                            .accessibilityHidden(true)
-                        Text(mode == .register ? "开启新的交流" : "欢迎回来")
-                            .font(.largeTitle.weight(.bold))
-                            .accessibilityAddTraits(.isHeader)
-                        Text(mode == .register ? "创建账号，与朋友保持联系。" : "让每一次交流，更近一点。")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }.padding(.top, 24).padding(.bottom, 8)
-                }
-                VStack {
-                    Picker("操作", selection: $mode) {
-                        Text("登录").tag(AppStore.PasswordMode.signIn)
-                        Text("注册").tag(AppStore.PasswordMode.register)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("im.password.mode")
-                }
-                if let feedbackMessage {
-                    VStack {
-                        Text(feedbackMessage)
-                            .font(.body)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("im.authentication.message")
-                    }
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("账号信息").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField("账号", text: $accountHandle)
-                        .textContentType(.username)
-                        .platformAutocapitalizationDisabled()
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("im.password.account-handle")
-                        .inputSurface()
-                    SecureField("密码", text: $password)
-                        .textContentType(mode == .register ? .newPassword : .password)
-                        .platformAutocapitalizationDisabled()
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("im.password.value")
-                        .inputSurface()
-                    if mode == .register {
-                        TextField("公开 ID", text: $publicHandle)
-                            .platformAutocapitalizationDisabled()
-                            .autocorrectionDisabled()
-                            .accessibilityHint("例如 @alice")
-                            .accessibilityIdentifier("im.identity.public-handle")
-                            .inputSurface()
-                        TextField("显示名称", text: $displayName)
-                            .accessibilityIdentifier("im.identity.display-name")
-                            .inputSurface()
-                        Text("请妥善保存密码。注册后可在“我的 → 账号安全”设置离线恢复码；密码和恢复码都丢失后，将无法找回账号。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Button {
-                        guard canSubmitPasswordAction else {
-                            inputValidationMessage = validationMessage
-                            return
+        GeometryReader { geometry in
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if !isCompactForKeyboard && !dynamicTypeSize.isAccessibilitySize {
+                            Spacer(minLength: 24)
                         }
 
-                        inputValidationMessage = nil
-                        let submittedPassword = password
-                        password = ""
-                        run { [accountHandle, mode, publicHandle, displayName] in
-                            await store.authenticatePassword(
-                                accountHandle: accountHandle,
-                                password: submittedPassword,
-                                mode: mode,
-                                publicHandle: publicHandle,
-                                displayName: displayName
-                            )
-                        }
-                    } label: {
-                        if store.route == .authenticating {
-                            ProgressView("正在验证身份…")
-                        } else {
-                            Text(mode == .register ? "注册" : "登录")
-                        }
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("im.password.submit")
-                }
+                        VStack(spacing: isCompactForKeyboard ? 16 : 24) {
+                            if !dynamicTypeSize.isAccessibilitySize {
+                                brandHeader
+                            }
 
-                VStack {
-                    Button { securityPresented = true } label: {
-                        Text("找回账号与账号安全")
-                            .font(.subheadline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
+                            formCard
+
+                            Button {
+                                focusedField = nil
+                                securityPresented = true
+                            } label: {
+                                Label("找回账号与账号安全", systemImage: "key.viewfinder")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("im.security.open")
+                        }
+                        .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 16 : 20)
+                        .padding(.top, isCompactForKeyboard ? 12 : 24)
+                        .padding(.bottom, 28)
+                        #if os(macOS)
+                        .frame(maxWidth: 420)
+                        #else
+                        .frame(maxWidth: 460)
+                        #endif
+                        .frame(maxWidth: .infinity)
+
+                        if !isCompactForKeyboard && !dynamicTypeSize.isAccessibilitySize {
+                            Spacer(minLength: 28)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("im.security.open")
+                    .frame(minHeight: geometry.size.height)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        focusedField = nil
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .platformScrollDismissesKeyboardInteractively()
+                .onChange(of: focusedField) { _, nextField in
+                    guard let nextField else { return }
+                    let targetID: AnyHashable = (nextField == .password && mode == .signIn) || nextField == .displayName
+                        ? AnyHashable("im.signin.submit-anchor")
+                        : AnyHashable(nextField)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(60))
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            scrollProxy.scrollTo(targetID, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: mode) { _, _ in
+                    inputValidationMessage = nil
+                    if mode == .signIn && (focusedField == .publicHandle || focusedField == .displayName) {
+                        focusedField = .password
+                    }
                 }
             }
-            .padding(dynamicTypeSize.isAccessibilitySize ? 16 : 24)
-            #if os(macOS)
-            .frame(maxWidth: 400)
-            #else
-            .frame(maxWidth: 480)
-            #endif
-            .frame(maxWidth: .infinity)
         }
-        .platformScrollDismissesKeyboardInteractively()
-        .pageSurface()
+        .background(PlatformSystemColors.systemGroupedBackground.ignoresSafeArea())
         .navigationTitle(mode == .register ? "注册" : "登录")
         .platformInlineNavigationTitle()
+        #if os(iOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    focusedField = nil
+                }
+                .fontWeight(.semibold)
+            }
+        }
+        #endif
         .sheet(isPresented: $securityPresented) {
             if let client = store.passwordLifecycleClient() {
                 NavigationStack(path: $accountRecoveryPath) { AccountSecurityView(client: client, initialAction: .recover) }
@@ -167,6 +150,227 @@ struct SignInView: View {
             if let updatedMessage {
                 announceAccessibilityAnnouncement(updatedMessage)
             }
+        }
+    }
+
+    private var brandHeader: some View {
+        VStack(spacing: isCompactForKeyboard ? 8 : 12) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: isCompactForKeyboard ? 24 : 30, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: isCompactForKeyboard ? 52 : 66, height: isCompactForKeyboard ? 52 : 66)
+                .background(
+                    LinearGradient(
+                        colors: [VisualStyle.accent, VisualStyle.accent.opacity(0.78)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: isCompactForKeyboard ? 16 : 20, style: .continuous)
+                )
+                .shadow(color: VisualStyle.accent.opacity(colorScheme == .dark ? 0.25 : 0.22), radius: 12, y: 5)
+                .accessibilityHidden(true)
+
+            VStack(spacing: 4) {
+                Text(mode == .register ? "创建新账号" : "欢迎回来")
+                    .font(isCompactForKeyboard ? .title2.weight(.bold) : .title.weight(.bold))
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                if !isCompactForKeyboard {
+                    Text(mode == .register ? "填写以下信息，开始与朋友畅聊。" : "让每一次交流，更近一点。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.2), value: isCompactForKeyboard)
+    }
+
+    private var formCard: some View {
+        let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return VStack(alignment: .leading, spacing: 16) {
+            Picker("操作", selection: $mode) {
+                Text("登录").tag(AppStore.PasswordMode.signIn)
+                Text("注册").tag(AppStore.PasswordMode.register)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("im.password.mode")
+
+            if let feedbackMessage {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                        .accessibilityHidden(true)
+                    Text(feedbackMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("im.authentication.message")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(colorScheme == .dark ? 0.18 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                fieldRow(symbol: "person.fill", isFocused: focusedField == .accountHandle) {
+                    TextField("账号", text: $accountHandle)
+                        .textContentType(.username)
+                        .platformAutocapitalizationDisabled()
+                        .autocorrectionDisabled()
+                        .submitLabel(.next)
+                        .focused($focusedField, equals: .accountHandle)
+                        .onSubmit { focusedField = .password }
+                        .accessibilityIdentifier("im.password.account-handle")
+                }
+                .id(Field.accountHandle)
+
+                fieldRow(symbol: "lock.fill", isFocused: focusedField == .password) {
+                    HStack(spacing: 8) {
+                        Group {
+                            if isPasswordVisible {
+                                TextField("密码", text: $password)
+                            } else {
+                                SecureField("密码", text: $password)
+                            }
+                        }
+                        .textContentType(mode == .register ? .newPassword : .password)
+                        .platformAutocapitalizationDisabled()
+                        .autocorrectionDisabled()
+                        .submitLabel(mode == .register ? .next : .go)
+                        .focused($focusedField, equals: .password)
+                        .onSubmit {
+                            if mode == .register {
+                                focusedField = .publicHandle
+                            } else {
+                                submit()
+                            }
+                        }
+                        .accessibilityIdentifier("im.password.value")
+
+                        Button {
+                            isPasswordVisible.toggle()
+                        } label: {
+                            Image(systemName: isPasswordVisible ? "eye.slash" : "eye")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isPasswordVisible ? "隐藏密码" : "显示密码")
+                    }
+                }
+                .id(Field.password)
+
+                if mode == .register {
+                    fieldRow(symbol: "at", isFocused: focusedField == .publicHandle) {
+                        TextField("公开 ID（例如 @alice）", text: $publicHandle)
+                            .platformAutocapitalizationDisabled()
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .focused($focusedField, equals: .publicHandle)
+                            .onSubmit { focusedField = .displayName }
+                            .accessibilityHint("例如 @alice")
+                            .accessibilityIdentifier("im.identity.public-handle")
+                    }
+                    .id(Field.publicHandle)
+
+                    fieldRow(symbol: "person.text.rectangle", isFocused: focusedField == .displayName) {
+                        TextField("显示名称", text: $displayName)
+                            .submitLabel(.go)
+                            .focused($focusedField, equals: .displayName)
+                            .onSubmit { submit() }
+                            .accessibilityIdentifier("im.identity.display-name")
+                    }
+                    .id(Field.displayName)
+
+                    Text("请妥善保存密码。注册后可在“我的 → 账号安全”设置离线恢复码；密码和恢复码都丢失后，将无法找回账号。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 2)
+                }
+            }
+
+            Button(action: submit) {
+                HStack(spacing: 8) {
+                    if store.route == .authenticating {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("正在验证身份…")
+                    } else {
+                        Text(mode == .register ? "注册" : "登录")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .controlSize(.large)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("im.password.submit")
+            .id("im.signin.submit-anchor")
+        }
+        .padding(20)
+        .background(VisualStyle.surface, in: cardShape)
+        .overlay {
+            cardShape
+                .strokeBorder(VisualStyle.separator, lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.05), radius: 14, y: 6)
+    }
+
+    private func fieldRow<Content: View>(
+        symbol: String,
+        isFocused: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(isFocused ? VisualStyle.accent : .secondary)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            content()
+                .textFieldStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+        .background(PlatformSystemColors.secondarySystemBackground, in: shape)
+        .overlay {
+            shape
+                .strokeBorder(isFocused ? VisualStyle.accent : VisualStyle.separator.opacity(0.7), lineWidth: isFocused ? 1.5 : 0.5)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func submit() {
+        focusedField = nil
+        guard canSubmitPasswordAction else {
+            inputValidationMessage = validationMessage
+            return
+        }
+
+        inputValidationMessage = nil
+        let submittedPassword = password
+        password = ""
+        run { [accountHandle, mode, publicHandle, displayName] in
+            await store.authenticatePassword(
+                accountHandle: accountHandle,
+                password: submittedPassword,
+                mode: mode,
+                publicHandle: publicHandle,
+                displayName: displayName
+            )
         }
     }
 

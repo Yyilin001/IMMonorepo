@@ -19,7 +19,7 @@ final class LocalMediaImagePreviewModel {
     @ObservationIgnored
     private let maximumPixelSize: Int
 
-    init(initialImage: PlatformImage? = nil, downloaded: DownloadedConversationMedia? = nil, maximumPixelSize: Int = 2048) {
+    init(initialImage: PlatformImage? = nil, downloaded: DownloadedConversationMedia? = nil, maximumPixelSize: Int = 2560) {
         self.image = initialImage
         self.loadedFile = initialImage == nil ? nil : downloaded
         self.maximumPixelSize = maximumPixelSize

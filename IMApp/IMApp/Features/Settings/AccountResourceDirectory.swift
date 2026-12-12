@@ -55,7 +55,7 @@ struct AccountResourceDirectory: View {
                     NavigationLink {
                         AccountResourceDetail(library: library, key: entry.descriptor.key)
                     } label: {
-                        ResourceDirectoryRow(entry: entry)
+                        ResourceDirectoryRow(library: library, entry: entry)
                     }
                     .disabled(stale)
                 }
@@ -128,6 +128,7 @@ struct AccountResourceDirectory: View {
 }
 
 private struct ResourceDirectoryRow: View {
+    let library: AccountResourceLibrary
     let entry: ResourceDirectoryEntry
 
     private var status: String {
@@ -139,15 +140,90 @@ private struct ResourceDirectoryRow: View {
     }
 
     var body: some View {
-        Label {
+        HStack(spacing: 12) {
+            ResourceDirectoryThumbnail(library: library, entry: entry)
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.descriptor.displayName.value).lineLimit(2)
+                Text(entry.descriptor.displayName.value)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
                 Text("\(ResourceDisplay.bytes(entry.descriptor.byteCount)) · \(status)")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-        } icon: { Image(systemName: ResourceDisplay.symbol(entry.descriptor.kind)) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ResourceDirectoryThumbnail: View {
+    let library: AccountResourceLibrary
+    let entry: ResourceDirectoryEntry
+    @Environment(\.mediaThumbnailCache) private var thumbnailCache
+    @State private var thumbnail: PlatformImage?
+
+    private var isVisualMedia: Bool {
+        [.image, .animatedImage, .video].contains(entry.descriptor.kind)
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+    }
+
+    var body: some View {
+        ZStack {
+            shape.fill(isVisualMedia ? Color.secondary.opacity(0.12) : VisualStyle.accent.opacity(0.10))
+            if let thumbnail {
+                Image(platformImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 48, height: 48)
+                    .clipped()
+            } else {
+                Image(systemName: ResourceDisplay.symbol(entry.descriptor.kind))
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(isVisualMedia ? Color.secondary : VisualStyle.accent)
+            }
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(shape)
+        .overlay(alignment: .bottomTrailing) {
+            if entry.descriptor.kind == .video {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .background(.black.opacity(0.65), in: Circle())
+                    .padding(3)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: entry.descriptor.key) {
+            guard isVisualMedia, let thumbnailCache else { return }
+            do {
+                guard let detail = try await library.center.details(for: entry.descriptor.key),
+                      let source = detail.sources.first else { return }
+                let file = try await library.downloader.displayImage(
+                    .init(mediaID: entry.descriptor.key.mediaID),
+                    message: source.location,
+                    size: .thumbnail,
+                    kind: entry.descriptor.kind,
+                    byteCount: entry.descriptor.byteCount
+                )
+                try Task.checkCancellation()
+                let lease = try await file.borrowFile()
+                defer { Task { await lease.release() } }
+                let decoded = await thumbnailCache.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 160)
+                guard !Task.isCancelled else { return }
+                thumbnail = decoded?.image
+            } catch {
+                // 保持图标占位，不打断目录浏览。
+            }
+        }
     }
 }
 
@@ -165,7 +241,6 @@ struct AccountResourceDetail: View {
     @State private var command: Command?
     @State private var started = false
     @State private var preview: ResourcePresentation?
-    @State private var share: ConversationMediaFileLease?
     @State private var streaming = false
     @State private var plan: ResourceCleanupPlan?
     @State private var generation = UUID()
@@ -174,7 +249,7 @@ struct AccountResourceDetail: View {
     @State private var moreSources: [ResourceMessageSource] = []
     @State private var nextSource: ResourceSourceCursor?
 
-    private enum Command: Equatable { case open, share, keep, unkeep, download, cleanup, sources }
+    private enum Command: Equatable { case open, keep, unkeep, download, cleanup, sources }
     private var original: ResourceVariantSnapshot? {
         detail?.variants.first { $0.descriptor.key.rendition == .original }
     }
@@ -201,6 +276,8 @@ struct AccountResourceDetail: View {
                     }
                     Label(detail.descriptor.displayName.value, systemImage: ResourceDisplay.symbol(detail.descriptor.kind))
                         .font(.headline)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
                     LabeledContent("大小", value: ResourceDisplay.bytes(detail.descriptor.byteCount))
                     LabeledContent("本机状态", value: localStatus)
                     if let transfer {
@@ -215,7 +292,6 @@ struct AccountResourceDetail: View {
                             Button("播放", systemImage: "play.circle") { streaming = true }
                         }
                         Button(hasOriginal ? "打开原件" : "下载并打开原件", systemImage: "doc.text.magnifyingglass") { command = .open }
-                        Button("分享原件", systemImage: "square.and.arrow.up") { command = .share }
                         if !hasOriginal && transfer == nil {
                             Button("下载到本机", systemImage: "arrow.down.circle") { command = .download }
                         }
@@ -227,7 +303,7 @@ struct AccountResourceDetail: View {
                     }
                     Button("清理本机副本", role: .destructive) { command = .cleanup }
                 } footer: {
-                    Text("保留的文件不会被自动清理。打开与分享时优先使用本机文件，已撤回或下架的资源无法使用。")
+                    Text("保留的文件不会被自动清理。打开时优先使用本机文件，已撤回或下架的资源无法使用。")
                 }
                 .disabled(stale || command != nil)
                 if preferredSource == nil {
@@ -270,7 +346,6 @@ struct AccountResourceDetail: View {
                     onDownload: { command = .download })
             }
         }
-        .sheet(item: $share) { LocalMediaShareSheet(lease: $0) }
         .sheet(item: $preview) { value in
             NavigationStack {
                 ResourceQuickLook(presentation: value)
@@ -327,7 +402,6 @@ struct AccountResourceDetail: View {
                 hero = nil
                 preview = nil
                 streaming = false
-                share = nil
                 command = nil
                 plan = nil
                 feedback = "此文件已不可访问。"
@@ -346,7 +420,6 @@ struct AccountResourceDetail: View {
             hero = nil
             preview = nil
             streaming = false
-            share = nil
             command = nil
             plan = nil
             detail = nil
@@ -422,14 +495,13 @@ struct AccountResourceDetail: View {
             }
             if action == .download || (action == .keep && !hasOriginal) {
                 _ = try await library.center.prepareMessageDownload(mediaID: key.mediaID, message: source.location)
-            } else if action == .open || action == .share {
+            } else if action == .open {
                 let file = try await library.downloader.download(.init(mediaID: key.mediaID), message: source.location)
                 try Task.checkCancellation()
                 let lease = try await LocalMediaShareSheet.prepareLease(file.borrowFile(), kind: descriptor.kind,
                     contentType: descriptor.contentType, displayName: descriptor.displayName)
                 guard !Task.isCancelled, self.source == source, !stale else { await lease.release(); return }
-                if action == .open { preview = .init(purpose: .preview, descriptor: descriptor, lease: lease) }
-                else { share = lease }
+                preview = .init(purpose: .preview, descriptor: descriptor, lease: lease)
             }
             await reload()
         } catch is CancellationError {} catch {
@@ -438,7 +510,6 @@ struct AccountResourceDetail: View {
                 hero = nil
                 preview = nil
                 streaming = false
-                share = nil
                 self.detail = nil
                 stale = true
             }

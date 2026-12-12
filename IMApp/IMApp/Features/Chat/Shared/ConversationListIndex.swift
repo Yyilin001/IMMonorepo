@@ -79,6 +79,23 @@ struct ConversationListCollection: RandomAccessCollection, Equatable, Sendable {
     func item(for roomID: String) -> ConversationListItem? {
         backing.element(for: roomID)
     }
+
+    /// 在不改变排序的前提下原地替换单个会话项（用于本地即时清零未读等 O(1) 刷新）。
+    func replacingItem(_ updated: ConversationListItem) -> ConversationListCollection {
+        guard backing.element(for: updated.id) != nil else { return self }
+        var elements = backing.elements
+        elements[updated.id] = updated
+        return ConversationListCollection(
+            backing: RankedCollection(
+                orderedIDs: backing.orderedIDs,
+                elements: elements,
+                totalCount: backing.totalCount,
+                membershipVersion: backing.membershipVersion
+            ),
+            archivedFilter: archivedFilter,
+            orderRevision: orderRevision
+        )
+    }
 }
 
 /// 会话列表内存索引：对 `RankedIndex<String, ConversationSortKey, ConversationListItem>` 的轻量业务封装。
@@ -208,6 +225,11 @@ actor ConversationListIndexActor {
         }
         guard delta.didChange else { return (delta, nil) }
         return (delta, index.collection(archivedFilter: archivedFilter))
+    }
+
+    func updateExistingItem(_ item: ConversationListItem) {
+        guard index.contains(item.id) else { return }
+        _ = index.applyDelta(requestedRoomIDs: [item.id], fetched: [item])
     }
 
     func rank(of roomID: String) -> Int? {

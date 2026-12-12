@@ -161,8 +161,8 @@ struct ConversationSettingsView: View {
                         HStack(spacing: 12) {
                             ProfileAvatar(user: profile, size: 52)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(profile.name ?? "用户").font(.headline)
-                                Text("查看用户资料").font(.footnote).foregroundStyle(.secondary)
+                                Text(profile.name ?? "用户").font(.headline).lineLimit(1)
+                                Text("查看用户资料").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
@@ -192,7 +192,7 @@ struct ConversationSettingsView: View {
     private func groupIdentity(room: RoomID) -> some View {
         HStack(spacing: 12) {
             AuthorizedGroupAvatarView(roomID: room, size: 52, fallbackTitle: store.title)
-            Text(store.title).font(.headline)
+            Text(store.title).font(.headline).lineLimit(2)
             Spacer()
             if store.hasGroupAvatarManagement {
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
@@ -230,7 +230,7 @@ struct ConversationSettingsView: View {
                 .frame(width: 30, height: 30)
                 .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityHidden(true)
-            Text(title).foregroundStyle(.primary)
+            Text(title).foregroundStyle(.primary).lineLimit(1)
         }
     }
     private func action(_ title: String, symbol: String, color: Color, identifier: String,

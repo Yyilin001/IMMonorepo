@@ -112,6 +112,7 @@ struct MessageSearchView: View {
                                     Text(hit.createdAt, format: .dateTime.year().month().day().hour().minute())
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                             }
                             .accessibilityLabel(hit.text)

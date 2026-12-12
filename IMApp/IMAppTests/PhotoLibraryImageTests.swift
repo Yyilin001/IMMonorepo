@@ -147,19 +147,25 @@ struct PhotoLibraryImageTests {
 
     @MainActor @Test func imageLayoutReservesIdenticalSpaceBeforeAndAfterDecode() throws {
         let dimensions = try LocalResourceImageDimensions(width: 1536, height: 2048)
-        let expected = CGSize(width: 240, height: 320)
+        let expected = CGSize(width: 220, height: 220 * 2048.0 / 1536.0)
         #expect(ConversationImageLayout.size(dimensions: dimensions) == expected)
         #expect(ConversationImageLayout.size(dimensions: dimensions, availableWidth: 180) == CGSize(width: 180, height: 240))
+        // 超高图保持固定宽度，高度按 maxHeight 裁切而不压缩宽度
+        let tall = try LocalResourceImageDimensions(width: 1000, height: 3000)
+        #expect(ConversationImageLayout.size(dimensions: tall) == CGSize(width: 220, height: 320))
         let placeholder = ImageRenderer(content: ConversationImageLayout(dimensions: dimensions) {
             ConversationMediaPlaceholder()
         })
         let decoded = ImageRenderer(content: ConversationImageLayout(dimensions: dimensions) {
-            Image(systemName: "photo").resizable().scaledToFit()
+            Image(systemName: "photo").resizable().scaledToFill().clipped()
         })
         placeholder.proposedSize = .init(width: 260, height: nil)
         decoded.proposedSize = .init(width: 260, height: nil)
-        #expect(try #require(placeholder.uiImage).size == expected)
-        #expect(try #require(decoded.uiImage).size == expected)
+        let placeholderSize = try #require(placeholder.uiImage).size
+        let decodedSize = try #require(decoded.uiImage).size
+        #expect(placeholderSize == decodedSize)
+        #expect(abs(placeholderSize.width - expected.width) <= 1)
+        #expect(abs(placeholderSize.height - expected.height) <= 1)
     }
 
     @MainActor @Test func preparingAttachmentKeepsPlaceholderAcrossProcessingUpdates() throws {
@@ -175,17 +181,20 @@ struct PhotoLibraryImageTests {
         let preparing = try rendered(completed: 0, status: "正在准备附件")
         let processing = try rendered(completed: 1, status: "正在安全处理")
         #expect(preparing == processing)
-        #expect(preparing.height >= 120)
+        #expect(preparing.height >= 80)
     }
 
     @MainActor @Test func cacheLookupAndDownloadPlaceholdersKeepImageGeometry() throws {
         let dimensions = try LocalResourceImageDimensions(width: 1536, height: 2048)
+        let expected = ConversationImageLayout.size(dimensions: dimensions)
         for availability in ConversationImageAvailabilityPlaceholder.Availability.allCases {
             let renderer = ImageRenderer(content: ConversationImageLayout(dimensions: dimensions) {
                 ConversationImageAvailabilityPlaceholder(availability: availability, download: {})
             })
             renderer.proposedSize = .init(width: 260, height: nil)
-            #expect(try #require(renderer.uiImage).size == CGSize(width: 240, height: 320))
+            let renderedSize = try #require(renderer.uiImage).size
+            #expect(abs(renderedSize.width - expected.width) <= 1)
+            #expect(abs(renderedSize.height - expected.height) <= 1)
         }
     }
 

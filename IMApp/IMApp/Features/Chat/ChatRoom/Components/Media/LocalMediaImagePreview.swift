@@ -11,6 +11,9 @@ struct LocalMediaImagePreview: View {
     let initialImage: PlatformImage?
     let onUnavailable: @MainActor () -> Void
     let maximumPixelSize: Int
+    let cornerRadius: CGFloat
+    let loadCachedOriginal: (@MainActor () async -> PlatformImage?)?
+    let loadCachedNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
     let loadExpanded: (@MainActor () async -> PlatformImage?)?
     let loadOriginal: (@MainActor () async -> PlatformImage?)?
     let loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)?
@@ -18,8 +21,11 @@ struct LocalMediaImagePreview: View {
     @State private var model: LocalMediaImagePreviewModel?
 
     init(downloaded: DownloadedConversationMedia, accessibilityLabel: String, accessibilityValue: String,
-         accessibilityIdentifier: String, initialImage: PlatformImage? = nil, maximumPixelSize: Int = 2048,
-                 loadExpanded: (@MainActor () async -> PlatformImage?)? = nil,
+         accessibilityIdentifier: String, initialImage: PlatformImage? = nil, maximumPixelSize: Int = 2560,
+         cornerRadius: CGFloat = 10,
+         loadCachedOriginal: (@MainActor () async -> PlatformImage?)? = nil,
+         loadCachedNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil,
+         loadExpanded: (@MainActor () async -> PlatformImage?)? = nil,
          loadOriginal: (@MainActor () async -> PlatformImage?)? = nil,
          loadNativeOriginal: (@MainActor () async -> ResourcePresentation?)? = nil,
          onUnavailable: @escaping @MainActor () -> Void) {
@@ -30,6 +36,9 @@ struct LocalMediaImagePreview: View {
         self.initialImage = initialImage
         self.onUnavailable = onUnavailable
         self.maximumPixelSize = maximumPixelSize
+        self.cornerRadius = cornerRadius
+        self.loadCachedOriginal = loadCachedOriginal
+        self.loadCachedNativeOriginal = loadCachedNativeOriginal
         self.loadExpanded = loadExpanded
         self.loadOriginal = loadOriginal
         self.loadNativeOriginal = loadNativeOriginal
@@ -38,14 +47,21 @@ struct LocalMediaImagePreview: View {
     var body: some View {
         Group {
             if let image = model?.image ?? initialImage {
-                ZoomableConversationImage(image: image, originalSize: accessibilityValue, loadExpanded: loadExpanded,
-                    loadOriginal: loadOriginal, loadNativeOriginal: loadNativeOriginal)
+                ZoomableConversationImage(
+                    image: image,
+                    originalSize: accessibilityValue,
+                    loadCachedOriginal: loadCachedOriginal,
+                    loadCachedNativeOriginal: loadCachedNativeOriginal,
+                    loadExpanded: loadExpanded,
+                    loadOriginal: loadOriginal,
+                    loadNativeOriginal: loadNativeOriginal
+                )
             } else {
                 ConversationMediaPlaceholder()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(accessibilityValue)
         .accessibilityIdentifier(accessibilityIdentifier)
