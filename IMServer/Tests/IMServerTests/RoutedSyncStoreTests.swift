@@ -100,7 +100,7 @@ private struct RoutedSyncStoreFake: SyncStore {
     let bucket: String
     let recorder: RoutedSyncRecorder
 
-    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot: Bool, now _: Date) async throws -> SyncPullResult {
+    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot: Bool, now _: Date) async throws -> SyncPullResult {
         await recorder.record(bucket, requireSnapshot: requireSnapshot)
         return .ready(
             generation: 1, records: [], nextSyncToken: try .init("00000000-0000-0000-0000-000000000fa3"),
@@ -125,7 +125,7 @@ private struct BorrowedSyncOwnerStore: SyncStore {
     let database: any Database
     let pids: BorrowedSyncPIDs
     func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int,
-              requireSnapshot: Bool, now: Date) async throws -> SyncPullResult {
+              position: PersonalSyncPosition, requireSnapshot: Bool, now: Date) async throws -> SyncPullResult {
         let future: EventLoopFuture<Int32> = database.withConnection { borrowed in
             borrowed.eventLoop.makeFutureWithTask {
                 let sql = try #require(borrowed as? any SQLDatabase)

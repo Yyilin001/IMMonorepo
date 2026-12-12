@@ -338,7 +338,7 @@ public protocol ClientSyncTransport: Sendable {
     ///   - requireSnapshot: 本地要求重建时为 `true`，不能以普通增量代替。
     /// - Returns: 增量批次或恢复信息。
     /// - Throws: 取消、传输或服务端拒绝错误。
-    func pull(syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool) async throws -> ClientPullResult
+    func pull(syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition, requireSnapshot: Bool) async throws -> ClientPullResult
     /// 确认已原子落盘的连续增量范围。
     ///
     /// - Parameters:
@@ -381,7 +381,7 @@ public extension ClientSyncTransport {
     /// - Returns: 完整拉取接口的结果，仍可能要求快照恢复。
     /// - Throws: 原样传播完整接口错误。
     func pull(syncToken: SyncToken?, maxRecords: Int) async throws -> ClientPullResult {
-        try await pull(syncToken: syncToken, maxRecords: maxRecords, requireSnapshot: false)
+        try await pull(syncToken: syncToken, maxRecords: maxRecords, position: .initial, requireSnapshot: false)
     }
 }
 

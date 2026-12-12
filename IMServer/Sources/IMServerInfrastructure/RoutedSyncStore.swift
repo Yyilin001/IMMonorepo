@@ -50,9 +50,9 @@ public struct RoutedSyncStore: SyncStore, Sendable {
     ///   - now: 服务端统一授时时刻。
     /// - Returns: 本次同步拉取结果。
     /// - Throws: 路由解析、归属校验或存储失败时抛出。
-    public func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool = false, now: Date) async throws -> SyncPullResult {
+    public func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition = .initial, requireSnapshot: Bool = false, now: Date) async throws -> SyncPullResult {
         try await withStore(for: userID) {
-            try await $0.pull(userID: userID, deviceID: deviceID, syncToken: syncToken, maxRecords: maxRecords, requireSnapshot: requireSnapshot, now: now)
+            try await $0.pull(userID: userID, deviceID: deviceID, syncToken: syncToken, maxRecords: maxRecords, position: position, requireSnapshot: requireSnapshot, now: now)
         }
     }
 

@@ -48,7 +48,7 @@ private actor RecordingSnapshotV3Store: SyncStore {
     private var root: String?
     private var ack: Ack?
 
-    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool, now _: Date) throws -> SyncPullResult { throw SyncStoreError.invalidOrExpiredSyncToken }
+    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool, now _: Date) throws -> SyncPullResult { throw SyncStoreError.invalidOrExpiredSyncToken }
     func acknowledge(userID _: UserID, deviceID _: DeviceID, generation _: UInt64, highestContiguousSequence _: UInt64, receipt _: SyncReceipt, now _: Date) {}
     func fetchSnapshotManifest(userID _: UserID, deviceID _: DeviceID, snapshotID: SnapshotID, generation: UInt64, now _: Date) throws -> SnapshotManifest {
         let digest = SnapshotV3Digest.initial(baseSequence: 42, capabilityProfile: "base")

@@ -104,7 +104,7 @@ private struct SnapshotResponseBoundsStore: SyncStore {
     let field: String
     let value: UInt64
     var counts: (UInt32, UInt64, UInt64)? = nil
-    func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool, now: Date) async throws -> SyncPullResult { throw SyncServiceError.invalidRequest }
+    func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition, requireSnapshot: Bool, now: Date) async throws -> SyncPullResult { throw SyncServiceError.invalidRequest }
     func acknowledge(userID: UserID, deviceID: DeviceID, generation: UInt64, highestContiguousSequence: UInt64, receipt: SyncReceipt, now: Date) async throws { throw SyncServiceError.invalidRequest }
     func fetchSnapshotManifest(userID: UserID, deviceID: DeviceID, snapshotID: SnapshotID, generation: UInt64, now: Date) async throws -> SnapshotManifest {
         let derived: (UInt32, UInt64, UInt64)

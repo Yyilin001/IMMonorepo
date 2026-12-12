@@ -494,11 +494,13 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     /// - Throws: 响应格式、领域值构造、服务端或帧传输错误。
     ///
     /// 此层不验证批内连续性和能力配置匹配，后续引擎与存储必须继续检查。
-    public func pull(syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool = false) async throws -> ClientPullResult {
+    public func pull(syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition = .initial, requireSnapshot: Bool = false) async throws -> ClientPullResult {
         var request = IMEnvelope()
         request.syncPull = .init()
         request.syncPull.syncToken = syncToken?.rawValue ?? ""
         request.syncPull.maxRecords = UInt32(clamping: maxRecords)
+        request.syncPull.localGeneration = position.generation
+        request.syncPull.appliedSequence = position.appliedSequence
         request.syncPull.requireSnapshot = requireSnapshot
         let response = try await requestSyncEnvelope(request)
         switch response.body {

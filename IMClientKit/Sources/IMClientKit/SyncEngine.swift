@@ -126,20 +126,23 @@ public actor SyncEngine: SyncDriving {
         if let cursorBeforePull, let reset = cursorBeforePull.pendingReset {
             return .resetPending(reset)
         }
+        let position = cursorBeforePull.map {
+            PersonalSyncPosition(generation: $0.generation, appliedSequence: $0.appliedSequence)
+        } ?? .initial
         let requireSnapshot = try await store.requiresSnapshotRebuild()
         let pull: ClientPullResult
         do {
             pull = try await transport.pull(
                 syncToken: requireSnapshot ? nil : cursorBeforePull?.syncToken,
                 maxRecords: maxRecords,
-                requireSnapshot: requireSnapshot
+                position: position, requireSnapshot: requireSnapshot
             )
         } catch let error as RealtimeTransportError {
             guard case .server(code: "SYNC_TOKEN_INVALID", retryable: false, _, _) = error,
                   let cursorBeforePull
             else { throw error }
             try await store.discardSyncCapabilities(generation: cursorBeforePull.generation)
-            pull = try await transport.pull(syncToken: nil, maxRecords: maxRecords, requireSnapshot: requireSnapshot)
+            pull = try await transport.pull(syncToken: nil, maxRecords: maxRecords, position: position, requireSnapshot: requireSnapshot)
         }
         try Task.checkCancellation()
         switch pull {
@@ -157,6 +160,10 @@ public actor SyncEngine: SyncDriving {
             }
             return .synchronized(appliedThrough: cursor.appliedSequence, hasMore: batch.hasMore)
         case .resetRequired(let reset):
+            // A restored database may be several server generations behind.
+            if let cursorBeforePull, reset.generation > cursorBeforePull.generation + 1 {
+                try await store.requestSnapshotRebuild()
+            }
             try await store.beginReset(reset)
             return .resetPending(reset)
         }

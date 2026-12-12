@@ -290,6 +290,8 @@ struct GatewayDomainCommandHandlerTests {
             let handler = makeGatewayDomainCommandHandler(
                 sync: .init(store: store, now: { fixture.now }))
             var request = IMEnvelope()
+            request.syncPull.localGeneration = 1
+            request.syncPull.appliedSequence = 0
             request.syncPull.requireSnapshot = true
             request.syncPull.maxRecords = 10
             let response = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -319,6 +321,8 @@ struct GatewayDomainCommandHandlerTests {
             request.syncSnapshot.snapshotID = try store.snapshotID.requireWireBytes()
             request.syncSnapshot.generation = 1
         } else {
+            request.syncPull.localGeneration = 1
+            request.syncPull.appliedSequence = 0
             request.syncPull.requireSnapshot = true
             request.syncPull.maxRecords = 10
         }
@@ -732,6 +736,8 @@ struct GatewayDomainCommandHandlerTests {
             sync: .init(store: store)
         )
         var pull = IMEnvelope()
+        pull.syncPull.localGeneration = 1
+        pull.syncPull.appliedSequence = 0
         pull.syncPull.requireSnapshot = true
         let response = try await handler.handle(envelope: pull, identity: fixture.identity)
         #expect(response.error.code == "SYNC_TOKEN_INVALID")
@@ -749,6 +755,8 @@ struct GatewayDomainCommandHandlerTests {
         )
         var pull = IMEnvelope()
         pull.syncPull = .init()
+        pull.syncPull.localGeneration = 1
+        pull.syncPull.appliedSequence = 0
         pull.syncPull.syncToken = "expired-token"
         #expect(try await handler.handle(envelope: pull, identity: fixture.identity).error.code == "SYNC_TOKEN_INVALID")
 
@@ -820,6 +828,8 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             sync: .init(store: store, now: { fixture.now }))
         var request = IMEnvelope()
+        request.syncPull.localGeneration = 1
+        request.syncPull.appliedSequence = 0
         request.syncPull.maxRecords = 10
         request.syncPull.requireSnapshot = error == .snapshotCheckpointUnavailable
         for _ in 0..<2 {
@@ -1205,7 +1215,7 @@ private actor GatewaySnapshotClockStore: SyncStore {
     func setRetryAfter(_ value: Double) { retryAfter = value }
     func setExpiry(_ value: Date) { expiresAt = value }
 
-    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool, now _: Date) -> SyncPullResult {
+    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool, now _: Date) -> SyncPullResult {
         calls += 1
         if let retryAfter { return .resetPreparing(snapshotID: snapshotID, generation: 1, retryAfter: retryAfter) }
         return .resetRequired(snapshotID: snapshotID, generation: 1, baseSequence: 7, expiresAt: expiresAt)
@@ -1233,7 +1243,7 @@ private actor GatewaySnapshotClockStore: SyncStore {
 private struct GatewayRejectingSyncStore: SyncStore {
     var onPull: @Sendable (UserID, DeviceID, Bool) -> Void = { _, _, _ in }
 
-    func pull(userID: UserID, deviceID: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot: Bool, now _: Date) async throws -> SyncPullResult {
+    func pull(userID: UserID, deviceID: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot: Bool, now _: Date) async throws -> SyncPullResult {
         onPull(userID, deviceID, requireSnapshot)
         throw SyncStoreError.invalidOrExpiredSyncToken
     }
@@ -1269,7 +1279,7 @@ private actor GatewaySyncBoundaryStore: SyncStore {
         }
         guard generation > 0 else { throw SyncStoreError.generationMismatch }
     }
-    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool, now _: Date) throws -> SyncPullResult { throw CancellationError() }
+    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool, now _: Date) throws -> SyncPullResult { throw CancellationError() }
     func acknowledge(userID _: UserID, deviceID _: DeviceID, generation: UInt64, highestContiguousSequence: UInt64, receipt _: SyncReceipt, now _: Date) throws {
         try record(generation: generation, sequence: highestContiguousSequence)
     }
@@ -1298,7 +1308,7 @@ private actor GatewayRecoveringSyncStore: SyncStore {
     init(failure: SyncStoreError) { self.failure = failure }
     func recover() { failure = nil }
 
-    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot: Bool, now _: Date) throws -> SyncPullResult {
+    func pull(userID _: UserID, deviceID _: DeviceID, syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot: Bool, now _: Date) throws -> SyncPullResult {
         calls += 1
         if let failure { throw failure }
         if requireSnapshot { return .resetPreparing(snapshotID: .init(uuid: UUID()), generation: 2, retryAfter: 1) }

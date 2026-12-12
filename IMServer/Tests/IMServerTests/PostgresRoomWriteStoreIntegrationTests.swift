@@ -916,11 +916,11 @@ struct PostgresRoomWriteStoreIntegrationTests {
             }
             for (device, manifest) in [(first, firstManifest), (second, secondManifest)] {
                 try await sync.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshotID, generation: generation, baseSequence: 9, receipt: manifest.receipt, now: resumedAt)
-                guard case .ready(let current, let records, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, maxRecords: 20, now: resumedAt) else { throw CancellationError() }
+                guard case .ready(let current, let records, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, maxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence), now: resumedAt) else { throw CancellationError() }
                 #expect(current == generation && records.isEmpty)
             }
             await #expect(throws: SyncStoreError.invalidOrExpiredSyncToken) {
-                try await sync.pull(userID: user, deviceID: first, syncToken: oldToken, maxRecords: 20, now: resumedAt)
+                try await sync.pull(userID: user, deviceID: first, syncToken: oldToken, maxRecords: 20, position: .init(generation: generation, appliedSequence: 9), now: resumedAt)
             }
             #expect(try await count("im.device_sync_cursors WHERE state = 'ready' AND reset_generation = 2 AND acknowledged_sequence = 9", on: sql) == 2)
         }
@@ -1302,7 +1302,7 @@ struct PostgresRoomWriteStoreIntegrationTests {
             if let originalDigest { #expect(manifest.rootDigest == originalDigest) }
             #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.sync_snapshot_artifacts WHERE state = 'published' AND expires_at = \(bind: deadline)::timestamptz + \(bind: max(delta, 0)) * INTERVAL '1 microsecond'").first(decoding: CountRow.self)?.value == 1)
             try await store.acknowledgeSnapshot(userID: user, deviceID: second, snapshotID: snapshotID, generation: generation, baseSequence: manifest.baseSequence, receipt: manifest.receipt, now: now)
-            guard case .ready(let resumed, let records, _, _, _) = try await store.pull(userID: user, deviceID: second, syncToken: manifest.nextSyncToken, maxRecords: 20, now: now) else { throw CancellationError() }
+            guard case .ready(let resumed, let records, _, _, _) = try await store.pull(userID: user, deviceID: second, syncToken: manifest.nextSyncToken, maxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence), now: now) else { throw CancellationError() }
             #expect(resumed == generation && records.isEmpty)
         }
     }

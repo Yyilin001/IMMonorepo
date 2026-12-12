@@ -37,9 +37,9 @@ public struct SyncService: Sendable {
     /// - Returns: 拉取结果。
     /// - Throws: 代次或序号超出可编码范围时抛出
     ///   ``RoomWriteStoreError/corruptPersistenceState``；其余错误来自存储实现。
-    public func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, requestedMaxRecords: Int, requireSnapshot: Bool = false) async throws -> SyncPullResult {
+    public func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, requestedMaxRecords: Int, position: PersonalSyncPosition = .initial, requireSnapshot: Bool = false) async throws -> SyncPullResult {
         let limit = min(max(requestedMaxRecords, 1), maxRecordsLimit)
-        let result = try await store.pull(userID: userID, deviceID: deviceID, syncToken: syncToken, maxRecords: limit, requireSnapshot: requireSnapshot, now: now())
+        let result = try await store.pull(userID: userID, deviceID: deviceID, syncToken: syncToken, maxRecords: limit, position: position, requireSnapshot: requireSnapshot, now: now())
         switch result {
         case .ready(let generation, let records, _, _, _):
             try validateReturnedPosition(generation: generation)

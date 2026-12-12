@@ -1654,7 +1654,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
             let resumed = try await sync.pull(
                 userID: userID, deviceID: deviceID,
-                syncToken: emptyManifest.nextSyncToken, requestedMaxRecords: 10
+                syncToken: emptyManifest.nextSyncToken, requestedMaxRecords: 10, position: .init(generation: emptyManifest.generation, appliedSequence: emptyManifest.baseSequence)
             )
             guard case .ready(let generation, let records, _, _, _) = resumed else {
                 Issue.record("expected the pre-reset generation to remain usable")

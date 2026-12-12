@@ -1471,6 +1471,9 @@ message SyncPull {
   string sync_token = 1;
   uint32 max_records = 2;
   bool require_snapshot = 3;
+  // Protocol 58: both fields are required. An empty store starts at (1, 0).
+  optional uint64 local_generation = 4;
+  optional uint64 applied_sequence = 5;
 }
 
 message SyncRecord {

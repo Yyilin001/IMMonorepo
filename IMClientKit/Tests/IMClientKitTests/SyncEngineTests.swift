@@ -2337,8 +2337,8 @@ struct SyncEngineTests {
         #endif
     }
 
-    @Test("explicit personal rebuild survives restart and response loss without deleting the outbox")
-    func durablePersonalSnapshotRebuild() async throws {
+    @Test("server-directed and explicit personal rebuild survives restart and response loss without deleting the outbox", arguments: [false, true])
+    func durablePersonalSnapshotRebuild(explicit: Bool) async throws {
         let url = temporaryDatabaseURL()
         let syncOwner = try UserID(syncTestUUIDString("sync-owner"))
         var store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: syncOwner)
@@ -2351,17 +2351,19 @@ struct SyncEngineTests {
         #expect(try await !store.requiresSnapshotRebuild())
         #expect(try await store.cursor()?.appliedSequence == 1)
         #expect(try await savedDurableMessages(in: store) == [pending])
-        try await store.requestSnapshotRebuild()
-        try await store.requestSnapshotRebuild()
-        #expect(try await store.requiresSnapshotRebuild())
-        await #expect(throws: ClientSyncError.snapshotRebuildRequired) { try await store.apply(batch) }
+        if explicit {
+            try await store.requestSnapshotRebuild()
+            try await store.requestSnapshotRebuild()
+            #expect(try await store.requiresSnapshotRebuild())
+            await #expect(throws: ClientSyncError.snapshotRebuildRequired) { try await store.apply(batch) }
+        }
         try await store.close()
         store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: syncOwner)
         let reset = try ClientResetRequired(snapshotID: .init("00000000-0000-0000-0000-000000009004"), generation: 4, baseSequence: 10, expiresAt: .distantFuture)
         let transport = try RebuildSnapshotTransport(reset: reset)
         var engine = SyncEngine(transport: transport, store: store, capabilityProfile: "base")
         await #expect(throws: RebuildSnapshotTransport.ResponseLost.self) { try await engine.synchronizeOnce() }
-        #expect(try await store.requiresSnapshotRebuild())
+        #expect(try await store.requiresSnapshotRebuild() == explicit)
         #expect(try await store.cursor()?.appliedSequence == 1)
         #expect(try await savedDurableMessages(in: store) == [pending])
         #expect(try await engine.synchronizeOnce() == .resetPending(reset))
@@ -2377,8 +2379,9 @@ struct SyncEngineTests {
         #expect(try await store.cursor()?.generation == 4)
         #expect(try await store.cursor()?.appliedSequence == 10)
         #expect(try await savedDurableMessages(in: store) == [pending])
-        #expect(await transport.rebuildFlags() == [true, true])
-        #expect(await transport.tokensWereAbsent())
+        #expect(await transport.rebuildFlags() == [explicit, explicit])
+        #expect(await transport.tokensWereAbsent() == explicit)
+        #expect(await transport.positions == Array(repeating: PersonalSyncPosition(generation: 1, appliedSequence: 1), count: 2))
     }
 
     @Test("normal generation fences stay strict and cancelled rebuilds keep their durable intent")
@@ -3110,7 +3113,7 @@ private actor FakeTransport: ClientSyncTransport {
     init(pullResult: ClientPullResult, afterSnapshot: ClientPullResult? = nil) {
         self.pullResult = pullResult; self.afterSnapshot = afterSnapshot
     }
-    func pull(syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) -> ClientPullResult {
+    func pull(syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) -> ClientPullResult {
         if snapshotAcknowledgements > 0, let afterSnapshot { return afterSnapshot }
         return pullResult
     }
@@ -3198,7 +3201,7 @@ private actor SequencedTransport: ClientSyncTransport {
 
     init(results: [ClientPullResult]) { self.results = results }
 
-    func pull(syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) throws -> ClientPullResult {
+    func pull(syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) throws -> ClientPullResult {
         pulls += 1
         guard !results.isEmpty else { throw ClientSyncError.invalidRecordOrdering }
         return results.removeFirst()
@@ -3226,7 +3229,7 @@ private actor LostIncrementalACKTransport: ClientSyncTransport {
         self.tokenExpired = tokenExpired
     }
 
-    func pull(syncToken: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) throws -> ClientPullResult {
+    func pull(syncToken: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) throws -> ClientPullResult {
         tokens.append(syncToken)
         if tokenExpired && syncToken == first.nextSyncToken {
             throw RealtimeTransportError.server(code: "SYNC_TOKEN_INVALID", retryable: false,
@@ -3264,7 +3267,7 @@ private actor ExpiredSyncTokenTransport: ClientSyncTransport {
 
     init(batch: ClientSyncBatch) { self.batch = batch }
 
-    func pull(syncToken: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) throws -> ClientPullResult {
+    func pull(syncToken: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) throws -> ClientPullResult {
         tokens.append(syncToken)
         if syncToken != nil {
             throw RealtimeTransportError.server(
@@ -3338,7 +3341,7 @@ private actor ResumableSnapshotTransport: ClientSyncTransport {
         ])
     }
 
-    func pull(syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) -> ClientPullResult { .resetRequired(reset) }
+    func pull(syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) -> ClientPullResult { .resetRequired(reset) }
     func acknowledge(generation _: UInt64, highestContiguousSequence _: UInt64, receipt _: SyncReceipt) {}
     func fetchSnapshotManifest(for _: ClientResetRequired) -> ClientSnapshotManifest { fixture.manifest }
     func fetchSnapshotPage(for _: ClientSnapshotManifest, index: Int) throws -> ClientSnapshotPage {
@@ -3371,7 +3374,7 @@ private actor SnapshotCrashWindowTransport: ClientSyncTransport {
         fixture = try makeSnapshotFixture(reset: reset, pages: [])
     }
 
-    func pull(syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) -> ClientPullResult {
+    func pull(syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) -> ClientPullResult {
         pulls += 1
         return .resetRequired(reset)
     }
@@ -3413,7 +3416,7 @@ private struct ProjectionSnapshotTransport: ClientSyncTransport {
         fixture = try makeSnapshotFixture(reset: reset, pages: pages)
     }
 
-    func pull(syncToken _: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) -> ClientPullResult { .resetRequired(reset) }
+    func pull(syncToken _: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot _: Bool) -> ClientPullResult { .resetRequired(reset) }
     func acknowledge(generation _: UInt64, highestContiguousSequence _: UInt64, receipt _: SyncReceipt) {}
     func fetchSnapshotManifest(for _: ClientResetRequired) -> ClientSnapshotManifest { fixture.manifest }
     func fetchSnapshotPage(for _: ClientSnapshotManifest, index: Int) -> ClientSnapshotPage { fixture.pages[index] }
@@ -3649,10 +3652,12 @@ private actor RebuildSnapshotTransport: ClientSyncTransport {
     enum ResponseLost: Error { case firstResponse }
     private let reset: ClientResetRequired
     private let fixture: SnapshotFixture
+    private(set) var positions: [PersonalSyncPosition] = []
     private var flags: [Bool] = []
     private var absentTokens = true
     init(reset: ClientResetRequired) throws { self.reset = reset; fixture = try makeSnapshotFixture(reset: reset, pages: []) }
-    func pull(syncToken: SyncToken?, maxRecords _: Int, requireSnapshot: Bool) throws -> ClientPullResult {
+    func pull(syncToken: SyncToken?, maxRecords _: Int, position: PersonalSyncPosition, requireSnapshot: Bool) throws -> ClientPullResult {
+        positions.append(position)
         flags.append(requireSnapshot)
         absentTokens = absentTokens && syncToken == nil
         if flags.count == 1 { throw ResponseLost.firstResponse }
@@ -5282,7 +5287,7 @@ private actor BoundedSyncProbe: ClientSyncTransport {
         self.results = results
         self.blocksFirstPull = blocksFirstPull
     }
-    func pull(syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool) async throws -> ClientPullResult {
+    func pull(syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition, requireSnapshot: Bool) async throws -> ClientPullResult {
         tokens.append(syncToken)
         if blocksFirstPull && tokens.count == 1 && !pullReleased {
             await withCheckedContinuation { continuation in

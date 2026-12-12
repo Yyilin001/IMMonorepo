@@ -66,11 +66,13 @@ public struct PostgresSyncStore: SyncStore {
     ///   - now: 服务端统一授时时刻。
     /// - Returns: 拉取结果。
     /// - Throws: 设备已吊销、令牌非法或持久化失败时抛出。
-    public func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool = false, now: Date) async throws -> SyncPullResult {
+    public func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition = .initial, requireSnapshot: Bool = false, now: Date) async throws -> SyncPullResult {
         guard maxRecords > 0, maxRecords < Int.max else { throw SyncStoreError.invalidRecordLimit }
         guard postgresTimestampCanEncode(now) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
+        guard position.generation > 0, let localGeneration = Int64(exactly: position.generation),
+              let applied = Int64(exactly: position.appliedSequence) else { throw SyncServiceError.invalidRequest }
         let userUUID = try uuid(userID)
         let deviceUUID = try uuid(deviceID)
         let capabilityExpiry = postgresFutureTimestamp(now: now, interval: capabilityLifetime)
@@ -79,6 +81,7 @@ public struct PostgresSyncStore: SyncStore {
             guard let sql = transaction as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
             let metadata = try await preparePullPage(sql: sql, userID: userUUID, deviceID: deviceUUID,
                 syncToken: syncToken, maxRecords: maxRecords, requireSnapshot: requireSnapshot,
+                localGeneration: localGeneration, applied: applied,
                 now: now, capabilityExpiry: capabilityExpiry, renewBefore: renewBefore)
             let cursor = metadata.cursor
             if cursor.state == "reset_preparing" {
@@ -124,7 +127,11 @@ public struct PostgresSyncStore: SyncStore {
                 throw SyncStoreError.invalidOrExpiredSyncToken
             }
             let retainedFloor = metadata.retainedFloor
-            if requireSnapshot {
+            // Never promote a device generation or acknowledgement from a client claim.
+            guard localGeneration <= cursor.resetGeneration else { throw SyncStoreError.generationMismatch }
+            let needsBaseline = requireSnapshot || localGeneration != cursor.resetGeneration
+                || (applied == 0 && cursor.acknowledgedSequence > 0)
+            if needsBaseline {
                 // 空账号没有同步日志触发器来初始化检查点。
                 // 首个事件前基准值为零有效；已确认的非零游标
                 // 由下方的压缩下界保护。
@@ -135,12 +142,12 @@ public struct PostgresSyncStore: SyncStore {
                     ON CONFLICT (user_id) DO NOTHING
                     """).run()
             }
-            if requireSnapshot || startSequence < retainedFloor {
+            func prepareReset() async throws -> SyncPullResult {
                 let reset = try await PostgresSnapshotResetStager.stage(
                     sql: sql, schema: schema,
                     userID: userUUID, deviceID: deviceUUID,
                     currentGeneration: cursor.resetGeneration,
-                    retainedFloor: requireSnapshot ? max(retainedFloor, cursor.acknowledgedSequence) : retainedFloor,
+                    retainedFloor: max(retainedFloor, cursor.acknowledgedSequence),
                     capabilityProfile: capabilityProfile,
                     capabilityLifetime: capabilityLifetime,
                     now: now, makeUUID: makeUUID
@@ -150,7 +157,14 @@ public struct PostgresSyncStore: SyncStore {
                     generation: try unsigned(reset.generation), retryAfter: 1
                 )
             }
+            if needsBaseline || startSequence < retainedFloor { return try await prepareReset() }
             let rows = metadata.records
+            let replaying = startSequence < cursor.acknowledgedSequence
+            // A replay must cover the prior ACK in this page. A shorter page would
+            // require a regressing ACK, which the receipt fence correctly rejects.
+            if replaying && (rows.last?.sequence ?? startSequence) < cursor.acknowledgedSequence {
+                return try await prepareReset()
+            }
             if rows.isEmpty {
                 guard let empty = metadata.emptyCapabilities else {
                     throw RoomWriteStoreError.corruptPersistenceState
@@ -167,8 +181,12 @@ public struct PostgresSyncStore: SyncStore {
             var previousSequence = startSequence
             for candidate in candidates {
                 let candidateBytes = encodedSyncBatchRecordFieldBytes(candidate)
+                if replaying && candidate.sequence != UInt64(previousSequence) + 1 {
+                    return try await prepareReset()
+                }
                 guard candidateBytes <= maximumEncodedRecordsBytes else {
                     // 保留可发送的前缀。超大的记录留在下一页开头，不能跳过。
+                    if replaying && records.isEmpty { return try await prepareReset() }
                     guard !records.isEmpty else { throw SyncStoreError.syncRecordTooLarge }
                     break
                 }
@@ -186,6 +204,7 @@ public struct PostgresSyncStore: SyncStore {
                 encodedRecordsBytes += candidateBytes
                 previousSequence = expectedSequence
             }
+            if previousSequence < cursor.acknowledgedSequence { return try await prepareReset() }
             let hasMore = rows.count > records.count
             let lastSequence = try records.last.map { try signed($0.sequence) } ?? startSequence
             let firstSequence = try records.first.map { try signed($0.sequence) } ?? startSequence
@@ -506,7 +525,7 @@ public struct PostgresSyncStore: SyncStore {
     private func preparePullPage(
         sql: any SQLDatabase, userID: UUID, deviceID: UUID,
         syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool,
-        now: Date, capabilityExpiry: Date?, renewBefore: Date?
+        localGeneration: Int64, applied: Int64, now: Date, capabilityExpiry: Date?, renewBefore: Date?
     ) async throws -> (cursor: DeviceCursorRow, retainedFloor: Int64, startSequence: Int64?,
         records: [SyncLogRow], emptyCapabilities: (token: SyncToken, receipt: SyncReceipt)?) {
         try await lockDevice(sql: sql, userID: userID, deviceID: deviceID)
@@ -547,8 +566,14 @@ public struct PostgresSyncStore: SyncStore {
             ), position AS MATERIALIZED (
                 SELECT active.is_active, cursor_barrier.cursor_count, selected.*,
                        COALESCE(retention.compacted_through_sequence, 0) AS retained_floor,
-                       CASE WHEN \(bind: syncToken == nil || requireSnapshot)
-                            THEN selected.acknowledged_sequence ELSE token.watermark END AS start_sequence
+                       CASE
+                         WHEN \(bind: requireSnapshot) OR selected.reset_generation <> \(bind: localGeneration)
+                           THEN selected.acknowledged_sequence
+                         WHEN \(bind: applied) < selected.acknowledged_sequence THEN \(bind: applied)
+                         WHEN \(bind: syncToken == nil) THEN selected.acknowledged_sequence
+                         WHEN token.watermark BETWEEN selected.acknowledged_sequence AND \(bind: applied)
+                           THEN token.watermark
+                       END AS start_sequence
                 FROM active CROSS JOIN cursor_barrier
                 LEFT JOIN selected ON TRUE LEFT JOIN retention ON TRUE
                 LEFT JOIN \(unsafeRaw: table("sync_tokens")) AS token
@@ -563,12 +588,15 @@ public struct PostgresSyncStore: SyncStore {
                     FROM \(unsafeRaw: table("user_sync_log")) AS log
                     WHERE log.user_id = \(bind: userID) AND log.user_sync_sequence > position.start_sequence
                       AND position.state = 'ready' AND NOT \(bind: requireSnapshot)
+                      AND position.reset_generation = \(bind: localGeneration)
+                      AND (position.start_sequence > 0 OR position.acknowledged_sequence = 0)
                       AND position.start_sequence >= position.retained_floor
                     ORDER BY log.user_sync_sequence LIMIT \(bind: maxRecords + 1)
                 ) entries
             ), empty_position AS MATERIALIZED (
                 SELECT user_id,device_id,reset_generation,start_sequence FROM position
                 WHERE state = 'ready' AND NOT \(bind: requireSnapshot)
+                  AND reset_generation = \(bind: localGeneration) AND start_sequence >= acknowledged_sequence
                   AND start_sequence >= retained_floor AND \(bind: capabilityExpiry)::timestamptz IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM page)
             ), reusable AS MATERIALIZED (

@@ -6148,9 +6148,31 @@ public nonisolated struct IMSyncPull: Sendable {
 
   public var requireSnapshot: Bool = false
 
+  /// Protocol 58: both fields are required. An empty store starts at (1, 0).
+  public var localGeneration: UInt64 {
+    get {_localGeneration ?? 0}
+    set {_localGeneration = newValue}
+  }
+  /// Returns true if `localGeneration` has been explicitly set.
+  public var hasLocalGeneration: Bool {self._localGeneration != nil}
+  /// Clears the value of `localGeneration`. Subsequent reads from it will return its default value.
+  public mutating func clearLocalGeneration() {self._localGeneration = nil}
+
+  public var appliedSequence: UInt64 {
+    get {_appliedSequence ?? 0}
+    set {_appliedSequence = newValue}
+  }
+  /// Returns true if `appliedSequence` has been explicitly set.
+  public var hasAppliedSequence: Bool {self._appliedSequence != nil}
+  /// Clears the value of `appliedSequence`. Subsequent reads from it will return its default value.
+  public mutating func clearAppliedSequence() {self._appliedSequence = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _localGeneration: UInt64? = nil
+  fileprivate var _appliedSequence: UInt64? = nil
 }
 
 public nonisolated struct IMSyncRecord: @unchecked Sendable {
@@ -16617,7 +16639,7 @@ nonisolated extension IMPersonalSyncPayload: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension IMSyncPull: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SyncPull"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sync_token\0\u{3}max_records\0\u{3}require_snapshot\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}sync_token\0\u{3}max_records\0\u{3}require_snapshot\0\u{3}local_generation\0\u{3}applied_sequence\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -16628,12 +16650,18 @@ nonisolated extension IMSyncPull: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 1: try { try decoder.decodeSingularStringField(value: &self.syncToken) }()
       case 2: try { try decoder.decodeSingularUInt32Field(value: &self.maxRecords) }()
       case 3: try { try decoder.decodeSingularBoolField(value: &self.requireSnapshot) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._localGeneration) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self._appliedSequence) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.syncToken.isEmpty {
       try visitor.visitSingularStringField(value: self.syncToken, fieldNumber: 1)
     }
@@ -16643,6 +16671,12 @@ nonisolated extension IMSyncPull: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if self.requireSnapshot != false {
       try visitor.visitSingularBoolField(value: self.requireSnapshot, fieldNumber: 3)
     }
+    try { if let v = self._localGeneration {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._appliedSequence {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -16650,6 +16684,8 @@ nonisolated extension IMSyncPull: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.syncToken != rhs.syncToken {return false}
     if lhs.maxRecords != rhs.maxRecords {return false}
     if lhs.requireSnapshot != rhs.requireSnapshot {return false}
+    if lhs._localGeneration != rhs._localGeneration {return false}
+    if lhs._appliedSequence != rhs._appliedSequence {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

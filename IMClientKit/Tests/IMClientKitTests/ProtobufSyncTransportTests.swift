@@ -138,7 +138,7 @@ struct ProtobufSyncTransportTests {
     func rebuildIntentUsesWire() async throws {
         let wire = SnapshotRebuildWire()
         let transport = ProtobufSyncTransport(wire: wire, protocolVersion: 1)
-        _ = try await transport.pull(syncToken: nil, maxRecords: 20, requireSnapshot: true)
+        _ = try await transport.pull(syncToken: nil, maxRecords: 20, position: .init(generation: 4, appliedSequence: 218), requireSnapshot: true)
         #expect(await wire.observedRebuild())
     }
 
@@ -682,6 +682,8 @@ private actor SnapshotRebuildWire: AuthenticatedFrameTransport {
         let request = try ProtobufFrameCodec.decode(frame)
         guard case .syncPull(let pull)? = request.body else { throw RealtimeTransportError.unexpectedResponse }
         rebuild = pull.requireSnapshot && pull.syncToken.isEmpty
+            && pull.hasLocalGeneration && pull.localGeneration == 4
+            && pull.hasAppliedSequence && pull.appliedSequence == 218
         var response = IMEnvelope()
         response.requestID = request.requestID
         response.protocolVersion = request.protocolVersion

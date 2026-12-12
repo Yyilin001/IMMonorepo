@@ -132,7 +132,7 @@ public protocol SyncStore: Sendable {
     ///   - now: 服务端统一授时时刻。
     /// - Returns: 拉取结果。
     /// - Throws: 持久化失败或同步状态损坏时抛出。
-    func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool, now: Date) async throws -> SyncPullResult
+    func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, position: PersonalSyncPosition, requireSnapshot: Bool, now: Date) async throws -> SyncPullResult
 
     /// 确认已连续处理的最高序号。
     ///
@@ -198,7 +198,7 @@ public extension SyncStore {
     /// - Returns: 拉取结果。
     /// - Throws: 存储实现抛出的错误。
     func pull(userID: UserID, deviceID: DeviceID, syncToken: SyncToken?, maxRecords: Int, now: Date) async throws -> SyncPullResult {
-        try await pull(userID: userID, deviceID: deviceID, syncToken: syncToken, maxRecords: maxRecords, requireSnapshot: false, now: now)
+        try await pull(userID: userID, deviceID: deviceID, syncToken: syncToken, maxRecords: maxRecords, position: .initial, requireSnapshot: false, now: now)
     }
 }
 

@@ -383,7 +383,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(manifest.baseSequence == 2 && manifest.totalItems == 1)
             _ = try await sync.fetchSnapshotPage(userID: user, deviceID: device, snapshotID: snapshot, generation: 2, rootDigest: manifest.rootDigest, index: 0, now: now.addingTimeInterval(31))
             try await sync.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshot, generation: 2, baseSequence: 2, receipt: manifest.receipt, now: now.addingTimeInterval(31))
-            guard case .ready(let resumed, let records, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, maxRecords: 20, now: now.addingTimeInterval(31)) else { throw RoomWriteStoreError.corruptPersistenceState }
+            guard case .ready(let resumed, let records, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, maxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence), now: now.addingTimeInterval(31)) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(resumed == 2 && records.isEmpty)
             #expect(try await builder.runOnce(now: now.addingTimeInterval(31)).claimed == false)
         }
@@ -442,7 +442,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.sync_receipts", on: sql) == 1)
             try await store.acknowledge(userID: user, deviceID: device, generation: 1, highestContiguousSequence: 1, receipt: receipt, now: now)
             try await store.acknowledge(userID: user, deviceID: device, generation: 1, highestContiguousSequence: 1, receipt: receipt, now: now)
-            guard case .ready(_, let remaining, _, _, _) = try await store.pull(userID: user, deviceID: device, syncToken: token, maxRecords: 20, now: now) else { throw RoomWriteStoreError.corruptPersistenceState }
+            guard case .ready(_, let remaining, _, _, _) = try await store.pull(userID: user, deviceID: device, syncToken: token, maxRecords: 20, position: .init(generation: generation, appliedSequence: 1), now: now) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(remaining.isEmpty)
             guard case .resetPreparing(let snapshot, let resetGeneration, _) = try await store.pull(userID: user, deviceID: device, syncToken: nil, maxRecords: 20, requireSnapshot: true, now: now) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(resetGeneration == 2)
@@ -456,7 +456,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             #expect(try await count("im.device_sync_cursors WHERE state = 'reset_pending' AND acknowledged_sequence = 1", on: sql) == 1)
             for _ in 0..<2 { try await store.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshot, generation: 2, baseSequence: 1, receipt: manifest.receipt, now: now) }
-            guard case .ready(let resumed, let tail, _, _, _) = try await store.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, maxRecords: 20, now: now) else { throw RoomWriteStoreError.corruptPersistenceState }
+            guard case .ready(let resumed, let tail, _, _, _) = try await store.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, maxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence), now: now) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(resumed == 2 && tail.isEmpty)
         }
     }

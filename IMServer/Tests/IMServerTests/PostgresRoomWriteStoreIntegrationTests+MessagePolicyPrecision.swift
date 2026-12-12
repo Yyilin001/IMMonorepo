@@ -1179,7 +1179,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im.device_sync_cursors (user_id, device_id, state, reset_generation, acknowledged_sequence) VALUES (\(bind: userUUID), \(bind: deviceUUID), 'ready', 1, \(bind: start))").run()
             let store = SyncService(store: PostgresSyncStore(database: database), now: { now })
             guard case .ready(_, let empty, let initialToken, _, _) = try await store.pull(userID: user,
-                deviceID: device, syncToken: nil, requestedMaxRecords: 3) else { throw CancellationError() }
+                deviceID: device, syncToken: nil, requestedMaxRecords: 3, position: .init(generation: 1, appliedSequence: UInt64(start))) else { throw CancellationError() }
             #expect(empty.isEmpty)
             let token: SyncToken? = withToken ? initialToken : nil
             let events = [UUID(), UUID(), UUID()]
@@ -1207,37 +1207,59 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let before = try await capabilities()
             for _ in 0..<2 {
                 await #expect(throws: SyncStoreError.syncLogSequenceGap) {
-                    try await store.pull(userID: user, deviceID: device, syncToken: token, requestedMaxRecords: 3)
+                    try await store.pull(userID: user, deviceID: device, syncToken: token, requestedMaxRecords: 3, position: .init(generation: 1, appliedSequence: UInt64(start)))
                 }
                 #expect(try await capabilities() == before)
             }
             // A gap in the unsent look-ahead row does not invalidate the
             // complete prefix that fits this page.
             guard case .ready(_, let prefix, let continuation, _, let more) = try await store.pull(userID: user,
-                deviceID: device, syncToken: token, requestedMaxRecords: 1) else { throw CancellationError() }
+                deviceID: device, syncToken: token, requestedMaxRecords: 1, position: .init(generation: 1, appliedSequence: UInt64(start))) else { throw CancellationError() }
             #expect(prefix.map(\.sequence) == [UInt64(start + 1)] && more)
             // The same valid prefix can be selected by a byte budget rather
             // than by the caller's record limit.
-            let narrow = SyncService(store: PostgresSyncStore(database: database, maximumEncodedRecordsBytes: 200), now: { now })
+            let oneRecord = try #require(prefix.first)
+            let narrow = SyncService(store: PostgresSyncStore(database: database, maximumEncodedRecordsBytes: encodedSyncBatchRecordFieldBytes(oneRecord)), now: { now })
             guard case .ready(_, let bytePrefix, _, _, let byteMore) = try await narrow.pull(userID: user,
-                deviceID: device, syncToken: token, requestedMaxRecords: 3) else { throw CancellationError() }
+                deviceID: device, syncToken: token, requestedMaxRecords: 3, position: .init(generation: 1, appliedSequence: UInt64(start))) else { throw CancellationError() }
             #expect(bytePrefix == prefix && byteMore)
             let afterPrefix = try await capabilities()
             await #expect(throws: SyncStoreError.syncLogSequenceGap) {
-                try await store.pull(userID: user, deviceID: device, syncToken: continuation, requestedMaxRecords: 3)
+                try await store.pull(userID: user, deviceID: device, syncToken: continuation, requestedMaxRecords: 3, position: .init(generation: 1, appliedSequence: UInt64(start + 1)))
             }
             #expect(try await capabilities() == afterPrefix)
             try await insert(1)
+            // An unverified claim alone never skips the unacknowledged prefix.
+            guard case .ready(_, let unconfirmed, _, _, _) = try await store.pull(
+                userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 3,
+                position: .init(generation: 1, appliedSequence: UInt64(start + 3))
+            ) else { throw CancellationError() }
+            #expect(unconfirmed.map(\.sequence) == (1...3).map { UInt64(start) + UInt64($0) })
+            // First use the issued token before ACK, then replay after ACK.
             for _ in 0..<2 {
                 guard case .ready(let generation, let records, let next, let receipt, let hasMore) = try await store.pull(
-                    userID: user, deviceID: device, syncToken: continuation, requestedMaxRecords: 3) else { throw CancellationError() }
+                    userID: user, deviceID: device, syncToken: continuation, requestedMaxRecords: 3, position: .init(generation: 1, appliedSequence: UInt64(start + 1))) else { throw CancellationError() }
                 #expect(records.map(\.sequence) == [UInt64(start + 2), UInt64(start + 3)] && !hasMore)
                 try await store.acknowledge(userID: user, deviceID: device, generation: generation,
                     highestContiguousSequence: UInt64(start + 3), receipt: receipt)
                 guard case .ready(_, let tail, _, _, let more) = try await store.pull(userID: user,
-                    deviceID: device, syncToken: next, requestedMaxRecords: 3) else { throw CancellationError() }
+                    deviceID: device, syncToken: next, requestedMaxRecords: 3, position: .init(generation: 1, appliedSequence: UInt64(start + 3))) else { throw CancellationError() }
                 #expect(tail.isEmpty && !more)
             }
+            // A snapshot must not roll the device back to a lagging projection.
+            await #expect(throws: SyncStoreError.snapshotCheckpointUnavailable) {
+                try await store.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 1,
+                    position: .init(generation: 1, appliedSequence: UInt64(start + 1)))
+            }
+            try await sql.raw("""
+                INSERT INTO im.user_projection_checkpoints(user_id, projected_sequence, updated_at)
+                VALUES (\(bind: userUUID), \(bind: start + 3), \(bind: now))
+                ON CONFLICT (user_id) DO UPDATE SET projected_sequence = EXCLUDED.projected_sequence
+                """).run()
+            guard case .resetPreparing(_, 2, _) = try await store.pull(
+                userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 1,
+                position: .init(generation: 1, appliedSequence: UInt64(start + 1))
+            ) else { throw CancellationError() }
         }
     }
 
@@ -1289,7 +1311,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let before = try await capabilities()
             for token: SyncToken? in [continuation, nil, continuation, nil] {
                 await #expect(throws: SyncStoreError.syncRecordTooLarge) {
-                    try await narrow.pull(userID: user, deviceID: device, syncToken: token, requestedMaxRecords: 5)
+                    try await narrow.pull(userID: user, deviceID: device, syncToken: token, requestedMaxRecords: 5, position: .init(generation: 1, appliedSequence: UInt64(prefixCount)))
                 }
                 #expect(try await capabilities() == before)
             }
@@ -1297,7 +1319,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // prefix delivery nor failed retries are allowed to skip it.
             let wider = SyncService(store: PostgresSyncStore(database: database, maximumEncodedRecordsBytes: 8_192), now: { now })
             guard case .ready(let resumedGeneration, let records, let next, let finalReceipt, let hasMore) = try await wider.pull(
-                userID: user, deviceID: device, syncToken: continuation, requestedMaxRecords: 5) else { throw CancellationError() }
+                userID: user, deviceID: device, syncToken: continuation, requestedMaxRecords: 5, position: .init(generation: 1, appliedSequence: UInt64(prefixCount))) else { throw CancellationError() }
             #expect(resumedGeneration == generation && !hasMore && records.count == 1)
             let record = try #require(records.first)
             #expect(record.sequence == UInt64(last) && record.sourceEventID == EventID(uuid: event) && record.projectionKind == "message")
@@ -1306,7 +1328,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await wider.acknowledge(userID: user, deviceID: device, generation: generation,
                 highestContiguousSequence: UInt64(last), receipt: finalReceipt)
             guard case .ready(_, let tail, _, _, let tailMore) = try await narrow.pull(userID: user,
-                deviceID: device, syncToken: next, requestedMaxRecords: 5) else { throw CancellationError() }
+                deviceID: device, syncToken: next, requestedMaxRecords: 5, position: .init(generation: 1, appliedSequence: UInt64(last))) else { throw CancellationError() }
             #expect(tail.isEmpty && !tailMore)
         }
     }
@@ -1366,7 +1388,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await store.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshotID,
                 generation: generation, baseSequence: manifest.baseSequence, receipt: manifest.receipt, now: base)
             guard case .ready(let resumed, let records, _, _, _) = try await store.pull(userID: user, deviceID: device,
-                syncToken: manifest.nextSyncToken, maxRecords: 20, now: base) else { throw CancellationError() }
+                syncToken: manifest.nextSyncToken, maxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence), now: base) else { throw CancellationError() }
             #expect(resumed == generation && records.isEmpty)
         }
     }
@@ -1427,7 +1449,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await store.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshotID, generation: generation,
                     baseSequence: manifest.baseSequence, receipt: manifest.receipt, now: base.addingTimeInterval(31))
                 guard case .ready(let resumed, let records, _, _, _) = try await store.pull(userID: user, deviceID: device,
-                    syncToken: manifest.nextSyncToken, maxRecords: 20, now: base.addingTimeInterval(31)) else { throw CancellationError() }
+                    syncToken: manifest.nextSyncToken, maxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence), now: base.addingTimeInterval(31)) else { throw CancellationError() }
                 #expect(resumed == generation && records.isEmpty)
             }
             #expect(try await count("im.device_sync_cursors WHERE state = 'ready' AND reset_generation = 2", on: sql) == 2)

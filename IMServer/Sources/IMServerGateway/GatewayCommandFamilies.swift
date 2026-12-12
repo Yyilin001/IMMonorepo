@@ -265,8 +265,12 @@ struct GatewayLiveActivityCommands: Sendable {
 struct GatewaySyncCommands: Sendable {
     let sync: SyncService
     func handlePull(_ request: IMSyncPull, identity: AuthenticatedConnection) async throws -> IMEnvelope {
+        guard request.hasLocalGeneration, request.hasAppliedSequence,
+              request.localGeneration > 0, request.localGeneration <= UInt64(Int64.max),
+              request.appliedSequence <= UInt64(Int64.max) else { throw SyncServiceError.invalidRequest }
+        let position = PersonalSyncPosition(generation: request.localGeneration, appliedSequence: request.appliedSequence)
         let token = request.syncToken.isEmpty ? nil : try SyncToken(request.syncToken)
-        switch try await sync.pull(userID: identity.userID, deviceID: identity.deviceID, syncToken: token, requestedMaxRecords: Int(request.maxRecords), requireSnapshot: request.requireSnapshot) {
+        switch try await sync.pull(userID: identity.userID, deviceID: identity.deviceID, syncToken: token, requestedMaxRecords: Int(request.maxRecords), position: position, requireSnapshot: request.requireSnapshot) {
         case .ready(let generation, let records, let nextToken, let receipt, let hasMore):
             var response = IMEnvelope(); response.syncBatch = .init(); response.syncBatch.generation = generation
             response.syncBatch.records = try records.map { record in

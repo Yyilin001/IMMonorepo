@@ -3130,6 +3130,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
     private var queuedScenarioMessages: Int { queuedScenarioMessageStarts.count }
     private var directRoomIDs: [String] = []
     private var nextRoomIndex = 0
+    private var syncGeneration: UInt64 = 1
     private var nextSyncToken = ""
     // Bound to this actual handler/physical channel, never transferred on reconnect.
     private let physicalConnectionID = UUID()
@@ -3620,6 +3621,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 guard !batch.syncReceipt.isEmpty else {
                     throw LoadError.unexpectedSyncResponse("missing_receipt")
                 }
+                syncGeneration = batch.generation
                 nextSyncToken = batch.nextSyncToken
                 statistics.recordSyncBatch(
                     milliseconds: (NIODeadline.now() - sent).millisecondsDouble,
@@ -4628,6 +4630,8 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             syncAttempt = SyncAttempt(request: pending.0, kind: .acknowledgement(hasMore: pending.1))
         } else {
             var request = IMEnvelope()
+            request.syncPull.localGeneration = syncGeneration
+            request.syncPull.appliedSequence = accountAppliedCursor
             request.syncPull.syncToken = nextSyncToken
             request.syncPull.maxRecords = 100
             syncAttempt = SyncAttempt(request: request, kind: .pull)

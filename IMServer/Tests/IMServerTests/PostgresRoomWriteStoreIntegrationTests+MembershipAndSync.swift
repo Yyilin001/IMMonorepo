@@ -361,7 +361,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .ready(let generation, let records, let token, let receipt, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20) else { throw SyncStoreError.snapshotCheckpointUnavailable }
             #expect(generation == 1 && records.count == (empty ? 0 : 1))
             if !empty { try await sync.acknowledge(userID: user, deviceID: device, generation: 1, highestContiguousSequence: 1, receipt: receipt) }
-            guard case .ready(_, let ordinary, let emptyToken, let emptyReceipt, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20) else { throw SyncStoreError.snapshotCheckpointUnavailable }
+            guard case .ready(_, let ordinary, let emptyToken, let emptyReceipt, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20, position: .init(generation: generation, appliedSequence: records.last?.sequence ?? 0)) else { throw SyncStoreError.snapshotCheckpointUnavailable }
             #expect(ordinary.isEmpty)
             if empty {
                 #expect(emptyToken == token && emptyReceipt == receipt)
@@ -380,7 +380,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await count("im.sync_tokens", on: sql) == 2)
                 #expect(try await count("im.sync_receipts", on: sql) == 2)
             }
-            let first = try await sync.pull(userID: user, deviceID: device, syncToken: .init("discarded-token"), requestedMaxRecords: 20, requireSnapshot: true)
+            let first = try await sync.pull(userID: user, deviceID: device, syncToken: empty ? .init("discarded-token") : nil, requestedMaxRecords: 20, position: .initial, requireSnapshot: empty)
             guard case .resetPreparing(let snapshot, let resetGeneration, _) = first else { throw SyncStoreError.snapshotCheckpointUnavailable }
             #expect(resetGeneration == 2)
             if !empty {
@@ -399,8 +399,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.device_snapshot_resets", on: sql) == 1)
             try await sync.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshot, generation: 2, baseSequence: base, receipt: manifest.receipt)
             try await sync.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshot, generation: 2, baseSequence: base, receipt: manifest.receipt)
-            guard case .ready(let resumedGeneration, let resumedRecords, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, requestedMaxRecords: 20) else { throw SyncStoreError.snapshotCheckpointUnavailable }
+            guard case .ready(let resumedGeneration, let resumedRecords, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, requestedMaxRecords: 20, position: .init(generation: manifest.generation, appliedSequence: manifest.baseSequence)) else { throw SyncStoreError.snapshotCheckpointUnavailable }
             #expect(resumedGeneration == 2 && resumedRecords.isEmpty)
+            // A stale installation cannot silently resume at the current generation.
+            guard case .resetPreparing(_, 3, _) = try await sync.pull(
+                userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20, position: .initial
+            ) else { throw SyncStoreError.snapshotCheckpointUnavailable }
             let tokenCount = try await count("im.sync_tokens", on: sql)
             let receiptCount = try await count("im.sync_receipts", on: sql)
             try await sql.raw("INSERT INTO im.revoked_device_projection_tombstones (user_id, device_id, revoked_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: now))").run()
