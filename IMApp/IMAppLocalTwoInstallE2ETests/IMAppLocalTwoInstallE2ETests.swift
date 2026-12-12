@@ -13,6 +13,17 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             XCTAssertTrue(["正在发送…", "已发送，正在同步。", "已安全保存，连接恢复后会重试。"].contains(feedback.label), "已入队的消息不能显示失败反馈。")
         }
     }
+    @MainActor private func assertOfflineSendEnqueued(_ text: String, in app: XCUIApplication) {
+        assertSendEnqueued(in: app)
+        let pending = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "im.message.pending.")
+        ).firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout: 30), "离线消息必须显示在本机待发送队列中。")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch.exists)
+        let feedback = app.staticTexts["im.message.send-feedback"]
+        if feedback.exists { XCTAssertNotEqual(feedback.label, "已发送，正在同步。") }
+    }
+
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
@@ -25,7 +36,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let submit = app.buttons["im.password.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15) && submit.isEnabled)
         submit.tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 30))
         let connection = app.buttons["im.connection-status"]
         let connected = expectation(for: NSPredicate(format: "value == %@", "已连接"), evaluatedWith: connection)
         wait(for: [connected], timeout: 30)
@@ -46,7 +57,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         XCTAssertTrue(submit.isEnabled)
         submit.tap()
         XCTAssertTrue(
-            app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30),
+            app.buttons["im.conversation.tools"].waitForExistence(timeout: 30),
             "接收端独立 App 安装必须通过真实密码注册、设备凭据和本地会话初始化。"
         )
         let accountMenu = app.tabBars.buttons["我的"]
@@ -68,7 +79,6 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let createGroup = app.buttons["im.conversation.group-submit"]
         XCTAssertTrue(createGroup.isEnabled)
         createGroup.tap()
-        let groupMembers = app.buttons["im.group.members"]
         let groupFeedback = app.staticTexts["im.conversation.group-feedback"]
         // A response can be lost after the server durably finalizes the
         // creation. In that valid outcome the sheet immediately exposes its
@@ -86,11 +96,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             cancel.tap()
         } else if app.buttons["im.conversation.detail.tools"].waitForExistence(timeout: 20) {
             try auditOrdinaryChatSurface(in: app)
-            let detailTools = app.buttons["im.conversation.detail.tools"]
-            XCTAssertTrue(detailTools.isHittable)
-            detailTools.tap()
-            XCTAssertTrue(groupMembers.waitForExistence(timeout: 5) && groupMembers.isHittable)
-            groupMembers.tap()
+            tapConversationTool("im.group.members", from: "im.conversation.detail.tools", in: app, timeout: 15)
             let groupMembersSheet = app.collectionViews["im.group.members.sheet"]
             XCTAssertTrue(
                 groupMembersSheet.waitForExistence(timeout: 15),
@@ -99,6 +105,9 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             let closeGroupMembers = app.buttons["im.group.members.close"]
             XCTAssertTrue(closeGroupMembers.isHittable)
             closeGroupMembers.tap()
+            let settings = app.navigationBars["群聊设置"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            settings.buttons.firstMatch.tap()
             XCTAssertTrue(app.buttons["im.conversation.detail.tools"].waitForExistence(timeout: 5))
             // The system-owned navigation back button is the only control
             // here without an app identifier. The test otherwise uses stable
@@ -121,7 +130,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             XCTAssertTrue(cancel.isHittable)
             cancel.tap()
         }
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 5))
         XCTAssertTrue(accountMenu.waitForExistence(timeout: 10))
         accountMenu.tap()
         let privacySettings = app.descendants(matching: .any).matching(
@@ -143,7 +152,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         XCTAssertTrue(back.exists)
         back.tap()
         app.tabBars.buttons["消息"].tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 5))
         XCTAssertTrue(accountMenu.waitForExistence(timeout: 10))
         accountMenu.tap()
         let publicIdentity = app.descendants(matching: .any).matching(
@@ -151,6 +160,11 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(publicIdentity.waitForExistence(timeout: 5))
         publicIdentity.tap()
+        let editName = app.buttons["im.identity.name.open"]
+        XCTAssertTrue(editName.waitForExistence(timeout: 15) && editName.isHittable)
+        let canEditName = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: editName)
+        wait(for: [canEditName], timeout: 15)
+        editName.tap()
         XCTAssertTrue(
             app.textFields["im.identity.display-name.edit"].waitForExistence(timeout: 15),
             "账户菜单必须能打开已认证的公开身份资料页面。"
@@ -159,11 +173,12 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             app.textFields["im.identity.display-name.edit"].isHittable,
             "公开身份资料的显示名称必须可由辅助技术定位并编辑。"
         )
+        app.navigationBars["修改昵称"].buttons["取消"].tap()
         let identityDone = app.buttons["im.identity.done"]
-        XCTAssertTrue(identityDone.exists)
+        XCTAssertTrue(identityDone.waitForExistence(timeout: 5))
         identityDone.tap()
         app.tabBars.buttons["消息"].tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 5))
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }
@@ -178,9 +193,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         XCTAssertTrue(submit.isEnabled)
         submit.tap()
 
-        let newDirect = app.buttons["im.conversation.new-direct"]
-        XCTAssertTrue(newDirect.waitForExistence(timeout: 30))
-        newDirect.tap()
+        tapConversationTool("im.conversation.new-direct", in: app, timeout: 30)
 
         let target = app.textFields["im.conversation.direct-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 10))
@@ -372,8 +385,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             XCTAssertTrue(submit.waitForExistence(timeout: 15))
             submit.tap()
         }
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let environment = ProcessInfo.processInfo.environment
         let title = try XCTUnwrap(environment["IMAPP_DIRECTORY_GROUP_TITLE"])
         let encoded = try XCTUnwrap(environment["IMAPP_DIRECTORY_MEMBERS"]?.data(using: .utf8))
@@ -472,7 +484,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testReceiverColdRestoreProjectsIndependentEditBeforeWithdrawal() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let conversation = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct.")
         ).firstMatch
@@ -497,8 +509,10 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let app = XCUIApplication()
         app.activate()
 
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
-        let firstConversation = app.cells.firstMatch
+        waitForConversationControls(in: app)
+        let firstConversation = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct.")
+        ).firstMatch
         XCTAssertTrue(
             firstConversation.waitForExistence(timeout: 30),
             "接收端重启后必须通过自身 SQLite 同步投影看到发送端离线期间投递的会话。"
@@ -650,7 +664,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let app = XCUIApplication()
         app.activate()
 
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let directConversation = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct.")
         ).firstMatch
@@ -670,16 +684,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let send = app.buttons["im.message.send"]
         XCTAssertTrue(send.isEnabled)
         send.tap()
-        let feedback = app.staticTexts["im.message.send-feedback"]
-        XCTAssertTrue(
-            feedback.waitForExistence(timeout: 30),
-            "实时端点不可用时，普通输入区必须确认消息已被安全保存，而不能静默丢弃。"
-        )
-        XCTAssertEqual(
-            feedback.label,
-            "正在发送…",
-            "DEBUG 无效实时端点夹具只能得到 durable-retry 结果，不能误报为已发送。"
-        )
+        assertOfflineSendEnqueued("q", in: app)
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }
@@ -747,7 +752,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let app = XCUIApplication()
         app.activate()
 
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let groupTitle = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "跨装群")
         ).firstMatch
@@ -764,7 +769,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let backToConversationList = app.navigationBars.buttons.firstMatch
         XCTAssertTrue(backToConversationList.isHittable)
         backToConversationList.tap()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 15)
+        waitForConversationControls(in: app)
         let directConversation = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct.")
         ).firstMatch
@@ -803,7 +808,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let submit = app.buttons["im.password.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15))
         submit.tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 30))
 
         app.tabBars.buttons["我的"].tap()
         let devices = app.buttons["im.device-sessions.open"]
@@ -823,7 +828,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         back.tap()
         app.tabBars.buttons["消息"].tap()
 
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 10)
+        waitForConversationControls(in: app)
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
         ).firstMatch
@@ -844,7 +849,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountFirstInstallationProjectsEditsAndChangesPreference() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
         ).firstMatch
@@ -911,9 +916,9 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             let disabled = expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: toggle)
             wait(for: [disabled], timeout: 45)
         }
-        let back = app.navigationBars.buttons.firstMatch
-        XCTAssertTrue(back.isHittable)
-        back.tap()
+        let privacyBack = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(privacyBack.isHittable)
+        privacyBack.tap()
         app.tabBars.buttons["消息"].tap()
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
@@ -923,7 +928,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountSecondInstallationProjectsEditPreferenceAndWithdraws() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let accountMenu = app.tabBars.buttons["我的"]
         XCTAssertTrue(accountMenu.waitForExistence(timeout: 10) && accountMenu.isHittable)
         accountMenu.tap()
@@ -969,7 +974,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountSecondInstallationQueuesOfflineGroupMessage() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
         ).firstMatch
@@ -981,13 +986,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         draft.typeText("q")
         XCTAssertEqual(draft.value as? String, "q")
         app.buttons["im.message.send"].tap()
-        let feedback = app.staticTexts["im.message.send-feedback"]
-        XCTAssertTrue(feedback.waitForExistence(timeout: 30))
-        XCTAssertEqual(
-            feedback.label,
-            "正在发送…",
-            "同账号的第二台设备离线时，群消息必须进入该设备自己的 durable outbox。"
-        )
+        assertOfflineSendEnqueued("q", in: app)
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }
@@ -996,7 +995,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountSecondInstallationReplaysOfflineGroupMessageAndWithdraws() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
         ).firstMatch
@@ -1027,7 +1026,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountSecondInstallationProjectsSnapshotReset() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
         ).firstMatch
@@ -1049,7 +1048,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountFirstInstallationProjectsWithdrawal() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let group = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "同账号群")
         ).firstMatch
@@ -1423,7 +1422,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountFirstInstallationPinsMutesAndArchivesConversation() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         changeConversationPreference("会话置顶", action: "置顶会话", in: app)
         changeConversationPreference("消息提醒", action: "免打扰 1 小时", in: app)
         let muted = expectation(for: NSPredicate { _, _ in
@@ -1444,7 +1443,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountSecondInstallationRestoresConversationPreferences() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         XCTAssertFalse(sameAccountConversationRow(in: app).exists)
         tapConversationTool("im.conversation.archive-toggle", in: app, timeout: 15)
         XCTAssertTrue(app.navigationBars["隐藏的聊天"].waitForExistence(timeout: 15))
@@ -1458,7 +1457,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountSecondInstallationRestoresAndReversesConversationPreferences() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         XCTAssertFalse(sameAccountConversationRow(in: app).exists, "另一安装的隐藏聊天不能出现在收件箱。")
         tapConversationTool("im.conversation.archive-toggle", in: app, timeout: 15)
         XCTAssertTrue(app.navigationBars["隐藏的聊天"].waitForExistence(timeout: 15))
@@ -1485,7 +1484,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
     func testSameAccountFirstInstallationRestoresReversedConversationPreferences() throws {
         let app = XCUIApplication()
         app.activate()
-        tapConversationTool("im.conversation.refresh", in: app, timeout: 30)
+        waitForConversationControls(in: app)
         let row = sameAccountConversationRow(in: app)
         XCTAssertTrue(row.waitForExistence(timeout: 30))
         XCTAssertFalse(row.label.contains("免打扰"))
@@ -1590,7 +1589,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         let submit = app.buttons["im.password.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15) && submit.isEnabled)
         submit.tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 30))
         let connection = app.buttons["im.connection-status"]
         let connected = expectation(for: NSPredicate(format: "value == %@", "已连接"), evaluatedWith: connection)
         wait(for: [connected], timeout: 30)
@@ -1741,7 +1740,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
         replace(app.textFields["im.password.account-handle"], with: secondHandle)
         replace(app.secureTextFields["im.password.value"], with: "localpassword")
         app.buttons["im.password.submit"].tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 30))
         XCTAssertFalse(group(firstGroup).exists, "新账号不能展示旧账号的会话。")
         tapConversationTool("im.conversation.new-group", in: app, timeout: 15)
         replace(app.textFields["im.conversation.group-title"], with: secondGroup)
@@ -1791,7 +1790,7 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
 
     @MainActor
     private func waitForConversationControls(in app: XCUIApplication) {
-        let control = app.buttons["im.conversation.new-direct"]
+        let control = app.textFields["im.conversation.search"]
         let ready = expectation(for: NSPredicate { _, _ in control.exists && control.isHittable }, evaluatedWith: control)
         wait(for: [ready], timeout: 30)
     }
@@ -1826,20 +1825,25 @@ final class IMAppLocalTwoInstallE2ETests: XCTestCase {
             XCTFail("Menu is not hittable: \(menuIdentifier)")
             return
         }
-        var item = app.buttons[itemIdentifier]
         // The native SwiftUI Menu can expose a button by its visible label
         // while dropping the declared accessibility identifier.
-        if !item.exists {
-            let label: String? = switch itemIdentifier {
-            case "im.group.members": "成员"
-            case "im.conversation.new-group": "新建群聊"
-            default: nil
-            }
-            if let label {
-                let matching = app.buttons.matching(NSPredicate(format: "label == %@", label))
-                XCTAssertEqual(matching.count, 1)
-                item = matching.firstMatch
-            }
+        let label: String? = switch itemIdentifier {
+        case "im.conversation.new-direct": "新建私聊"
+        case "im.conversation.archive-toggle": app.navigationBars["隐藏的聊天"].exists ? "返回消息列表" : "隐藏的聊天"
+        case "im.message.search": "搜索消息"
+        case "im.conversation.new-group": "新建群聊"
+        case "im.group-join.open": "加入群聊"
+        default: nil
+        }
+        let item = if let label {
+            app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", itemIdentifier, label)).firstMatch
+        } else {
+            app.buttons[itemIdentifier]
+        }
+        if menuIdentifier == "im.conversation.detail.tools" {
+            // The detail button pushes settings, where the action may be below the fold.
+            XCTAssertTrue(app.navigationBars["群聊设置"].waitForExistence(timeout: timeout))
+            for _ in 0..<3 where !item.exists || !item.isHittable { app.swipeUp() }
         }
         XCTAssertTrue(item.waitForExistence(timeout: timeout) && item.isHittable)
         item.tap()

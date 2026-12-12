@@ -56,6 +56,20 @@ struct RealtimeBinaryWireCodecTests {
         #expect(try MessageSendOperationWireCodec.decode(command: wire) == op)
     }
 
+    @Test("the default send decoder enforces the shared 4096-byte UTF-8 contract")
+    func messageSendWireTextLimit() throws {
+        let text = String(repeating: "中", count: 1_365) + "a"
+        let send = try SendMessageCommand(roomID: .init(uuid: UUID()), senderUserID: .init(uuid: UUID()),
+            clientMessageID: .init(uuid: UUID()), text: text, limits: .standard)
+        let operation = try MessageSendOperationCommand(command: send, firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+        var wire = try MessageSendOperationWireCodec.encode(command: operation)
+        #expect(try MessageSendOperationWireCodec.decode(command: wire) == operation)
+        wire.text += "b"
+        #expect(throws: SendMessageValidationError.invalidTextLength) {
+            try MessageSendOperationWireCodec.decode(command: wire)
+        }
+    }
+
     @Test("All 17 RoomEventPayload variants derive exact projectionKind and eventType")
     func roomEventPayloadMetadata() throws {
         let roomBytes = UUID().wireBytes

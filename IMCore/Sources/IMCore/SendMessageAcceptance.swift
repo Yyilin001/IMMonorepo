@@ -2,6 +2,8 @@ import Foundation
 
 /// 消息正文的 UTF-8 字节预算，以及共享的附件／mention 数量上限。
 public struct MessageCommandLimits: Equatable, Sendable {
+    /// 客户端离线入队和服务端接收使用相同的正文上限，发送和编辑共用。
+    public static let standard = try! MessageCommandLimits(maxUTF8Bytes: 4_096)
     /// 正文允许的最大 UTF-8 字节数；与字符数、UTF-16 实体偏移不同。
     public let maxUTF8Bytes: Int
     /// 单条消息最多包含 10 个不重复的媒体引用。

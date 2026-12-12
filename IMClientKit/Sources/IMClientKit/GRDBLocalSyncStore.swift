@@ -421,9 +421,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 );
                 """)
         }
-        migrator.registerMigration("addLocalVideoMetadata") { db in
-            try db.execute(sql: localVideoMetadataMigrationSQL)
-        }
         return migrator
     }()
 

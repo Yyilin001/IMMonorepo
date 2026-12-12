@@ -27,7 +27,7 @@ extension IMAppLocalTwoInstallE2ETests {
 
     @MainActor
     private func openNativeUploadGroup(in app: XCUIApplication) throws {
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 30))
         let title = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_GROUP_TITLE"])
         let group = app.staticTexts[title].firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 30) && group.isHittable)

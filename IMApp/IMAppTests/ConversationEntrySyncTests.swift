@@ -35,10 +35,11 @@ struct ConversationEntrySyncTests {
         func roomLogHistoryIsIncomplete(roomID _: String) async throws -> Bool { false }
         func roomReadCheckpoint(roomID _: String) async throws -> ConversationRoomReadCheckpoint { checkpoint }
 
-        func timelinePage(in _: String, for _: String, before _: ConversationTimelineCursor?, limit: Int) async throws -> ConversationTimelinePage {
+        func timelinePage(in _: String, for _: String, before cursor: ConversationTimelineCursor?, limit: Int) async throws -> ConversationTimelinePage {
             timelineReadCount += 1
-            let items = Array(messages.suffix(limit)).map { ConversationTimelineItem.message($0, timelineSequence: $0.roomSequence) }
-            return ConversationTimelinePage(items: items, olderCursor: nil)
+            let candidates = messages.filter { $0.roomSequence < (cursor?.timelineSequence ?? .max) }
+            let items = candidates.suffix(limit).map { ConversationTimelineItem.message($0, timelineSequence: $0.roomSequence) }
+            return ConversationTimelinePage(items: items, olderCursor: candidates.count > limit ? items.first?.cursor : nil)
         }
     }
 
@@ -309,6 +310,49 @@ struct ConversationEntrySyncTests {
         pollTask.cancel()
         await observeTask.value
         await pollTask.value
+    }
+
+    @Test("超时后立即应用可见行撤回和编辑，仅延迟新尾部", arguments: [0, 1, 100])
+    func timedOutEntryAppliesVisibleRevisions(newMessageCount: Int) async throws {
+        let old = Self.makeMessage(seq: 1, text: "即将撤回")
+        let second = Self.makeMessage(seq: 2, text: "编辑之前")
+        let withdrawn = ConversationMessageItem(id: old.id, roomSequence: 1, revision: 2, text: "",
+                                                createdAt: old.createdAt, isOutgoing: false, isWithdrawn: true)
+        let edited = ConversationMessageItem(id: second.id, roomSequence: 2, revision: 2, text: "已编辑",
+                                             createdAt: second.createdAt, isOutgoing: false, isWithdrawn: false)
+        let newMessages = (0..<newMessageCount).map { Self.makeMessage(seq: UInt64($0 + 5), text: "新消息") }
+        let head = UInt64(newMessageCount + 4)
+        let source = MutableEntryDataSource(messages: [old, second],
+                                           checkpoint: .init(knownHead: head, appliedRoomSequence: 2))
+        let sync = GatedCatchUpSynchronizer(
+            pages: [.synchronized(appliedEventCount: 2 + newMessageCount, hasMore: false)],
+            onPageApplied: { _ in await source.setMessages([withdrawn, edited] + newMessages, applied: head) }
+        )
+        let store = Self.makeStore(dataSource: source, roomID: "room-revision", notifier: .init(), synchronizer: sync)
+        store.initialCatchUpGrace = .zero
+        let observer = Task { await store.observeProjectionChanges() }
+        defer { observer.cancel() }
+        for _ in 0..<200 {
+            if store.isSuppressingInitialTailFollow { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.messages == [old, second])
+        #expect(store.isSuppressingInitialTailFollow)
+        let poller = Task { await store.pollVisibleHybridGroupEvents() }
+        defer { poller.cancel() }
+        for _ in 0..<200 {
+            if store.initialCatchUpState == .ready && store.messages == [withdrawn, edited] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.messages == [withdrawn, edited])
+        #expect(store.isSuppressingInitialTailFollow == (newMessageCount > 0))
+        #expect((store.pendingNewMessagesBannerCount > 0) == (newMessageCount > 0))
+        if newMessageCount == 0 {
+            let next = Self.makeMessage(seq: 5, text: "后续实时消息")
+            await source.setMessages([withdrawn, edited, next], applied: 5)
+            await store.refresh(scopes: .conversationTimeline)
+            #expect(store.messages.last == next)
+        }
     }
 
     @Test("本地无缓存且超时追平时保持 loading，不闪现暂无消息空态")

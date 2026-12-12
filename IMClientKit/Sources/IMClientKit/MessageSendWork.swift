@@ -16,7 +16,7 @@ extension GRDBLocalSyncStore {
     static func messageSendEnvelope(_ intent:SendIntent,media:[MediaReference],deadline:UInt64,db:Database) throws -> MessageSendOperationCommand {
         guard let raw=try String.fetchOne(db,sql:"SELECT user_id FROM local_installation WHERE singleton=1") else { throw OperationWorkError.accountMismatch }
         let command=try SendMessageCommand(roomID:intent.roomID,senderUserID:.init(raw),clientMessageID:intent.clientMessageID,text:intent.text,
-            media:media,mentions:intent.mentions,entities:intent.entities,replyTo:intent.replyTo,limits:.init(maxUTF8Bytes:65_536))
+            media:media,mentions:intent.mentions,entities:intent.entities,replyTo:intent.replyTo,limits:.standard)
         return try .init(command:command,firstSubmissionDeadlineMilliseconds:deadline)
     }
     /// Count the exact future envelope even while resource dependencies have not reached Ready.

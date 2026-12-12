@@ -29,6 +29,23 @@ public actor ResourceOperationScope {
         onCancelledValue: (@Sendable (Value) async -> Void)? = nil,
         _ operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
+        try await perform(operation, preserveCommit: false, onCancelledValue: onCancelledValue)
+    }
+
+    /// A successful return must mean that durable work has been committed.
+    /// Cancellation still reaches the writer and stops admission, but a late
+    /// cancellation cannot roll back the journal or invalidate its receipt.
+    public func runDurableWrite<Value: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        try await perform(operation, preserveCommit: true, onCancelledValue: nil)
+    }
+
+    private func perform<Value: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> Value,
+        preserveCommit: Bool,
+        onCancelledValue: (@Sendable (Value) async -> Void)?
+    ) async throws -> Value {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         guard running.count < limit else { throw ResourceOperationScopeError.busy }
@@ -47,7 +64,7 @@ public actor ResourceOperationScope {
         }
         return try await withTaskCancellationHandler {
             let value = try await task.value
-            if closed || Task.isCancelled {
+            if !preserveCommit && (closed || Task.isCancelled) {
                 // A byte producer may finish just before cancellation is
                 // observed here. Dispose its unreturned value before removing
                 // admission; close() also waits for this cleanup to complete.

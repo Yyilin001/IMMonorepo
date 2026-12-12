@@ -213,7 +213,10 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             if let variant {
                 guard let variantID = variant.uuidValue else { throw ResourceProviderError.preconditionFailed }
                 query = """
-                    SELECT v.reference_json::text AS reference,v.byte_count,v.sha256
+                    SELECT v.reference_json::text AS reference,v.byte_count,v.sha256,
+                        CASE WHEN v.recipe='preview' AND EXISTS (
+                            SELECT 1 FROM im.resource_upload_sessions u WHERE u.media_id=v.media_id
+                        ) THEN 'image/jpeg' ELSE 'image/png' END AS variant_type
                     FROM im.resource_variants v JOIN im.resource_catalog c
                       ON c.media_id=v.media_id AND c.generation=v.generation
                     WHERE v.media_id=\(bind: try request.source.mediaID.requireUUID())
@@ -234,7 +237,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
                     request_json,byte_count,sha256,content_type,created_at)
                 VALUES(\(bind: try actor.requireUUID()),\(bind: try request.operationID.requireUUID()),\(bind: try request.source.mediaID.requireUUID()),
                     \(bind: row.reference)::jsonb,\(bind: json)::jsonb,\(bind: row.byteCount),\(bind: row.sha256),
-                    \(bind: variant == nil ? media.contentType : "image/png"),clock_timestamp()) ON CONFLICT DO NOTHING
+                    \(bind: row.variantType ?? media.contentType),clock_timestamp()) ON CONFLICT DO NOTHING
                 """).run()
             guard let held = try await heldSource(request, actor: actor, sql: sql) else { throw ResourceProviderError.preconditionFailed }
             return held
@@ -270,8 +273,8 @@ private struct ResourceImportRow: Decodable {
 private struct ImportContentType: Decodable { let contentType: String; enum CodingKeys: String, CodingKey { case contentType = "content_type" } }
 private struct ImportSourceFacts { let contentType: String; let displayName: ResourceDisplayName; let facts: StoredObjectFacts }
 private struct ImportSourceRow: Decodable {
-    let reference: String; let byteCount: Int64; let sha256: Data
-    enum CodingKeys: String, CodingKey { case reference, byteCount = "byte_count", sha256 }
+    let reference: String; let byteCount: Int64; let sha256: Data; let variantType: String?
+    enum CodingKeys: String, CodingKey { case reference, byteCount = "byte_count", sha256, variantType = "variant_type" }
 }
 private struct ImportHoldRow: Decodable {
     let requestText: String; let reference: String; let byteCount: Int64; let sha256: Data

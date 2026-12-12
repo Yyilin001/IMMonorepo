@@ -19,6 +19,10 @@ actor DirectoryLifetime {
         try Task.checkCancellation()
         return value
     }
+    func runDurableWrite<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard !closed else { throw DirectoryServiceError.closed }
+        return try await operations.runDurableWrite(body)
+    }
     func observe<T: Sendable>(_ source: @escaping @Sendable () async -> AsyncThrowingStream<T, any Error>) -> AsyncThrowingStream<T, any Error> {
         let (stream, continuation) = AsyncThrowingStream<T, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         guard !closed else { continuation.finish(throwing: DirectoryServiceError.closed); return stream }

@@ -315,7 +315,7 @@ private struct LoadConfiguration: Sendable {
             values["--max-inflight-messages-per-connection"] ?? "1",
             range: 1...32
         )
-        messageBytes = try Self.integer(values["--message-bytes"] ?? "128", range: 1...4_096)
+        messageBytes = try Self.integer(values["--message-bytes"] ?? "128", range: 1...MessageCommandLimits.standard.maxUTF8Bytes)
         targetsPerConnection = try Self.integer(values["--targets-per-connection"] ?? "3", range: 1...32)
         targetOffset = try Self.integer(values["--target-offset"] ?? "1", range: 1...4_999)
         syncReads = try Self.integer(values["--sync-reads"] ?? "1", range: 0...1) == 1
@@ -2023,7 +2023,6 @@ private struct LoadRun: Sendable {
             }
         }
         let text = String(repeating: "x", count: configuration.messageBytes)
-        let limits = try MessageCommandLimits(maxUTF8Bytes: 65_536)
         var plan: [PreparedPairedSend] = []
         plan.reserveCapacity(count)
         var random = ScenarioRandom(seed: scenario.seed)
@@ -2037,7 +2036,7 @@ private struct LoadRun: Sendable {
                     else { throw LoadError.invalidScenario("precomputed plan has no eligible sender") }
                     let (sender, room) = targets[index]
                     let command = try SendMessageCommand(roomID: room, senderUserID: sender,
-                        clientMessageID: .init(uuid: UUID()), text: text, limits: limits)
+                        clientMessageID: .init(uuid: UUID()), text: text, limits: .standard)
                     plan.append(.init(slotIndex: index, command: command))
                 }
             }
@@ -2421,7 +2420,7 @@ private struct LoadRun: Sendable {
             let commands = try (0..<count).map { _ in
                 try MessageSendOperationCommand(command: .init(roomID: .init(room), senderUserID: .init(credential.userID),
                     clientMessageID: .init(UUID().uuidString), text: String(repeating: "r", count: configuration.messageBytes),
-                    limits: .init(maxUTF8Bytes: 65_536)), firstSubmissionDeadlineMilliseconds: frozenDeadline)
+                    limits: .standard), firstSubmissionDeadlineMilliseconds: frozenDeadline)
             }
             return .init(credential: credential, commands: commands)
         }
@@ -4353,7 +4352,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         // An immutable identity and fingerprint survive every query/retry.
         let command = try MessageSendOperationCommand(command: prepared ?? .init(roomID: .init(roomID),
             senderUserID: .init(credential.userID), clientMessageID: .init(UUID().uuidString),
-            text: text, limits: .init(maxUTF8Bytes: 65_536)),
+            text: text, limits: .standard),
             firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000) + Self.firstSubmissionWindowMilliseconds)
         let operationID = takeRequestID()
         let operation = try MessageOperation(command: command, sent: sent, scheduledAt: originalSchedule)

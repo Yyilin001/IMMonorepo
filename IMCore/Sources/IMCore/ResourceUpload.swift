@@ -30,7 +30,6 @@ public enum ResourceState: String, Codable, Sendable {
 /// 上传准入请求；当前 actor/device 从认证会话取得，供应商信息不进入请求。
 public struct ResourceUploadRequest: Equatable, Codable, Sendable {
     public static let maximumClientDurationMilliseconds: Int64 = 2_678_400_000
-    public static let maximumClientPosterBytes = 256 * 1_024
 
     public let operationID: MediaUploadOperationID
     public let mediaID: MediaID
@@ -44,15 +43,15 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
     public let clientImageDimensions: ResourcePixelDimensions?
     /// Client-measured timed-media duration in milliseconds for video/audio uploads.
     public let clientDurationMilliseconds: Int64?
-    /// Client-generated JPEG preview/cover thumbnail for image or video message attachments (bounded <= 256 KiB).
-    public let clientPosterJPEG: Data?
+    /// A thumbnail and poster belong to one chat attachment.
+    public let clientPreviews: ResourceClientPreviews?
 
     public init(operationID: MediaUploadOperationID, mediaID: MediaID, usage: ResourceUsage,
                 contentType: String, byteCount: Int64, checksum: ResourceChecksum,
                 clientModes: [ResourceTransferMode] = [.httpPut], displayName: ResourceDisplayName = .attachment,
                 clientImageDimensions: ResourcePixelDimensions? = nil,
                 clientDurationMilliseconds: Int64? = nil,
-                clientPosterJPEG: Data? = nil) throws {
+                clientPreviews: ResourceClientPreviews? = nil) throws {
         let isImage = contentType.hasPrefix("image/")
         let isVideo = contentType.hasPrefix("video/")
         let isAudio = contentType.hasPrefix("audio/")
@@ -60,19 +59,16 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
         let validDuration = clientDurationMilliseconds.map {
             (isVideo || isAudio) && (1...Self.maximumClientDurationMilliseconds).contains($0)
         } ?? true
-        let validPoster = clientPosterJPEG.map { poster in
-            isMessageAttachment
-                && (isImage || isVideo)
-                && (4...Self.maximumClientPosterBytes).contains(poster.count)
-                && poster[poster.startIndex] == 0xFF
-                && poster[poster.index(after: poster.startIndex)] == 0xD8
+        let validPreviews = clientPreviews.map { previews in
+            isMessageAttachment && (isImage || isVideo)
+                && clientImageDimensions.map(previews.matches) == true
         } ?? true
         guard ResourceMetadataValidation.contentType(contentType), byteCount > 0,
               !clientModes.isEmpty, clientModes.count <= ResourceTransferMode.allCases.count,
               Set(clientModes).count == clientModes.count, clientModes.allSatisfy(\.isUpload),
               clientImageDimensions == nil || isImage || isVideo,
               validDuration,
-              validPoster
+              validPreviews
         else { throw ResourceValidationError.invalidUploadRequest }
         self.operationID = operationID
         self.mediaID = mediaID
@@ -84,12 +80,12 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
         self.displayName = displayName
         self.clientImageDimensions = clientImageDimensions
         self.clientDurationMilliseconds = clientDurationMilliseconds
-        self.clientPosterJPEG = clientPosterJPEG
+        self.clientPreviews = clientPreviews
     }
 
     private enum CodingKeys: String, CodingKey {
         case operationID, mediaID, usage, contentType, byteCount, checksum, clientModes, displayName
-        case clientImageDimensions, clientDurationMilliseconds, clientPosterJPEG
+        case clientImageDimensions, clientDurationMilliseconds, clientPreviews
     }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -100,7 +96,7 @@ public struct ResourceUploadRequest: Equatable, Codable, Sendable {
                       displayName: values.decode(ResourceDisplayName.self, forKey: .displayName),
                       clientImageDimensions: values.decodeIfPresent(ResourcePixelDimensions.self, forKey: .clientImageDimensions),
                       clientDurationMilliseconds: values.decodeIfPresent(Int64.self, forKey: .clientDurationMilliseconds),
-                      clientPosterJPEG: values.decodeIfPresent(Data.self, forKey: .clientPosterJPEG))
+                      clientPreviews: values.decodeIfPresent(ResourceClientPreviews.self, forKey: .clientPreviews))
     }
 }
 

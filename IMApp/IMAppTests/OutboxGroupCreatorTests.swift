@@ -89,6 +89,12 @@ struct OperationDirectConversationOpenerTests {
         var expected = NavigationPath(); expected.append(route)
         #expect(navigation.selectedTab == .conversations && navigation.path == expected)
         let local = LocalDirectConversationStore(operationID: operationID, service: f.service, conversations: conversations)
+        let oversized = String(repeating: "中", count: 1_366)
+        local.draft = oversized
+        await local.send()
+        #expect(local.draft == oversized)
+        #expect(local.feedback?.contains("4096") == true)
+        #expect(try await f.service.localMessages(workID: operationID).isEmpty)
         local.draft = "written before connection"
         await local.send()
         #expect(local.draft.isEmpty)

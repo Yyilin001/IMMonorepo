@@ -49,9 +49,9 @@ final class IMAppInterruptedRegistrationUITests: XCTestCase {
         app.launchArguments = scoped + ["ui-testing-local-password", password, "ui-testing-account-handle", handle]
         app.launch()
         XCTAssertTrue(app.buttons["im.password.submit"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["im.conversation.new-direct"].exists)
+        XCTAssertFalse(app.buttons["im.conversation.tools"].exists)
         app.buttons["im.password.submit"].tap()
-        guard app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30) else {
+        guard app.buttons["im.conversation.tools"].waitForExistence(timeout: 30) else {
             XCTFail("Fresh login must succeed after recovery from both interrupted responses.")
             return
         }

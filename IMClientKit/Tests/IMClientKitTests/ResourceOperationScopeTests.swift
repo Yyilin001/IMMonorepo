@@ -9,6 +9,29 @@ import Testing
 
 @Suite("Account resource task ownership", .timeLimit(.minutes(1)))
 struct ResourceOperationScopeTests {
+    @Test("a cancellation stops an uncommitted write but preserves the committed identity", arguments: [false, true])
+    func durableWriteCancellation(committed: Bool) async throws {
+        let scope = ResourceOperationScope(), gate = ScopeGate(), id = UUID()
+        let request = Task {
+            try await scope.runDurableWrite {
+                await gate.wait()
+                if !committed { try Task.checkCancellation() }
+                return id
+            }
+        }
+        await gate.entered()
+        request.cancel()
+        await gate.cancelled()
+        await gate.release()
+        if committed {
+            #expect(try await request.value == id)
+        } else {
+            await #expect(throws: CancellationError.self) { try await request.value }
+        }
+        #expect(await scope.activeCount() == 0)
+        await scope.close()
+    }
+
     @Test("close drains cleanup for a produced value rejected by cancellation")
     func cancellationCleanupIsInsideTheCloseBoundary() async throws {
         let scope = ResourceOperationScope(limit: 1), producer = ScopeGate(), cleanup = ScopeGate()

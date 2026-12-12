@@ -27,9 +27,7 @@ struct ConversationUnifiedSearchView: View {
         let _ = avatarPipeline?.localDisplayRevision
         let matched = store.matchingConversations(query: query, localDisplay: avatarPipeline?.localDisplay)
         let hasMatchedConversations = !matched.pending.isEmpty || !matched.conversations.isEmpty
-        let messageGroups = searchStore?.roomGroups ?? []
-        let messageState = searchStore?.state ?? (store.hasMessageSearcher ? .loading : .loaded)
-        let showEmptyState = !hasMatchedConversations && messageState == .loaded && messageGroups.isEmpty
+        let showEmptyState = !hasMatchedConversations && (searchStore?.hasNoResults ?? !store.hasMessageSearcher)
 
         Group {
             if showEmptyState {
@@ -159,7 +157,7 @@ struct ConversationUnifiedSearchView: View {
                 .padding(.vertical, 4)
             }
         case .loaded:
-            if !searchStore.roomGroups.isEmpty {
+            if !searchStore.hasNoResults {
                 Section("聊天记录") {
                     if searchStore.isCatchingUp {
                         Label("搜索索引正在追赶最新消息，最新内容可能暂未显示。", systemImage: "clock.arrow.circlepath")
@@ -181,6 +179,15 @@ struct ConversationUnifiedSearchView: View {
                         .buttonStyle(.plain)
                         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                         .accessibilityIdentifier("im.conversation.search.message-group.\(group.roomID.rawValue)")
+                    }
+                    if let failure = searchStore.paginationFailure {
+                        if failure == .invalidContinuation {
+                            Button("重新搜索聊天记录") { Task { await searchStore.search(debounce: false) } }
+                        } else {
+                            Label("未能加载更多，请重试。", systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     if searchStore.canLoadMore {
                         Button {
@@ -350,7 +357,7 @@ struct ConversationRoomMessageSearchView: View {
                     Button("重试") { Task { await searchStore.search(debounce: false) } }
                 }
             case .loaded:
-                if searchStore.hits.isEmpty {
+                if searchStore.hasNoResults {
                     ContentUnavailableView.search(text: searchStore.query)
                 } else {
                     List {

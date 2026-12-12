@@ -45,7 +45,7 @@ public struct LocalResourceAsset: Equatable, Sendable, Identifiable {
     public let createdAt: Date
     public let imageDimensions: LocalResourceImageDimensions?
     public let durationMilliseconds: Int64?
-    public let posterJPEG: Data?
+    public let previews: ResourceClientPreviews?
     let fileID: LocalResourceFileID?
     let plannedFileID: LocalResourceFileID
 }

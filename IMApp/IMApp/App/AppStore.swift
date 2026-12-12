@@ -1198,14 +1198,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
                     group.addTask {
                         for await _ in await notifier.updates(scopes: [.conversations, .conversationTimeline, .conversationDetails]) {
                             guard !Task.isCancelled else { return }
-                            let zeroUnread = await MainActor.run { () -> Set<RoomID> in
-                                var rooms = Set<RoomID>()
-                                for item in conversations.collection where (item.unreadCount ?? 0) == 0 {
-                                    if let id = try? RoomID(item.id) { rooms.insert(id) }
-                                }
-                                return rooms
-                            }
-                            await reconcilerForDelivered.reconcile(with: localStore, zeroUnreadRooms: zeroUnread)
+                            await reconcilerForDelivered.reconcile(with: localStore)
                         }
                     }
                     await group.waitForAll()
@@ -1366,11 +1359,7 @@ final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHand
         await conversationStore.refresh()
         guard isApplicationActive, authenticationAttemptGate.matchesCurrentGeneration(activationGeneration) else { return }
         if let authenticatedLocalStore {
-            var zeroUnread = Set<RoomID>()
-            for item in conversationStore.collection where (item.unreadCount ?? 0) == 0 {
-                if let id = try? RoomID(item.id) { zeroUnread.insert(id) }
-            }
-            await deliveredNotifications.reconcile(with: authenticatedLocalStore, zeroUnreadRooms: zeroUnread)
+            await deliveredNotifications.reconcile(with: authenticatedLocalStore)
         }
         guard isApplicationActive, authenticationAttemptGate.matchesCurrentGeneration(activationGeneration) else { return }
         requestRemoteNotificationRegistrationIfAvailable()

@@ -42,13 +42,14 @@ public actor MessageService {
 
     @discardableResult public func send(in room: RoomID, text: String, mentions: [MentionTarget] = [],
         entities: [MessageEntity] = [], replyTo: MessageReplyReference? = nil) async throws -> UUID {
-        try await run { [self] in
+        guard !closed else { throw MessageServiceError.closed }
+        return try await operations.runDurableWrite { [self] in
             guard try await store.roomAllowsLocalRead(roomID: room) else { throw MessageServiceError.invalidInput }
             if let replyTo { _ = try await readableMessage(in: room, id: replyTo.messageID) }
             let id = try await sends.enqueueMessage(roomID: room, text: text, mentions: mentions, entities: entities, replyTo: replyTo)
-            // Freeze is the durable boundary. Recovery retains the same identity if cancellation
-            // interrupts handoff; caller cancellation never deletes an already frozen intent.
-            _ = try await store.handOffSendIntent(id)
+            // Freeze committed the send. Immediate handoff only reduces latency. On failure
+            // (including an unavailable server clock) the preparation queue retries this ID.
+            _ = try? await store.handOffSendIntent(id)
             return id
         }
     }
@@ -57,7 +58,8 @@ public actor MessageService {
     /// upload dependencies atomically using the existing transfer engine.
     public func sendPreparedAttachments(_ intent: SendIntent, resources: [ResourcePreparedUpload],
         using transfers: ResourceTransferEngine) async throws {
-        try await run { [self] in
+        guard !closed else { throw MessageServiceError.closed }
+        return try await operations.runDurableWrite { [self] in
             guard try await store.roomAllowsLocalRead(roomID: intent.roomID) else { throw MessageServiceError.invalidInput }
             if let reply = intent.replyTo { _ = try await readableMessage(in: intent.roomID, id: reply.messageID) }
             try await transfers.prepareSend(intent, resources: resources)

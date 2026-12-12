@@ -39,31 +39,12 @@ final class ConversationListStore {
 
     private(set) var listRevision: UInt64 = 0
     private(set) var unmutedUnreadBadgeCount: Int = 0
-    @ObservationIgnored private var reconciledZeroUnreadRoomIDs = Set<RoomID>()
     private(set) var collection: ConversationListCollection = .empty {
         didSet {
             listRevision &+= 1
             refreshUnmutedUnreadBadgeCountIfNeeded()
-            reconcileDeliveredNotificationsForZeroUnreadRooms()
             publishSnapshotFeed()
             prioritizeTopVisibleRoomsIfNeeded()
-        }
-    }
-
-    private func reconcileDeliveredNotificationsForZeroUnreadRooms() {
-        var newlyZeroUnread = Set<RoomID>()
-        for item in collection {
-            guard let roomID = try? RoomID(item.id),
-                  let unread = item.unreadCount else { continue }
-            if unread > 0 {
-                reconciledZeroUnreadRoomIDs.remove(roomID)
-            } else if reconciledZeroUnreadRoomIDs.insert(roomID).inserted {
-                newlyZeroUnread.insert(roomID)
-            }
-        }
-        guard !newlyZeroUnread.isEmpty else { return }
-        Task {
-            await DeliveredNotificationReconciler.shared.reconcileZeroUnreadRooms(newlyZeroUnread)
         }
     }
 

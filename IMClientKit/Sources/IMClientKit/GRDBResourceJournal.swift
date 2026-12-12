@@ -120,6 +120,7 @@ extension GRDBLocalSyncStore {
               Set(resources.map(\.id)).count == resources.count,
               resources.allSatisfy({ intent.attachmentJobIDs.contains($0.id) && $0.request.usage == .messageAttachment(intent.roomID) }) else { throw ResourceJournalError.invalidRecord }
         try databasePool.write { db in
+            try Task.checkCancellation()
             for (id, request) in imports {
                 try Self.prepareResourceImport(id: id, request: request, now: now, db: db)
             }
@@ -314,7 +315,7 @@ extension GRDBLocalSyncStore {
                     checksum:old.request.checksum,clientModes:old.request.clientModes,displayName:old.request.displayName,
                     clientImageDimensions:old.request.clientImageDimensions,
                     clientDurationMilliseconds:old.request.clientDurationMilliseconds,
-                    clientPosterJPEG:old.request.clientPosterJPEG)
+                    clientPreviews:old.request.clientPreviews)
                 guard try Bool.fetchOne(db,sql:"SELECT source_released=0 FROM resource_transfer_jobs WHERE job_id=?",arguments:[oldID.uuidString]) == true
                 else {throw ResourceJournalError.invalidRecord}
                 // Share the immutable local file; its release predicate includes every job using it.

@@ -39,8 +39,8 @@ struct LocalSchemaContractTests {
             #expect(try schemaObjectExists(named: table, in: primary) == false)
         }
         let primaryFingerprint = try schemaFingerprint(in: primary)
-        // One canonical baseline includes durable account-local display facts.
-        #expect(primaryFingerprint == 0x39961249cdbddd05)
+        // The canonical asset table stores timed metadata and a bounded JPEG pair.
+        #expect(primaryFingerprint == 0x6ad1665be6f3b5cc)
         #expect(try schemaObjectCount(in: search) == 6)
         #expect(try schemaFingerprint(in: search) == 0x6723192dc6632b1e)
 
@@ -57,6 +57,17 @@ struct LocalSchemaContractTests {
             installationBinding: .init(value: UUID(uuidString: "00000000-0000-0000-0000-000000000998")!)
         )
         let database = try DatabasePool(path: url.path)
+
+        let asset = """
+            INSERT INTO resource_local_assets(asset_id,planned_file_id,display_name,content_type,byte_count,checksum,
+                purpose,room_id,state,selection_active,created_at,pixel_width,pixel_height,thumbnail_jpeg,poster_jpeg)
+            VALUES ('asset','file','photo.jpg','image/jpeg',10,hex(zeroblob(32)),
+                'messageDraft','room','importing',1,0,200,100,
+            """
+        #expect(rejects(database, sql: asset + "NULL, zeroblob(100))"))
+        #expect(rejects(database, sql: asset + "zeroblob(65537), zeroblob(100))"))
+        #expect(rejects(database, sql: asset + "zeroblob(100), zeroblob(262145))"))
+        try database.write { db in try db.execute(sql: asset + "zeroblob(100), zeroblob(200))") }
 
         #expect(rejects(database, sql: "INSERT INTO profile_invalidations VALUES ('ordinary-update',1,'active',1)"))
         for revision in ["NULL", "0", "1.5"] {

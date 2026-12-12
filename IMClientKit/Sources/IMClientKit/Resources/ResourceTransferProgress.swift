@@ -8,6 +8,14 @@ public struct ResourceTransferAttemptProgress: Equatable, Sendable {
     public let attemptID: UUID
     public let transferredBytes: Int64
     public let expectedBytes: Int64
+    public let partNumber: Int?
+
+    public init(attemptID: UUID, transferredBytes: Int64, expectedBytes: Int64, partNumber: Int? = nil) {
+        self.attemptID = attemptID
+        self.transferredBytes = transferredBytes
+        self.expectedBytes = expectedBytes
+        self.partNumber = partNumber
+    }
 }
 
 enum ResourceTransferProgressScope {
@@ -39,7 +47,7 @@ final class ResourceTransferProgressHub: Sendable {
         let pair = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         updates = pair.stream; continuation = pair.continuation
     }
-    func begin(transfer: ManagedResourceTransferID, expectedBytes: Int64) throws -> ResourceTransferProgressReporter {
+    func begin(transfer: ManagedResourceTransferID, expectedBytes: Int64, partNumber: Int? = nil) throws -> ResourceTransferProgressReporter {
         let attempt = UUID()
         try state.withLock { value in
             guard !value.closed else { throw ResourceStorageError.closed }
@@ -47,7 +55,7 @@ final class ResourceTransferProgressHub: Sendable {
             if case .serverImport = transfer { throw ResourceStorageError.invalidRecord }
             guard value.attempts[transfer] == nil else { throw ResourceStorageError.conflict }
             guard value.attempts.count < 4 else { throw ResourceStorageError.capacityExceeded }
-            value.attempts[transfer] = .init(attemptID: attempt, transferredBytes: 0, expectedBytes: expectedBytes)
+            value.attempts[transfer] = .init(attemptID: attempt, transferredBytes: 0, expectedBytes: expectedBytes, partNumber: partNumber)
         }
         continuation.yield(())
         return .init(transfer: transfer, attempt: attempt, hub: self)
@@ -100,7 +108,7 @@ final class ResourceTransferProgressHub: Sendable {
         let changed = state.withLock { value in
             guard !value.closed, let old = value.attempts[transfer], old.attemptID == attempt,
                   transferredBytes > old.transferredBytes, transferredBytes <= old.expectedBytes else { return false }
-            value.attempts[transfer] = .init(attemptID: attempt, transferredBytes: transferredBytes, expectedBytes: old.expectedBytes)
+            value.attempts[transfer] = .init(attemptID: attempt, transferredBytes: transferredBytes, expectedBytes: old.expectedBytes, partNumber: old.partNumber)
             return true
         }
         if changed { continuation.yield(()) }

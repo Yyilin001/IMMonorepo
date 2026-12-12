@@ -49,9 +49,12 @@ final class IMAppLocalAuthenticationTerminationUITests: XCTestCase {
         draft.typeText("q")
         XCTAssertEqual(draft.value as? String, "q")
         app.buttons["im.message.send"].tap()
-        let feedback = app.staticTexts["im.message.send-feedback"]
-        guard feedback.waitForExistence(timeout: 30) else { XCTFail("Send did not finish locally"); return }
-        XCTAssertEqual(feedback.label, "已安全保存，连接恢复后会重试。")
+        let pending = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "im.message.pending.")
+        ).firstMatch
+        guard pending.waitForExistence(timeout: 30) else { XCTFail("Send did not finish locally"); return }
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", "q")).firstMatch.exists)
+        XCTAssertTrue(draft.value as? String == "" || draft.value as? String == draft.placeholderValue)
         XCUIDevice.shared.press(.home)
         guard app.wait(for: .runningBackground, timeout: 15) || app.state == .runningBackgroundSuspended else { XCTFail("App did not enter background"); return }
         _ = try await post("__fixture__/b07/start", body: [:], expectedStatus: 204)
@@ -104,7 +107,7 @@ final class IMAppLocalAuthenticationTerminationUITests: XCTestCase {
         XCTAssertTrue(submit.waitForExistence(timeout: 15))
         XCTAssertTrue(submit.isEnabled)
         submit.tap()
-        guard app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30) else {
+        guard app.buttons["im.conversation.tools"].waitForExistence(timeout: 30) else {
             let feedback = app.staticTexts["im.authentication.message"]
             XCTFail("Real registration must activate the local session: " + (feedback.exists ? feedback.label : "no authentication feedback"))
             return
@@ -145,7 +148,7 @@ final class IMAppLocalAuthenticationTerminationUITests: XCTestCase {
         // Login may enter the accessibility tree while the previous sheet
         // is still being removed. Observe both terminal conditions instead
         // of sampling one immediate frame of the dismissal transition.
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["im.device-sessions.refresh"].waitForNonExistence(timeout: 5))
 
         // Foreground and cold restore cannot resurrect deleted credentials or
@@ -157,7 +160,7 @@ final class IMAppLocalAuthenticationTerminationUITests: XCTestCase {
         app.launchArguments = scopeArguments + ["ui-testing-restore-local-account"]
         app.launch()
         XCTAssertTrue(app.buttons["im.password.submit"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["im.conversation.new-direct"].exists)
+        XCTAssertFalse(app.buttons["im.conversation.tools"].exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = (useGateway ? "Gateway" : "HTTP") + " authentication required after cold restore"
         screenshot.lifetime = .keepAlways
@@ -171,7 +174,7 @@ final class IMAppLocalAuthenticationTerminationUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["im.password.submit"].waitForExistence(timeout: 15))
         app.buttons["im.password.submit"].tap()
-        guard app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30) else {
+        guard app.buttons["im.conversation.tools"].waitForExistence(timeout: 30) else {
             XCTFail("The same account must log in again with a fresh device after revocation.")
             return
         }

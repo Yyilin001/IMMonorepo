@@ -838,6 +838,10 @@ struct ActorAuthenticationTests {
         let call = try fixture.call(grant: grant)
         let packet = try mac.seal(call, reply: false, maximumBytes: 65_536)
         #expect(packet.signature.count == 32)
+        await failure(.invalidSignature) {
+            _ = try fixture.auth.accept(.init(signerID: packet.signerID, body: packet.body,
+                signature: Data(repeating: 0xA5, count: 32)))
+        }
         var changed = packet.body; changed[changed.count - 1] ^= 1
         await failure(.invalidSignature) {
             _ = try fixture.auth.accept(.init(signerID: packet.signerID, body: changed, signature: packet.signature))

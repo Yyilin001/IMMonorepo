@@ -29,25 +29,17 @@ public struct PlacementMediaScanner: MediaScanProvider {
             guard receipt.input == facts else { throw ResourceProviderError.integrityMismatch }
             if receipt.result == .passed, row.contentType.hasPrefix("audio/") || row.contentType.hasPrefix("video/") {
                 let isVideo = row.contentType.hasPrefix("video/")
-                let declaration = try row.uploadRequest.map { try ServerJSON.decode(ResourceUploadRequest.self, from: Data($0.utf8)) }
-                let resolvedMetadata: (durationMilliseconds: Int64, width: Int?, height: Int?)?
-                if isVideo,
-                   let durationMs = declaration?.clientDurationMilliseconds,
-                   let dims = declaration?.clientImageDimensions {
-                    resolvedMetadata = (durationMs, dims.width, dims.height)
-                } else if !isVideo, let durationMs = declaration?.clientDurationMilliseconds {
-                    resolvedMetadata = (durationMs, nil, nil)
-                } else {
-                    resolvedMetadata = nil
-                }
-
-                let durationToPersist: Int64
+                let durationToPersist: Int64?
                 let widthToPersist: Int?
                 let heightToPersist: Int?
-                if let resolvedMetadata {
-                    durationToPersist = resolvedMetadata.durationMilliseconds
-                    widthToPersist = resolvedMetadata.width
-                    heightToPersist = resolvedMetadata.height
+                if let request = row.uploadRequest {
+                    // Direct uploads carry a bounded display duration. Missing
+                    // metadata does not trigger a second download or a probe.
+                    guard let declaration = try? ServerJSON.decode(ResourceUploadRequest.self, from: Data(request.utf8)),
+                          declaration.contentType == row.contentType, declaration.mediaID == mediaID else { return .failed }
+                    durationToPersist = declaration.clientDurationMilliseconds
+                    widthToPersist = nil
+                    heightToPersist = nil
                 } else {
                     guard let mediaProbe else { throw ResourceProviderError.configurationInvalid }
                     do {

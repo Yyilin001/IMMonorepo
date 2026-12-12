@@ -3,6 +3,13 @@ import IMClientKit
 import IMCore
 import Observation
 
+extension MessageCommandLimits {
+    func messageLengthFeedback(for text: String) -> String? {
+        guard text.utf8.count > maxUTF8Bytes else { return nil }
+        return "消息正文超过 \(maxUTF8Bytes) 字节（UTF-8），请缩短后再发送。"
+    }
+}
+
 /// Owns the editable draft and observes account-owned durable sending work.
 /// Timeline refreshes cannot supersede draft restoration or sending authority.
 @MainActor
@@ -73,8 +80,43 @@ final class ConversationComposerStore {
     func nextPendingResourceSendPage() { guard hasNextPendingResourceSendPage else { return }; pendingResourceSends=[]; hasNextPendingResourceSendPage=false; pendingResourceSendPage += 1 }
     func previousPendingResourceSendPage() { guard pendingResourceSendPage > 0 else { return }; pendingResourceSends=[]; hasNextPendingResourceSendPage=false; pendingResourceSendPage -= 1 }
 
+    @ObservationIgnored private var uploadAttempts: [UUID: ResourceTransferAttemptProgress] = [:]
+
+    var observesUploads: Bool {
+        pendingResourceSends.contains { $0.uploads.contains(where: \.acceptsProgress) }
+    }
+
+    func observeUploadProgress() async {
+        guard observesUploads, let resourceSender else { return }
+        defer { uploadAttempts = [:] }
+        do {
+            for await attempts in try await resourceSender.uploadProgressUpdates() {
+                guard !Task.isCancelled, observesUploads else { return }
+                applyUploadProgress(attempts)
+            }
+        } catch {
+            if !Task.isCancelled { pendingObservationFailed() }
+        }
+    }
+
+    // Only project bytes onto currently visible jobs. A delayed pulse cannot
+    // reinsert a cancelled intent or undo an atomic handoff to the timeline.
+    func applyUploadProgress(_ attempts: [UUID: ResourceTransferAttemptProgress]) {
+        guard attempts != uploadAttempts else { return }
+        uploadAttempts = attempts
+        for index in pendingResourceSends.indices where !pendingResourceSends[index].uploads.isEmpty {
+            var item = pendingResourceSends[index]
+            item.applyProgress(attempts)
+            if item != pendingResourceSends[index] { pendingResourceSends[index] = item }
+        }
+    }
+
     func applyPendingPage(_ result: DurableConversationSendService.PendingPage) {
-        pendingResourceSends = result.items
+        var items = result.items
+        for index in items.indices where !uploadAttempts.isEmpty {
+            items[index].applyProgress(uploadAttempts)
+        }
+        pendingResourceSends = items
         hasNextPendingResourceSendPage = result.hasNext
     }
 
@@ -138,6 +180,10 @@ final class ConversationComposerStore {
         }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return .none }
+        if let feedback = MessageCommandLimits.standard.messageLengthFeedback(for: text) {
+            sendFeedback = feedback
+            return .none
+        }
         guard let sender else {
             sendFeedback = "实时网关尚未可用，无法发送。"
             return .none
@@ -179,8 +225,10 @@ final class ConversationComposerStore {
                 outcome = .queuedForRetry
             } else {
                 outcome = try await sender.send(text: text, media: [], mentions: mentions, entities: [], replyTo: replyTo, in: roomID)
+                try Task.checkCancellation()
             }
-            try Task.checkCancellation()
+            // A tracked intent ID is a durable receipt. A late cancellation
+            // must not leave its submitted draft available for a second send.
             switch outcome {
             case .accepted:
                 sendFeedback = "已发送，正在同步。"
@@ -340,6 +388,8 @@ final class ConversationComposerStore {
             sendFeedback = nil
         } catch is CancellationError {
             return
+        } catch ConversationAttachmentStagingError.previewGenerationFailed {
+            sendFeedback = "无法在设备上生成照片预览，请重新选择照片。"
         } catch ConversationAttachmentStagingError.notRegularFile {
             sendFeedback = "只能添加普通文件。"
         } catch ConversationAttachmentStagingError.invalidByteCount {

@@ -81,9 +81,9 @@ struct ConversationStoreTests {
         let files = try await makeResourceMediaTestDownloader(downloader: .init(
             targetResolver: MediaDownloadTargetResolverFake(target: target), byteTransfer: MediaByteTransferFake(downloadedData: Data([1,2,3,4]))), directory: root)
         let file = try await files.download(media)
-        let pixel = SendableImage(image: UIImage())
+        let pixel = SendableImage(image: UIGraphicsImageRenderer(size: .init(width: 40, height: 80)).image { _ in })
         let thumbnails = LocalMediaThumbnailCache(directories: [root]) { _, size in
-            #expect(size == 1280 || size == 2048); return pixel
+            #expect(size == 320 || size == 1280 || size == 2048); return pixel
         }
         let reader = ConversationMediaDownloaderFake(result: .success(file), cached: file)
         let message = ConversationMessageItem(id: UUID().uuidString, revision: 1, text: "",
@@ -92,8 +92,12 @@ struct ConversationStoreTests {
         let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: [message]),
             sender: nil, userID: "current-user", roomID: "room-a", mediaDownloader: reader, mediaThumbnails: thumbnails)
         await store.refresh()
+        let searchImage = await store.loadSearchMediaThumbnail(mediaID: media.mediaID, messageID: try .init(message.id))
+        #expect(searchImage === pixel.image)
         await store.loadImagePreview(media, from: message)
-        #expect(await reader.previewRequests == 1)
+        #expect(await reader.requestedSizes == [.thumbnail, .large])
+        let dimensions = try #require(store.previewDimensions(for: media.mediaID))
+        #expect(dimensions.height == dimensions.width * 2)
         #expect(await reader.requests().isEmpty)
         #expect(store.initialImagePreviews[media.mediaID]?.image === pixel.image)
         #expect(store.mediaDownloadState(for: media) == .notDownloaded)
@@ -882,6 +886,41 @@ struct ConversationStoreTests {
         #expect(await downloader.discardedReferences() == [firstReference, secondReference])
     }
 
+    @Test func cancelledPageDoesNotOfferCommittedDraftForResend() async {
+        let sender = SuspendingConversationSender(result: .queuedForRetry)
+        let tracked = TrackedSender(base: sender)
+        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: []),
+            sender: tracked, userID: "current-user", roomID: "room-a")
+        store.composer.draft = "这条消息已经入队"
+        let sending = Task { await store.sendDraft() }
+        await sender.waitUntilSending()
+        sending.cancel()
+        await sender.complete()
+        await sending.value
+        #expect(store.composer.draft.isEmpty)
+        #expect(store.composer.trackedSendIntentID == tracked.id)
+        #expect(await sender.sentMessages().count == 1)
+    }
+
+    @Test func oversizedMessagePreservesDraftBeforeEnqueue() async {
+        let sender = ConversationSenderFake(result: .queuedForRetry)
+        let store = makeConversationDetailStore(
+            dataSource: ConversationDataSourceFake(summaries: [], messages: []),
+            sender: sender, userID: "current-user", roomID: "room-a")
+        let boundary = String(repeating: "中", count: 1_365) + "a"
+        let draft = "  \(boundary)b  "
+        store.composer.draft = draft
+        await store.sendDraft()
+        #expect(store.composer.draft == draft)
+        #expect(store.composer.sendFeedback?.contains("4096") == true)
+        #expect(await sender.sentMessages().isEmpty)
+
+        store.composer.draft = "  \(boundary)  "
+        await store.sendDraft()
+        #expect(await sender.sentMessages() == [.init(text: boundary, roomID: "room-a")])
+        #expect(store.composer.draft.isEmpty)
+    }
+
     @Test func messageSendClearsDraftAndReportsDurableRetry() async {
         let source = ConversationDataSourceFake(summaries: [], messages: [])
         let sender = ConversationSenderFake(result: .queuedForRetry)
@@ -1503,6 +1542,18 @@ struct ConversationStoreTests {
         #expect(await editor.requests() == [.init(messageID: "message-a", roomID: "room-a", expectedMessageRevision: 5, text: "新文本")])
         #expect(await source.messageRequestCount() == 1)
         #expect(store.messageActionFeedback == "编辑已提交，正在同步。")
+    }
+
+    @Test func oversizedMessageEditKeepsEditorOpenBeforeEnqueue() async {
+        let message = ConversationMessageItem(id: "message-a", revision: 5, text: "原文", createdAt: .now, isOutgoing: true, isWithdrawn: false)
+        let editor = MessageEditorFake(result: .accepted)
+        let store = makeConversationDetailStore(
+            dataSource: ConversationDataSourceFake(summaries: [], messages: [message]),
+            sender: nil, messageEditor: editor, userID: "current-user", roomID: "room-a")
+        let shouldDismiss = await store.editMessage(message, text: String(repeating: "中", count: 1_366))
+        #expect(!shouldDismiss)
+        #expect(await editor.requests().isEmpty)
+        #expect(store.messageActionFeedback?.contains("4096") == true)
     }
 
     @Test func messageEditKeepsEditorOpenAfterTerminalRejection() async {
@@ -3937,6 +3988,29 @@ private actor ConversationSenderFake: ConversationSending {
     }
 }
 
+private struct TrackedSender: ConversationSending, ConversationSendTracking {
+    let base: SuspendingConversationSender
+    let id = UUID()
+    func enqueueTracked(text: String, mentions: [MentionTarget], entities: [MessageEntity],
+                        replyTo: MessageReplyReference?, roomID: String) async throws -> UUID {
+        _ = try await base.send(text: text, media: [], mentions: mentions, entities: entities, replyTo: replyTo, in: roomID)
+        return id
+    }
+    func sendConfirmations(intentID: UUID) async -> AsyncThrowingStream<OperationExecutionState?, any Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func send(text: String, media: [MediaReference], in roomID: String) async throws -> ConversationSendOutcome {
+        throw MessageServiceError.invalidInput
+    }
+    func send(text: String, media: [MediaReference], mentions: [MentionTarget], in roomID: String) async throws -> ConversationSendOutcome {
+        throw MessageServiceError.invalidInput
+    }
+    func send(text: String, media: [MediaReference], mentions: [MentionTarget], entities: [MessageEntity],
+              replyTo: MessageReplyReference?, in roomID: String) async throws -> ConversationSendOutcome {
+        throw MessageServiceError.invalidInput
+    }
+}
+
 private actor SuspendingConversationSender: ConversationSending {
     private let result: ConversationSendOutcome
     private var messages: [SentMessage] = []
@@ -4050,8 +4124,10 @@ private enum ConversationMediaDownloadFailure: Error, Sendable {
 
 private actor ConversationMediaDownloaderFake: ConversationMediaDownloading {
     private(set) var previewRequests = 0
-    func imagePreview(_ media: MediaReference, message: MediaMessageLocation) throws -> DownloadedConversationMedia {
+    private(set) var requestedSizes: [MediaImagePreviewSize] = []
+    func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) throws -> DownloadedConversationMedia {
         previewRequests += 1
+        requestedSizes.append(size)
         guard let cached else { throw ConversationMediaDownloadFailure.failed }
         return cached
     }
@@ -4066,7 +4142,7 @@ private actor ConversationMediaDownloaderFake: ConversationMediaDownloading {
     private let result: Result
     private let cached: DownloadedConversationMedia?
     private let cachedPreview: DownloadedConversationMedia?
-    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation) -> DownloadedConversationMedia? { cachedPreview }
+    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) -> DownloadedConversationMedia? { cachedPreview }
     private var requestsValue: [MediaReference] = []
 
     init(result: Result, cached: DownloadedConversationMedia? = nil, cachedPreview: DownloadedConversationMedia? = nil) {
@@ -5276,7 +5352,7 @@ private actor PreviewDemandGate: ConversationMediaDownloading {
     private(set) var calls = 0
     private var first: CheckedContinuation<Void, Never>?
     func releaseFirst() { first?.resume(); first = nil }
-    func imagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia {
+    func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia {
         calls += 1
         if calls == 1 { await withCheckedContinuation { first = $0 }; try Task.checkCancellation() }
         throw MediaFileAccessError.unavailable

@@ -90,7 +90,7 @@ struct SystemDeliveredNotificationCenter: DeliveredNotificationCenterProviding {
 
 /// 轻量的已送达通知生命周期对账器：
 /// - 退出登录时清空全部锁屏/通知中心残留提醒；
-/// - 会话阅读推进水位、多端同步推进已读水位、或会话未读清零时移除对应已读通知；
+/// - 只清理本端或其他设备的已读水位覆盖的提醒。未读计数可能落后于刚到达的推送；
 /// - 收到消息撤回时移除对应 `MessageID` 的已送达通知。
 struct DeliveredNotificationReconciler: Sendable {
     static let shared = DeliveredNotificationReconciler()
@@ -105,27 +105,12 @@ struct DeliveredNotificationReconciler: Sendable {
         center.removeAllDeliveredNotifications()
     }
 
-    func reconcileRead(roomID: RoomID, readThroughSequence: UInt64? = nil) async {
+    func reconcileRead(roomID: RoomID, readThroughSequence: UInt64) async {
         let descriptors = await center.deliveredDescriptors()
         guard !descriptors.isEmpty else { return }
         let matched = descriptors.compactMap { descriptor -> String? in
-            guard descriptor.roomID == roomID else { return nil }
-            if let readThroughSequence, let notificationSequence = descriptor.roomSequence {
-                return notificationSequence <= readThroughSequence ? descriptor.identifier : nil
-            }
-            return descriptor.identifier
-        }
-        if !matched.isEmpty {
-            center.removeDeliveredNotifications(withIdentifiers: matched)
-        }
-    }
-
-    func reconcileZeroUnreadRooms(_ roomIDs: Set<RoomID>) async {
-        guard !roomIDs.isEmpty else { return }
-        let descriptors = await center.deliveredDescriptors()
-        guard !descriptors.isEmpty else { return }
-        let matched = descriptors.compactMap { descriptor -> String? in
-            guard let roomID = descriptor.roomID, roomIDs.contains(roomID) else { return nil }
+            guard descriptor.roomID == roomID, let sequence = descriptor.roomSequence,
+                  sequence <= readThroughSequence else { return nil }
             return descriptor.identifier
         }
         if !matched.isEmpty {
@@ -150,10 +135,7 @@ struct DeliveredNotificationReconciler: Sendable {
         }
     }
 
-    func reconcile(
-        with localStore: GRDBLocalSyncStore,
-        zeroUnreadRooms: Set<RoomID> = []
-    ) async {
+    func reconcile(with localStore: GRDBLocalSyncStore) async {
         let descriptors = await center.deliveredDescriptors()
         guard !descriptors.isEmpty else { return }
         let candidateRooms = Set(descriptors.compactMap(\.roomID))
@@ -163,17 +145,9 @@ struct DeliveredNotificationReconciler: Sendable {
             messageIDs: candidateMessages
         )
         let matched = descriptors.compactMap { descriptor -> String? in
-            if let roomID = descriptor.roomID {
-                if zeroUnreadRooms.contains(roomID) {
-                    return descriptor.identifier
-                }
-                if let watermark = status?.readThroughByRoom[roomID], watermark > 0 {
-                    if let seq = descriptor.roomSequence {
-                        if seq <= watermark { return descriptor.identifier }
-                    } else {
-                        return descriptor.identifier
-                    }
-                }
+            if let roomID = descriptor.roomID, let sequence = descriptor.roomSequence,
+               let watermark = status?.readThroughByRoom[roomID], sequence <= watermark {
+                return descriptor.identifier
             }
             if let messageID = descriptor.messageID,
                status?.withdrawnMessageIDs.contains(messageID) == true {

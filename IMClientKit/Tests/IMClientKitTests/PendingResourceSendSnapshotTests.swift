@@ -8,6 +8,38 @@ import Testing
 
 @Suite("Pending resource send snapshot", .timeLimit(.minutes(1)))
 struct PendingResourceSendSnapshotTests {
+    @Test func recoveryClaimDoesNotCompleteUploadOrDoubleCountTheLastPart() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let room = RoomID(uuid: UUID()), job = UUID()
+        let store = try GRDBLocalSyncStore(databaseURL: root.appending(path: "local.sqlite"),
+            installationBinding: .init(value: UUID()), userID: .init(uuid: UUID()))
+        let request = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: .init(uuid: UUID()),
+            usage: .messageAttachment(room), contentType: "application/octet-stream", byteCount: 1000,
+            checksum: .init(value: String(repeating: "a", count: 64)))
+        _ = try await store.prepareMetadataResourceTransfer(id: job, request: request, localAssetID: .init())
+        let locator = ResourceUploadLocator(home: .room(room), sessionID: try .init(uuid: UUID()))
+        let expires = Date().addingTimeInterval(300)
+        try await store.saveResourceSession(.init(locator: locator, mediaID: request.mediaID, generation: 1,
+            state: .uploading, resourceState: .pending, expiresAt: expires), for: job)
+        try await store.freezeMetadataSendIntent(.init(id: UUID(), roomID: room, clientMessageID: .init(uuid: UUID()),
+            text: "", attachmentJobIDs: [job]))
+        let owner = UUID()
+        _ = try #require(try await store.claimResourceStep(id: job, owner: owner, now: Date()))
+        #expect(try await store.resourceTransfer(id: job)?.nextAction == .status)
+        let first = try #require(try await store.pendingResourceSendSnapshot(in: room, page: 0).preparing.first?.uploads.first)
+        #expect(first.transferredBytes(attempt: nil) == 0)
+        let attempt = ResourceTransferAttemptProgress(attemptID: UUID(), transferredBytes: 200, expectedBytes: 400, partNumber: 1)
+        #expect(first.transferredBytes(attempt: attempt) == 200)
+        try await store.saveResourceSession(.init(locator: locator, mediaID: request.mediaID, generation: 1,
+            state: .uploading, resourceState: .pending, expiresAt: expires,
+            confirmedParts: [.init(number: 1, byteCount: 400)]), for: job)
+        let next = try #require(try await store.pendingResourceSendSnapshot(in: room, page: 0).preparing.first?.uploads.first)
+        #expect(next.transferredBytes(attempt: attempt) == 400)
+        #expect(next.transferredBytes(attempt: .init(attemptID: UUID(), transferredBytes: 100, expectedBytes: 600, partNumber: 2)) == 500)
+        try await store.close()
+    }
+
     @Test("mixed preparation, handoff and room scoped snapshots do not duplicate submitted rows")
     func mixedPreparationAndHandoff() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "pending-resource-snapshot-\(UUID())", directoryHint: .isDirectory)

@@ -8,6 +8,20 @@ import Testing
 
 @Suite("Native actor lifecycle", .serialized, .timeLimit(.minutes(1)))
 struct IMRuntimeLifecycleTests {
+    @Test func remoteEndpointsRequireTLS() async throws {
+        let settings = IMActorSystemSettings(name: "no-tls", host: "192.0.2.1", port: 34567)
+        await #expect(throws: IMActorError.invalidConfiguration) {
+            try await IMActorSystem(settings.name, settings: settings)
+        }
+        let local = IMActorSystemSettings(name: "local", host: "127.0.0.1", port: Int.random(in: 30_000...44_999))
+        let system = try await IMActorSystem(local.name, settings: local)
+        await #expect(throws: IMActorError.forbidden) {
+            try await system.lookup(IMServiceKey(HeldActor.self, id: "remote"),
+                at: .init(host: settings.host, port: settings.port))
+        }
+        try await system.shutdown()
+    }
+
     @Test func deadlineIncludesStalledHandshake() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let children = Mutex<[(any Channel)]>([])

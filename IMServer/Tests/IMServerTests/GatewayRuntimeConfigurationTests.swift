@@ -8,6 +8,13 @@ import Testing
 import NIOCore
 
 struct GatewayRuntimeConfigurationTests {
+    @Test("the gateway uses the same message limit as offline clients")
+    func messageTextLimit() throws {
+        let configuration = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(runtimeValues))
+        #expect(configuration.messageLimits == .standard)
+        #expect(configuration.messageLimits.maxUTF8Bytes == 4_096)
+    }
+
     @Test("TCP loop budget is explicit per process and leaves database budgets unchanged")
     func tcpEventLoopBudget() throws {
         var values = runtimeValues
@@ -1064,7 +1071,6 @@ struct GatewayRuntimeConfigurationTests {
             "IM_ACCESS_TOKEN_HMAC_KEY_BASE64": Data(repeating: 3, count: 32).base64EncodedString(),
             "IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64": Data(repeating: 8, count: 32).base64EncodedString(),
             "IM_CAPABILITY_PROFILE": "base",
-            "IM_MAX_MESSAGE_UTF8_BYTES": "4096",
             "IM_MAX_FRAME_BYTES": "65536",
             "IM_MAX_PROTOBUF_MESSAGE_DEPTH": "32",
             "IM_MAX_IN_FLIGHT_REQUESTS": "32",

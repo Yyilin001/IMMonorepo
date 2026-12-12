@@ -143,7 +143,6 @@ services:
       IM_TLS_CERTIFICATE_CHAIN_PATH: /run/im-edge-tls/leaf.pem
       IM_TLS_PRIVATE_KEY_PATH: /run/im-edge-tls/leaf.key
       IM_CAPABILITY_PROFILE: base
-      IM_MAX_MESSAGE_UTF8_BYTES: 4096
       IM_MAX_FRAME_BYTES: 65536
       IM_MAX_PROTOBUF_MESSAGE_DEPTH: 32
       IM_MAX_IN_FLIGHT_REQUESTS: 32

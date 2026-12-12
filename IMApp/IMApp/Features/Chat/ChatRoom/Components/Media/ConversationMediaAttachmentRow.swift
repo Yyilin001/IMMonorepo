@@ -191,7 +191,9 @@ private struct ConversationMediaAttachmentRowContent: View {
 
     private var imageDimensions: LocalResourceImageDimensions? {
         guard let width = presentation.resourceDescriptor?.pixelWidth,
-              let height = presentation.resourceDescriptor?.pixelHeight else { return nil }
+              let height = presentation.resourceDescriptor?.pixelHeight else {
+            return store.previewDimensions(for: media.mediaID)
+        }
         return try? .init(width: width, height: height)
     }
 

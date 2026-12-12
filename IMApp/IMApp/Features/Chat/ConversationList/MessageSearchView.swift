@@ -47,6 +47,7 @@ struct MessageSearchView: View {
                     Text("视频").tag(MessageSearchContentFilter.video)
                     Text("文件").tag(MessageSearchContentFilter.file)
                     Text("音频").tag(MessageSearchContentFilter.audio)
+                    Text("链接").tag(MessageSearchContentFilter.link)
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("im.message.search.content-filter")
@@ -97,7 +98,7 @@ struct MessageSearchView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("im.message.search.catching-up")
                     }
-                    if store.hits.isEmpty {
+                    if store.hasNoResults {
                         ContentUnavailableView("没有匹配消息", systemImage: "text.magnifyingglass")
                     } else {
                         ForEach(store.hits) { hit in

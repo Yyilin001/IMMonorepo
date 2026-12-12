@@ -30,13 +30,13 @@ public final class ResourceService: Sendable {
             let request = try ResourceUploadRequest(operationID: .init(uuid: id), mediaID: .init(uuid: id), usage: usage,
                 contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum,
                 clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions,
-                clientDurationMilliseconds: asset.durationMilliseconds, clientPosterJPEG: asset.posterJPEG)
+                clientDurationMilliseconds: asset.durationMilliseconds, clientPreviews: asset.previews)
             _ = try await uploads.prepare(id: id, request: request, localAssetID: asset.id)
             return id
         }
     }
     public func send(_ intent: SendIntent, assets: [LocalResourceAssetID], messages: MessageService) async throws {
-        try await lifetime.run { [library, uploads] in
+        try await lifetime.runDurableWrite { [library, uploads] in
             guard intent.attachmentJobIDs.count == assets.count else { throw ResourceJournalError.invalidRecord }
             var prepared: [ResourcePreparedUpload] = []
             for (id, localID) in zip(intent.attachmentJobIDs, assets) {
@@ -45,7 +45,7 @@ public final class ResourceService: Sendable {
                 let request = try ResourceUploadRequest(operationID: .init(uuid: id), mediaID: .init(uuid: id), usage: .messageAttachment(intent.roomID),
                     contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum,
                     clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions,
-                    clientDurationMilliseconds: asset.durationMilliseconds, clientPosterJPEG: asset.posterJPEG)
+                    clientDurationMilliseconds: asset.durationMilliseconds, clientPreviews: asset.previews)
                 prepared.append(try .init(id: id, request: request, localAssetID: localID))
             }
             try await messages.sendPreparedAttachments(intent, resources: prepared, using: uploads)

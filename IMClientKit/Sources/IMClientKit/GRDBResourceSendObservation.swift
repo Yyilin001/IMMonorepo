@@ -30,7 +30,8 @@ extension GRDBLocalSyncStore {
                   EXISTS(SELECT 1 FROM message_projections p WHERE p.message_id=m.accepted_message_id AND p.room_id=m.room_id AND p.room_sequence=m.accepted_room_sequence)
                   OR EXISTS(SELECT 1 FROM message_tombstones t WHERE t.message_id=m.accepted_message_id AND t.room_id=m.room_id)
                   OR EXISTS(SELECT 1 FROM room_membership_states a WHERE a.room_id=m.room_id AND a.is_member=0)
-                  OR EXISTS(SELECT 1 FROM room_event_authorizations a WHERE a.room_id=m.room_id AND a.is_authorized=0)) || printf('|%s|%s',j.user_control,r.user_control)
+                  OR EXISTS(SELECT 1 FROM room_event_authorizations a WHERE a.room_id=m.room_id AND a.is_authorized=0)) || printf('|%s|%s|%d|%d',j.user_control,r.user_control,j.cancellation_requested,
+                  json_array_length(CAST(j.session AS TEXT),'$.confirmedParts'))
                 FROM ids JOIN send_intents i USING(intent_id)
                 LEFT JOIN operation_work w ON w.work_id=i.work_id
                 LEFT JOIN message_send_operations m ON m.work_id=w.work_id

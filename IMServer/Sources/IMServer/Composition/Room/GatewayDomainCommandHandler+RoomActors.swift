@@ -9,7 +9,7 @@ extension GatewayDomainCommandHandler {
     /// 生产环境中现有房间调用和创建房间前操作的组合入口。
     /// 用户服务与控制服务保持显式依赖，避免房间能力意外成为用户自有操作的授权依据。
     public init(roomActors: GatewayRoomActorServices,
-                messageLimits: MessageCommandLimits = try! .init(maxUTF8Bytes: 65_536),
+                messageLimits: MessageCommandLimits = .standard,
                 liveActivity: LiveActivityService,
                 roomRecovery: any RoomRecoveryCommandHandling,
                 accountChanges: any AccountRoomChangesStarting,

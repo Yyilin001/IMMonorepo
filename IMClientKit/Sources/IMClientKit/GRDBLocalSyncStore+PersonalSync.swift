@@ -79,8 +79,12 @@ extension GRDBLocalSyncStore {
             // can be lower than `applied` only after a terminal reset rollback
             // cleared expired capabilities and the server is replaying facts
             // already present locally in bounded pages.
+            // A lost ACK response followed by token expiry clears the old receipt. An empty
+            // terminal pull from the server cursor issues a fresh receipt at that position.
+            // Reconfirm it with the server before advancing the local acknowledged watermark.
             let acknowledgementSequence = batch.records.last?.sequence ??
-                cursor.pendingAcknowledgementSequence
+                cursor.pendingAcknowledgementSequence ??
+                (cursor.syncToken == nil && !batch.hasMore ? applied : nil)
             let needsAcknowledgement = acknowledgementSequence.map {
                 $0 > cursor.serverAcknowledgedSequence
             } ?? false

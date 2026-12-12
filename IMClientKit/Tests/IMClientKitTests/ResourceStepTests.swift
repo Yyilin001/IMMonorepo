@@ -147,7 +147,9 @@ struct ResourceStepTests {
         let f = try await Fixture(); defer { f.remove() }
         let control = try StepControl(request:f.request, account:f.account)
         let executor = StepExecutor()
-        let engine = ResourceTransferEngine(store:f.store,control:control,executor:executor,resources:f.resources)
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let engine = ResourceTransferEngine(store: f.store, control: control, executor: executor,
+            resources: f.resources, now: { now })
         _ = try await engine.prepare(id:f.id,request:f.request,localAssetID:.init(f.id))
         let created = try await engine.resume(id:f.id)
         #expect(created.nextAction == .upload)
@@ -158,7 +160,7 @@ struct ResourceStepTests {
         let processing = try await engine.resume(id:f.id)
         #expect(processing.stage == .processing)
         #expect(processing.nextAction == .status)
-        #expect(processing.retryAt > Date())
+        #expect(processing.retryAt > now)
         #expect(processing.pollAttempts == 1)
         #expect(await control.calls == ["create","target","finalize"])
         await engine.close()
@@ -166,7 +168,8 @@ struct ResourceStepTests {
         let next = try #require(await reopened.resourceTransfer(id:f.id))
         #expect(next.retryAt == processing.retryAt)
         #expect(next.totalAttempts == 3)
-        #expect(try await reopened.dueResourceTransfers().isEmpty)
+        #expect(try await reopened.dueResourceTransfers(now: now).isEmpty)
+        #expect(try await reopened.dueResourceTransfers(now: next.retryAt.addingTimeInterval(0.001)) == [f.id])
         try await reopened.close()
         await f.resources.close(); try await f.store.close()
     }

@@ -50,6 +50,8 @@ public actor ResourceCenter {
     private let store: GRDBLocalSyncStore
     private var subscriptions: [UUID: Subscription] = [:]
     private var transferSubscriptions: [UUID: TransferSubscription] = [:]
+    private var uploadObservers: [UUID: AsyncStream<[UUID: ResourceTransferAttemptProgress]>.Continuation] = [:]
+    private var observesProgress: Bool { !transferSubscriptions.isEmpty || !uploadObservers.isEmpty }
     private var ownerSubscriptions: [UUID: OwnerSubscription] = [:]
     private var observation: Task<Void, Never>?
     private let progress = ResourceTransferProgressHub()
@@ -89,7 +91,7 @@ public actor ResourceCenter {
 
     public func snapshots(for query: ResourceDirectoryQuery) async throws -> AsyncStream<ResourceDirectorySnapshot> {
         guard !closed else { throw ResourceStorageError.closed }
-        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count < 16 else { throw ResourceStorageError.capacityExceeded }
+        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count + uploadObservers.count < 16 else { throw ResourceStorageError.capacityExceeded }
         let id = UUID()
         let (stream, continuation) = AsyncStream<ResourceDirectorySnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
         continuation.onTermination = { [weak self] _ in Task { await self?.remove(id) } }
@@ -112,6 +114,8 @@ public actor ResourceCenter {
             subscriptions.removeAll()
             for subscription in transferSubscriptions.values { subscription.continuation.finish() }
             transferSubscriptions.removeAll()
+            for observer in uploadObservers.values { observer.finish() }
+            uploadObservers.removeAll()
             for subscription in ownerSubscriptions.values { subscription.continuation.finish() }
             ownerSubscriptions.removeAll()
             observation?.cancel()
@@ -141,7 +145,7 @@ public actor ResourceCenter {
         guard !closed else { throw ResourceStorageError.closed }
         try await operations.run { try await self.store.pruneResourceTransferHistory() }
         guard !closed else { throw ResourceStorageError.closed }
-        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count < 16 else { throw ResourceStorageError.capacityExceeded }
+        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count + uploadObservers.count < 16 else { throw ResourceStorageError.capacityExceeded }
         let id = UUID()
         let (stream, continuation) = AsyncStream<ResourceTransferSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
         continuation.onTermination = { [weak self] _ in Task { await self?.removeTransferSubscription(id) } }
@@ -151,9 +155,33 @@ public actor ResourceCenter {
         return stream
     }
 
-    func beginUploadProgress(job: UUID, expectedBytes: Int64) throws -> ResourceTransferProgressReporter {
+    /// Live attempts only. The chat timeline already owns a consistent journal
+    /// snapshot, so no transfer history query or pagination is needed here.
+    public func uploadProgressUpdates() throws -> AsyncStream<[UUID: ResourceTransferAttemptProgress]> {
         guard !closed else { throw ResourceStorageError.closed }
-        return try progress.begin(transfer: .upload(job), expectedBytes: expectedBytes)
+        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count + uploadObservers.count < 16 else {
+            throw ResourceStorageError.capacityExceeded
+        }
+        let id = UUID()
+        let pair = AsyncStream<[UUID: ResourceTransferAttemptProgress]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        pair.continuation.onTermination = { [weak self] _ in Task { await self?.removeUploadObserver(id) } }
+        uploadObservers[id] = pair.continuation
+        pair.continuation.yield(Self.uploadAttempts(in: transferProgressValues()))
+        startNativeProgressPolling()
+        return pair.stream
+    }
+
+    private static func uploadAttempts(in values: [ManagedResourceTransferID: ResourceTransferAttemptProgress]) -> [UUID: ResourceTransferAttemptProgress] {
+        var uploads: [UUID: ResourceTransferAttemptProgress] = [:]
+        for (id, attempt) in values {
+            if case .upload(let job) = id { uploads[job] = attempt }
+        }
+        return uploads
+    }
+
+    func beginUploadProgress(job: UUID, expectedBytes: Int64, partNumber: Int? = nil) throws -> ResourceTransferProgressReporter {
+        guard !closed else { throw ResourceStorageError.closed }
+        return try progress.begin(transfer: .upload(job), expectedBytes: expectedBytes, partNumber: partNumber)
     }
     /// Installs read-only scheduling observations, never another task owner.
     public func observingTransfer<T: Sendable>(_ transfer: ManagedResourceTransferID,
@@ -192,7 +220,7 @@ public actor ResourceCenter {
     }
     public func businessOwnerSnapshots(for query: ResourceBusinessOwnerQuery) async throws -> AsyncStream<ResourceBusinessOwnerSnapshot> {
         guard !closed else { throw ResourceStorageError.closed }
-        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count < 16 else { throw ResourceStorageError.capacityExceeded }
+        guard subscriptions.count + transferSubscriptions.count + ownerSubscriptions.count + uploadObservers.count < 16 else { throw ResourceStorageError.capacityExceeded }
         let id = UUID(), pair = AsyncStream<ResourceBusinessOwnerSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
         pair.continuation.onTermination = { [weak self] _ in Task { await self?.removeOwnerSubscription(id) } }
         ownerSubscriptions[id] = .init(query: query, continuation: pair.continuation)
@@ -526,14 +554,14 @@ public actor ResourceCenter {
     /// Only opaque asset identity and validated metadata enter the journal.
     public func importLocal(at source: URL, displayName: ResourceDisplayName, contentType: ResourceContentType,
                             purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil,
-                            durationMilliseconds: Int64? = nil, posterJPEG: Data? = nil, id: LocalResourceAssetID = .init(),
+                            durationMilliseconds: Int64? = nil, previews: ResourceClientPreviews? = nil, id: LocalResourceAssetID = .init(),
                             maximumBytes: Int64 = 50 * 1_024 * 1_024, maximumSelections: Int = 64) async throws -> LocalResourceAsset {
         guard !closed else { throw ResourceStorageError.closed }
         return try await operations.run(onCancelledValue: { asset in
             try? await self.files.discardSelection(asset.id)
         }) {
             try await self.files.importOriginal(source: source, id: id, displayName: displayName, contentType: contentType,
-                purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
+                purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, previews: previews,
                 maximumBytes: maximumBytes, maximumSelections: maximumSelections)
         }
     }
@@ -546,14 +574,14 @@ public actor ResourceCenter {
     /// provider staging file is created outside the account file owner.
     public func importLocal(data: Data, displayName: ResourceDisplayName, contentType: ResourceContentType,
                             purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil,
-                            durationMilliseconds: Int64? = nil, posterJPEG: Data? = nil, id: LocalResourceAssetID = .init(),
+                            durationMilliseconds: Int64? = nil, previews: ResourceClientPreviews? = nil, id: LocalResourceAssetID = .init(),
                             maximumBytes: Int64 = 50 * 1_024 * 1_024, maximumSelections: Int = 64) async throws -> LocalResourceAsset {
         guard !closed else { throw ResourceStorageError.closed }
         return try await operations.run(onCancelledValue: { asset in
             try? await self.files.discardSelection(asset.id)
         }) {
             try await self.files.importOriginal(data: data, id: id, displayName: displayName, contentType: contentType,
-                purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, posterJPEG: posterJPEG,
+                purpose: purpose, imageDimensions: imageDimensions, durationMilliseconds: durationMilliseconds, previews: previews,
                 maximumBytes: maximumBytes, maximumSelections: maximumSelections)
         }
     }
@@ -734,9 +762,12 @@ public actor ResourceCenter {
         if changed { latest.continuation.yield(merged) }
     }
     private func publishTransferProgress() async {
-        guard !closed, !transferSubscriptions.isEmpty else { return }
+        guard !closed, observesProgress else { return }
         let values = transferProgressValues()
-        guard !closed else { return }
+        if !uploadObservers.isEmpty {
+            let attempts = Self.uploadAttempts(in: values)
+            for observer in uploadObservers.values { observer.yield(attempts) }
+        }
         for id in Array(transferSubscriptions.keys) {
             guard var current = transferSubscriptions[id], let base = current.base else { continue }
             let merged = base.applyingTransferProgress(values).applyingTransferWaiting(progress.waitingSnapshot())
@@ -760,7 +791,7 @@ public actor ResourceCenter {
         nativeProgressPolling = Task {
             defer {
                 nativeProgressPolling = nil
-                if !closed, !transferSubscriptions.isEmpty { startNativeProgressPolling() }
+                if !closed, observesProgress { startNativeProgressPolling() }
             }
             do {
                 while !Task.isCancelled {
@@ -769,7 +800,7 @@ public actor ResourceCenter {
                     async let uploadValues = uploads?.nativeTransferProgress() ?? [:]
                     async let downloadValues = backgroundDownloads?.transferProgress() ?? [:]
                     let values = await (uploadValues, downloadValues)
-                    guard !Task.isCancelled, !closed, !transferSubscriptions.isEmpty else { return }
+                    guard !Task.isCancelled, !closed, observesProgress else { return }
                     // A query begun before a journal transition may describe
                     // the previous OS attempt. Never overlay it on the new one.
                     guard nativeSampleGeneration == generation else { continue }
@@ -781,7 +812,14 @@ public actor ResourceCenter {
     }
     private func removeTransferSubscription(_ id: UUID) {
         transferSubscriptions.removeValue(forKey: id)
-        if transferSubscriptions.isEmpty { nativeProgressPolling?.cancel(); nativeSamples.removeAll(); nativeSampleGeneration &+= 1 }
+        stopUnusedPolling()
+    }
+    private func removeUploadObserver(_ id: UUID) {
+        uploadObservers.removeValue(forKey: id)
+        stopUnusedPolling()
+    }
+    private func stopUnusedPolling() {
+        if !observesProgress { nativeProgressPolling?.cancel(); nativeSamples.removeAll(); nativeSampleGeneration &+= 1 }
     }
     private func refreshOwner(_ id: UUID) async {
         guard !closed, var subscription = ownerSubscriptions[id] else { return }

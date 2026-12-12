@@ -2414,11 +2414,13 @@ struct SyncEngineTests {
         #expect(try await store.cursor()?.syncToken == .init("token-2"))
     }
 
-    @Test("an ACK response loss retries by pulling the persisted token before applying again")
-    func lostIncrementalAcknowledgementResponseRecovers() async throws {
+    @Test("a lost ACK response recovers on an empty page even if the token expired", arguments: [false, true])
+    func lostIncrementalAcknowledgementResponseRecovers(tokenExpired: Bool) async throws {
+        let user = UserID(uuid: UUID())
         let store = try GRDBLocalSyncStore(
             databaseURL: temporaryDatabaseURL(),
-            installationBinding: testInstallationBinding
+            installationBinding: testInstallationBinding,
+            userID: user
         )
         let record = try ClientSyncRecord(
             sequence: 1,
@@ -2444,7 +2446,8 @@ struct SyncEngineTests {
         )
         let transport = LostIncrementalACKTransport(
             first: firstBatch,
-            retry: retryBatch
+            retry: retryBatch,
+            tokenExpired: tokenExpired
         )
         let engine = SyncEngine(
             transport: transport,
@@ -2456,16 +2459,25 @@ struct SyncEngineTests {
             _ = try await engine.synchronizeOnce()
         }
         #expect(try await store.cursor()?.pendingAcknowledgementReceipt == firstBatch.receipt)
+        let scope = try await store.beginRoomRecoveryScan(userID: user)
+        let scan = try await store.roomRecoveryScan(scope: scope)
+        try await store.commitRoomRecoveryDirectoryPage(.init(rooms: [], nextCursor: nil, topologyGeneration: "one"),
+            expectedCursor: nil, request: scan, now: .now)
+        let candidate = try #require(try await store.roomRecoveryCompletionCandidate(scope: scope))
+        #expect(try await !store.verifyRoomRecoveryCompletion(candidate, personalAppliedThrough: 1))
 
         #expect(try await engine.synchronizeOnce() == .synchronized(
             appliedThrough: 1,
             hasMore: false
         ))
-        #expect(await transport.requestedTokens() == [nil, firstBatch.nextSyncToken])
-        #expect(await transport.acknowledgementReceipts() == [
-            firstBatch.receipt,
-            retryBatch.receipt,
+        let expectedTokens: [SyncToken?] = tokenExpired ? [nil, firstBatch.nextSyncToken, nil] : [nil, firstBatch.nextSyncToken]
+        #expect(await transport.requestedTokens() == expectedTokens)
+        #expect(await transport.acknowledgements() == [
+            .init(generation: 1, sequence: 1, receipt: firstBatch.receipt),
+            .init(generation: 1, sequence: 1, receipt: retryBatch.receipt),
         ])
+        #expect(try await store.verifyRoomRecoveryCompletion(candidate, personalAppliedThrough: 1))
+        #expect(try await store.cursor()?.serverAcknowledgedSequence == 1)
         #expect(try await store.cursor()?.pendingAcknowledgementReceipt == nil)
         #expect(try await store.events() == [record])
     }
@@ -3204,28 +3216,32 @@ private actor LostIncrementalACKTransport: ClientSyncTransport {
 
     private let first: ClientSyncBatch
     private let retry: ClientSyncBatch
-    private var pulls = 0
+    private let tokenExpired: Bool
     private var tokens: [SyncToken?] = []
-    private var receipts: [SyncReceipt] = []
+    private var log: [Acknowledgement] = []
 
-    init(first: ClientSyncBatch, retry: ClientSyncBatch) {
+    init(first: ClientSyncBatch, retry: ClientSyncBatch, tokenExpired: Bool) {
         self.first = first
         self.retry = retry
+        self.tokenExpired = tokenExpired
     }
 
-    func pull(syncToken: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) -> ClientPullResult {
+    func pull(syncToken: SyncToken?, maxRecords _: Int, requireSnapshot _: Bool) throws -> ClientPullResult {
         tokens.append(syncToken)
-        pulls += 1
-        return .ready(pulls == 1 ? first : retry)
+        if tokenExpired && syncToken == first.nextSyncToken {
+            throw RealtimeTransportError.server(code: "SYNC_TOKEN_INVALID", retryable: false,
+                retryAfterSeconds: 0, currentRevision: nil)
+        }
+        return .ready(tokens.count == 1 ? first : retry)
     }
 
     func acknowledge(
-        generation _: UInt64,
-        highestContiguousSequence _: UInt64,
+        generation: UInt64,
+        highestContiguousSequence: UInt64,
         receipt: SyncReceipt
     ) throws {
-        receipts.append(receipt)
-        if receipts.count == 1 { throw Failure.responseLost }
+        log.append(.init(generation: generation, sequence: highestContiguousSequence, receipt: receipt))
+        if log.count == 1 { throw Failure.responseLost }
     }
 
     func fetchSnapshotManifest(
@@ -3239,7 +3255,7 @@ private actor LostIncrementalACKTransport: ClientSyncTransport {
 
     func acknowledgeSnapshot(_: ClientSnapshotManifest) {}
     func requestedTokens() -> [SyncToken?] { tokens }
-    func acknowledgementReceipts() -> [SyncReceipt] { receipts }
+    func acknowledgements() -> [Acknowledgement] { log }
 }
 
 private actor ExpiredSyncTokenTransport: ClientSyncTransport {

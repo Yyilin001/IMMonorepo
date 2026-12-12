@@ -20,6 +20,48 @@ struct ConversationSearchConcurrencyTests {
         #expect(emphasized.map { String(excerpt[$0.range].characters) } == ["ＡＢＣ"])
     }
 
+    @Test("房间及全局链接搜索跨过空首批，后续空批保留继续加载入口", arguments: [true, false])
+    func emptySearchPagesRetainContinuation(inRoom: Bool) async {
+        let match = hit("https://example.com/query")
+        let client = SearchPageBarrier(first: hit("candidate"), emptyFirstPage: true)
+        let store = ConversationSearchStore(searcher: client, scope: inRoom ? .room(match.roomID) : .allMessages)
+        store.query = "query"
+        store.contentFilter = .link
+        let search = Task { await store.search(debounce: false) }
+        await client.waitForPage()
+        #expect(store.hits.isEmpty && !store.hasNoResults)
+        let next = MessageSearchCursor(storage: .global(createdAt: match.createdAt, messageID: match.messageID),
+                                       context: testSearchContext("query"), watermark: 1)
+        await client.finishPage(.init(hits: [], nextCursor: next))
+        await search.value
+        #expect(store.hits.isEmpty && !store.hasNoResults && store.canLoadMore)
+        #expect(await client.pageCalls == 1)
+        let load = Task { await store.loadMore() }
+        await client.waitForPage()
+        await client.finishPage(.init(hits: [match], nextCursor: nil))
+        await load.value
+        #expect(store.hits == [match])
+        #expect(store.roomGroups.first?.latestHit == match)
+        #expect(!store.hasNoResults && !store.canLoadMore)
+    }
+
+    @Test("空首批后的分页中断支持重试，游标耗尽才显示空态")
+    func emptySearchPageFailureCanRetry() async {
+        let client = SearchPageBarrier(first: hit("candidate"), emptyFirstPage: true)
+        let store = ConversationSearchStore(searcher: client)
+        store.query = "query"
+        let search = Task { await store.search(debounce: false) }
+        await client.waitForPage()
+        await client.failPage(URLError(.cannotOpenFile))
+        await search.value
+        #expect(store.paginationFailure == .unavailable && !store.hasNoResults)
+        let retry = Task { await store.loadMore() }
+        await client.waitForPage()
+        await client.finishPage(.init(hits: [], nextCursor: nil))
+        await retry.value
+        #expect(store.hasNoResults)
+    }
+
     @Test("重复加载只发一页并按消息 ID 去重")
     func paginationIsSingleFlightAndDeduplicated() async throws {
         let first = hit("first"), second = hit("second")
@@ -344,6 +386,7 @@ struct ConversationSearchConcurrencyTests {
 
 private actor SearchPageBarrier: ConversationMessageSearching, ConversationMessageSearchProgressReading {
     private let first: MessageSearchHit
+    private let emptyFirstPage: Bool
     private var continuation: CheckedContinuation<MessageSearchPage, any Error>?
     private var started: CheckedContinuation<Void, Never>?
     private(set) var pageCalls = 0
@@ -354,11 +397,14 @@ private actor SearchPageBarrier: ConversationMessageSearching, ConversationMessa
     private var shouldPauseProgress = false
     private var progressContinuation: CheckedContinuation<MessageSearchIndexProgress, Never>?
     private var progressWaiter: CheckedContinuation<Void, Never>?
-    init(first: MessageSearchHit) { self.first = first }
+    init(first: MessageSearchHit, emptyFirstPage: Bool = false) {
+        self.first = first
+        self.emptyFirstPage = emptyFirstPage
+    }
     func searchMessages(_ request: MessageSearchRequest) async throws -> MessageSearchPage {
         guard request.cursor != nil else {
             let cursor = MessageSearchCursor(storage: .global(createdAt: first.createdAt, messageID: first.messageID), context: testSearchContext(request.query), watermark: 1)
-            return .init(hits: [first], nextCursor: cursor)
+            return .init(hits: emptyFirstPage ? [] : [first], nextCursor: cursor)
         }
         pageCalls += 1
         return try await withCheckedThrowingContinuation {

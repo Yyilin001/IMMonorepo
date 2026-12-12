@@ -16,6 +16,7 @@ public struct SendIntent: Equatable, Sendable {
 
     public init(id: UUID, roomID: RoomID, clientMessageID: ClientMessageID, text: String, mentions: [MentionTarget] = [], entities: [MessageEntity] = [], replyTo: MessageReplyReference? = nil, attachmentJobIDs: [UUID], stage: Stage = .preparing) throws {
         guard !text.isEmpty || !attachmentJobIDs.isEmpty,
+              text.utf8.count <= MessageCommandLimits.standard.maxUTF8Bytes,
               attachmentJobIDs.count <= MessageCommandLimits.maxMediaAttachments,
               Set(attachmentJobIDs).count == attachmentJobIDs.count,
               mentions.count <= MessageCommandLimits.maxMentions,

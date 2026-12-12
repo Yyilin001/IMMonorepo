@@ -8,6 +8,7 @@ struct ResourceNativeProgressBinding: Sendable {
     let identifier: Int
     let expectedBytes: Int64
     let expiresAt: Date
+    var partNumber: Int? = nil
 }
 
 enum ResourceNativeProgress {
@@ -27,7 +28,7 @@ enum ResourceNativeProgress {
             case .serverImport: continue
             }
             guard let bytes, bytes >= 0, bytes <= binding.expectedBytes else { continue }
-            result[binding.transfer] = .init(attemptID: binding.mapping, transferredBytes: bytes, expectedBytes: binding.expectedBytes)
+            result[binding.transfer] = .init(attemptID: binding.mapping, transferredBytes: bytes, expectedBytes: binding.expectedBytes, partNumber: binding.partNumber)
         }
         return result
     }

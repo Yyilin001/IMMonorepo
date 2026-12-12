@@ -1,0 +1,94 @@
+import Foundation
+
+/// Both variants are produced and decoded by the sending client. The wire
+/// contract checks bounded JPEG framing, never decodes pixels or asserts that
+/// the preview proves the original file's content or dimensions.
+public struct ResourceClientPreviews: Equatable, Codable, Sendable {
+    public static let maximumThumbnailBytes = 64 * 1024
+    public static let maximumPosterBytes = 256 * 1024
+    public let thumbnailJPEG: Data
+    public let posterJPEG: Data
+    public let thumbnailDimensions: ResourcePixelDimensions
+    public let posterDimensions: ResourcePixelDimensions
+
+    public init(thumbnailJPEG: Data, posterJPEG: Data) throws {
+        guard thumbnailJPEG.count <= Self.maximumThumbnailBytes,
+              posterJPEG.count <= Self.maximumPosterBytes,
+              let thumbnail = Self.frame(in: thumbnailJPEG, limit: 320),
+              let poster = Self.frame(in: posterJPEG, limit: 1280),
+              thumbnail.width <= poster.width, thumbnail.height <= poster.height,
+              Self.matchesAspect(thumbnail, of: poster) else {
+            throw ResourceValidationError.invalidUploadRequest
+        }
+        self.thumbnailJPEG = thumbnailJPEG
+        self.posterJPEG = posterJPEG
+        thumbnailDimensions = thumbnail
+        posterDimensions = poster
+    }
+
+    func matches(_ original: ResourcePixelDimensions) -> Bool {
+        let originalEdge = max(original.width, original.height)
+        let thumbnailEdge = max(thumbnailDimensions.width, thumbnailDimensions.height)
+        let posterEdge = max(posterDimensions.width, posterDimensions.height)
+        return posterEdge <= originalEdge && (originalEdge <= 320 || posterEdge > 320)
+            && thumbnailEdge <= min(320, originalEdge)
+            && Self.matchesAspect(posterDimensions, of: original)
+            && Self.matchesAspect(thumbnailDimensions, of: original)
+    }
+
+    private static func matchesAspect(_ scaled: ResourcePixelDimensions, of source: ResourcePixelDimensions) -> Bool {
+        // Allow rounding to whole pixels, including even video frame sizes.
+        abs(scaled.width * source.height - scaled.height * source.width) <= 2 * max(source.width, source.height)
+    }
+
+    private enum CodingKeys: String, CodingKey { case thumbnailJPEG, posterJPEG }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(thumbnailJPEG: values.decode(Data.self, forKey: .thumbnailJPEG),
+                      posterJPEG: values.decode(Data.self, forKey: .posterJPEG))
+    }
+
+    /// Read only the marker segments before the first scan. Neither a JPEG
+    /// prefix nor an unbounded image header is sufficient for admission.
+    private static func frame(in data: Data, limit: Int) -> ResourcePixelDimensions? {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> ResourcePixelDimensions? in
+            let end = bytes.count - 2
+            guard end >= 10, bytes[0] == 0xff, bytes[1] == 0xd8,
+                  bytes[end] == 0xff, bytes[end + 1] == 0xd9 else { return nil }
+            func word(_ offset: Int) -> Int { Int(bytes[offset]) * 256 + Int(bytes[offset + 1]) }
+            var position = 2
+            var dimensions: ResourcePixelDimensions?
+            var quantization = false, huffman = false
+            for _ in 0..<64 {
+                guard position + 4 <= end, bytes[position] == 0xff else { return nil }
+                let marker = bytes[position + 1]
+                position += 2
+                let length = word(position)
+                guard length >= 2, position + length <= end else { return nil }
+                switch marker {
+                case 0xc0, 0xc1, 0xc2:
+                    guard dimensions == nil, length >= 11, bytes[position + 2] == 8,
+                          [1, 3].contains(bytes[position + 7]), length == 8 + 3 * Int(bytes[position + 7]) else { return nil }
+                    let height = word(position + 3), width = word(position + 5)
+                    guard width <= limit, height <= limit else { return nil }
+                    dimensions = try? .init(width: width, height: height)
+                    guard dimensions != nil else { return nil }
+                case 0xdb:
+                    guard length >= 67 else { return nil }
+                    quantization = true
+                case 0xc4:
+                    guard length >= 20 else { return nil }
+                    huffman = true
+                case 0xda:
+                    guard quantization, huffman, length >= 8, length == 6 + 2 * Int(bytes[position + 2]),
+                          position + length < end else { return nil }
+                    return dimensions
+                case 0xe0...0xef, 0xfe, 0xdd: break
+                default: return nil
+                }
+                position += length
+            }
+            return nil
+        }
+    }
+}

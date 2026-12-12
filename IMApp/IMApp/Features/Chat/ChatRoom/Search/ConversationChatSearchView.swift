@@ -494,7 +494,7 @@ private struct ConversationChatSearchContent: View {
 
     @ViewBuilder
     private var loadedResultsView: some View {
-        if searchStore.hits.isEmpty {
+        if searchStore.hasNoResults {
             emptyResultsView
         } else if activeCategory == .visualMedia && searchStore.query.isEmpty {
             visualMediaGridView

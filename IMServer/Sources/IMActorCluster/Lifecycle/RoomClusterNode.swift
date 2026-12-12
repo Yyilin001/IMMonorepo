@@ -118,21 +118,13 @@ public actor RoomClusterNode {
         self.forwardPairs = forwardPairs
     }
 
-    /// 在受信任的隔离 VPC 内网中，可通过 `IM_CLUSTER_TRANSPORT_SECURITY=plaintext_trusted_vpc`
-    /// 关闭集群节点间的二次 BoringSSL mTLS 加密，保留会话握手身份认证，消除跨节点双倍 TLS CPU 开销。
-    private static let plaintextTrustedVPCEnabled: Bool = {
-        ProcessInfo.processInfo.environment["IM_CLUSTER_TRANSPORT_SECURITY"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "plaintext_trusted_vpc"
-    }()
-
     public func start() async throws -> RoomClusterHostDescriptor {
         guard system == nil, !starting, acceptingDiscoveries else { throw ActorAuthenticationError.invalidConfiguration }
         starting = true
         defer { starting = false }
         var settings = IMActorSystemSettings(name: configuration.name, host: configuration.host,
                                              port: configuration.port,
-                                             tls: Self.plaintextTrustedVPCEnabled ? nil : configuration.tls)
+                                             tls: configuration.tls)
         settings.configureRoomRPC(threadPoolSize: configuration.threadPoolSize, limits: authenticationLimits)
 
         settings.methods = try await ActorRPCManifest.methods()

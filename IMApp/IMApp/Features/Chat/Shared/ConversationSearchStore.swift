@@ -62,6 +62,11 @@ final class ConversationSearchStore {
     private(set) var canLoadMore = false
     private(set) var isCatchingUp = false
 
+    // 本地过滤可能耗尽这一批候选，仍有游标或需要重试时应保留分页入口。
+    var hasNoResults: Bool {
+        state == .loaded && hits.isEmpty && !canLoadMore && paginationFailure == nil
+    }
+
     init(
         searcher: any ConversationMessageSearching,
         scope: MessageSearchScope = .allMessages,
@@ -128,6 +133,10 @@ final class ConversationSearchStore {
             isCatchingUp = catchingUp
             loadedRequest = request
             state = .loaded
+            // 自动跨过首个空批次，后续由用户控制，避免稀疏筛选一次扫完整个索引。
+            if hits.isEmpty && canLoadMore {
+                await loadMore()
+            }
         } catch is CancellationError {
             return
         } catch MessageSearchError.indexUnavailable(.building) {
@@ -142,7 +151,7 @@ final class ConversationSearchStore {
     }
 
     func loadMore() async {
-        guard let cursor, let loadedRequest, state == .loaded, paginationOperation == nil,
+        guard !Task.isCancelled, let cursor, let loadedRequest, state == .loaded, paginationOperation == nil,
               isCurrent(loadedRequest, generation: generation) else { return }
         let operation = UUID()
         paginationOperation = operation

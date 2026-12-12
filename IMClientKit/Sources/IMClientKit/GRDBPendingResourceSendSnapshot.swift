@@ -13,7 +13,28 @@ public struct PreparingResourceSendPresentation: Sendable {
     public let isExpired: Bool
     public let isRejected: Bool
     public let isProcessing: Bool
-    public let uploadJobIDs: [UUID]
+    public let uploads: [Upload]
+
+    public struct Upload: Hashable, Sendable {
+        public let jobID: UUID
+        public let totalBytes: Int64
+        public let confirmedBytes: Int64
+        public let acceptsProgress: Bool
+        let confirmedParts: Set<Int>
+
+        /// A status query is crash recovery metadata, not a receipt. A late
+        /// sample for a part already in the journal must not count twice.
+        public func transferredBytes(attempt: ResourceTransferAttemptProgress?) -> Int64 {
+            guard acceptsProgress, let attempt, attempt.transferredBytes > 0,
+                  attempt.transferredBytes <= attempt.expectedBytes else { return confirmedBytes }
+            if let number = attempt.partNumber {
+                guard !confirmedParts.contains(number), attempt.expectedBytes <= totalBytes - confirmedBytes else { return confirmedBytes }
+                return confirmedBytes + attempt.transferredBytes
+            }
+            guard attempt.expectedBytes == totalBytes else { return confirmedBytes }
+            return max(confirmedBytes, attempt.transferredBytes)
+        }
+    }
 
     public init(
         id: UUID,
@@ -26,7 +47,7 @@ public struct PreparingResourceSendPresentation: Sendable {
         isExpired: Bool,
         isRejected: Bool,
         isProcessing: Bool,
-        uploadJobIDs: [UUID] = []
+        uploads: [Upload] = []
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -38,7 +59,7 @@ public struct PreparingResourceSendPresentation: Sendable {
         self.isExpired = isExpired
         self.isRejected = isRejected
         self.isProcessing = isProcessing
-        self.uploadJobIDs = uploadJobIDs
+        self.uploads = uploads
     }
 }
 
@@ -108,7 +129,8 @@ extension GRDBLocalSyncStore {
                         OR COALESCE(r.stage = 'ready' AND json_extract(CAST(r.status AS TEXT), '$.bindableUntilUnixMilliseconds') / 1000.0 <= ?, 0)
                         OR v.admission_deadline / 1000.0 <= ?) AS expired,
                     MAX(COALESCE(j.stage = 'rejected', 0) OR COALESCE(r.stage = 'failed', 0)) AS rejected,
-                    MAX(COALESCE(j.stage = 'processing', 0) OR COALESCE(r.stage = 'processing', 0)) AS processing
+                    MIN(COALESCE(j.stage, r.stage, '') IN ('ready','processing'))
+                        AND MAX(COALESCE(j.stage, r.stage, '') = 'processing') AS processing
                 FROM visible v LEFT JOIN dependencies d USING(intent_id)
                 LEFT JOIN resource_transfer_jobs j ON j.job_id = d.job_id AND d.kind = 'upload'
                 LEFT JOIN resource_import_jobs r ON r.job_id = d.job_id AND d.kind = 'import'
@@ -118,25 +140,44 @@ extension GRDBLocalSyncStore {
                 guard let id = UUID(uuidString: row["intent_id"]) else { throw ResourceJournalError.invalidRecord }
                 return id
             }
-            var uploadJobsByIntent: [UUID: [UUID]] = [:]
+            var uploadJobsByIntent: [UUID: [PreparingResourceSendPresentation.Upload]] = [:]
             if !preparingIDs.isEmpty {
                 let placeholders = Array(repeating: "?", count: preparingIDs.count).joined(separator: ",")
                 let depRows = try Row.fetchAll(db, sql: """
-                    SELECT intent_id, job_id FROM send_intent_dependencies
-                    WHERE intent_id IN (\(placeholders))
-                    ORDER BY intent_id, ordinal
+                    SELECT d.intent_id, j.job_id, a.byte_count, j.stage,
+                           j.stage='transferring' AND j.user_control='run' AND NOT j.cancellation_requested AS accepts_progress,
+                           j.session
+                    FROM send_intent_dependencies d
+                    JOIN resource_transfer_jobs j USING(job_id)
+                    JOIN resource_local_assets a ON a.asset_id=j.local_asset_id
+                    WHERE d.intent_id IN (\(placeholders))
+                    ORDER BY d.intent_id, d.ordinal
                     """, arguments: StatementArguments(preparingIDs.map(\.uuidString)))
                 for dep in depRows {
                     guard let intentID = UUID(uuidString: dep["intent_id"]),
                           let jobID = UUID(uuidString: dep["job_id"]) else { throw ResourceJournalError.invalidRecord }
-                    uploadJobsByIntent[intentID, default: []].append(jobID)
+                    let total: Int64 = dep["byte_count"]
+                    let stage: String = dep["stage"]
+                    let complete = stage == "ready" || stage == "processing"
+                    var confirmed: Int64 = complete ? total : 0
+                    var numbers = Set<Int>()
+                    if !complete, let data: Data = dep["session"] {
+                        let session = try JSONDecoder().decode(ResourceUploadSession.self, from: data)
+                        for part in session.confirmedParts {
+                            guard part.byteCount <= total - confirmed else { throw ResourceJournalError.invalidRecord }
+                            confirmed += part.byteCount
+                            numbers.insert(part.number)
+                        }
+                    }
+                    uploadJobsByIntent[intentID, default: []].append(.init(jobID: jobID, totalBytes: total,
+                        confirmedBytes: confirmed, acceptsProgress: dep["accepts_progress"], confirmedParts: numbers))
                 }
             }
-            preparing = try zip(preparingRows, preparingIDs).map { row, id in
+            preparing = zip(preparingRows, preparingIDs).map { row, id in
                 .init(id: id, createdAt: Date(timeIntervalSince1970: row["created_at"]), text: row["text"], completed: row["completed"], total: row["total"],
                       isPaused: row["paused"], isUserPaused: row["user_paused"], isExpired: row["expired"],
                       isRejected: row["rejected"], isProcessing: row["processing"],
-                      uploadJobIDs: uploadJobsByIntent[id] ?? [])
+                      uploads: uploadJobsByIntent[id] ?? [])
             }
         } else { preparing = [] }
         let submitted = try Self.readSubmittedSendIntents(in: roomID, limit: 201, offset: page * 200, db: db)

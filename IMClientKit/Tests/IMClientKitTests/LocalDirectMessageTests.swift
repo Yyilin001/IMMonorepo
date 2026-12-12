@@ -9,6 +9,22 @@ import Testing
 
 @Suite("Local-first direct conversation journal", .serialized)
 struct LocalDirectMessageTests {
+    @Test func pendingRoomUsesTheSameTextLimitBeforeHandoff() async throws {
+        let f = try SendWorkFixture()
+        defer { f.remove() }
+        let service = DirectRoomOperationService(accountID: f.account, store: f.store, client: LocalDirectUnusedRemote())
+        let workID = try await service.enqueue(publicIdentity: peer())
+        let boundary = String(repeating: "中", count: 1_365) + "a"
+        await #expect(throws: OperationWorkError.invalidRecord) {
+            try await service.enqueueLocalMessage(text: boundary + "b", workID: workID)
+        }
+        try await service.enqueueLocalMessage(text: " \(boundary) ", workID: workID)
+        try await complete(workID, room: f.room, store: f.store)
+        try await service.prepareLocalMessages()
+        #expect(try await f.store.preparingSendIntents().map(\.text) == [boundary])
+        try await f.store.close()
+    }
+
     @Test func offlineMessagesSurviveReopeningAndHandoffOnlyAfterRoomReceipt() async throws {
         let f = try SendWorkFixture(); defer { f.remove() }
         let service = DirectRoomOperationService(accountID: f.account, store: f.store, client: LocalDirectUnusedRemote())

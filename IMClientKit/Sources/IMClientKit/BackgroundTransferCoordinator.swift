@@ -322,7 +322,7 @@ public actor BackgroundTransferCoordinator {
         let bindings = progressBindings.values.compactMap { mapping -> ResourceNativeProgressBinding? in
             guard permits[mapping.id] != nil, ownedSources.contains(mapping.sourceToken), !creating.contains(mapping.id) else { return nil }
             return .init(transfer: .upload(mapping.jobID), mapping: mapping.id, identifier: mapping.taskIdentifier,
-                expectedBytes: mapping.expectedBytes, expiresAt: mapping.expiresAt)
+                expectedBytes: mapping.expectedBytes, expiresAt: mapping.expiresAt, partNumber: mapping.partNumber)
         }
         return ResourceNativeProgress.snapshot(bindings: bindings, tasks: actual, now: Date())
     }

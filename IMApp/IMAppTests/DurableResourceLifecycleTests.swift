@@ -1,7 +1,9 @@
 import Foundation
+import ImageIO
 import IMCore
 import os
 import Testing
+import UniformTypeIdentifiers
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMApp
@@ -49,16 +51,53 @@ struct DurableResourceLifecycleTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await OriginalResourceTestFixture(root: root), room = RoomID(uuid: UUID())
         let dimensions = try ResourcePixelDimensions(width: 1536, height: 2048)
-        let selected = try await f.stager.stageNormalizedPhoto(.init(data: Data([1, 2, 3]), format: .jpeg,
-            imageDimensions: dimensions), purpose: .messageDraft(room))
+        // EXIF 6 将横向的存储像素旋转为竖向显示，两档都须采用显示方向。
+        let context = try #require(CGContext(data: nil, width: 2048, height: 1536, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: 0.3, green: 0.6, blue: 0.9, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 2048, height: 1536))
+        let jpeg = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        try #require(CGImageDestinationFinalize(destination))
+        let selected = try await f.stager.stageNormalizedPhoto(.init(data: jpeg as Data, format: .jpeg), purpose: .messageDraft(room))
+        let asset = try #require(try await f.resources.localAsset(selected.localAssetID))
+        let previews = try #require(asset.previews)
+        #expect(previews.posterJPEG.count <= ResourceClientPreviews.maximumPosterBytes)
+        #expect(previews.thumbnailJPEG.count <= ResourceClientPreviews.maximumThumbnailBytes)
+        for (bytes, width, height) in [(previews.thumbnailJPEG, 240, 320), (previews.posterJPEG, 960, 1280)] {
+            let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+            let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary))
+            #expect(decoded.width == width && decoded.height == height)
+        }
+        let invalid = Data([1, 2, 3])
+        await #expect(throws: ConversationAttachmentStagingError.previewGenerationFailed) {
+            try await f.stager.stageNormalizedPhoto(.init(data: invalid, format: .jpeg), purpose: .messageDraft(room))
+        }
+        var files: [StagedConversationAttachment] = []
+        for name in ["broken.jpg", "broken.mov"] {
+            let url = root.appending(path: name)
+            try invalid.write(to: url)
+            let file = try await f.stager.stageImportedFile(at: url, purpose: .messageDraft(room))
+            #expect(file.contentType == "application/octet-stream")
+            #expect(try await f.read(.selection(file.localAssetID)) == invalid)
+            files.append(file)
+        }
         let engine = ResourceTransferEngine(store: f.store, control: NoLifecycleUpload(), executor: NoLifecycleUpload(), resources: f.resources)
         let groups = GroupAvatarIntentEngine(actorUserID: f.scope.accountID, store: f.store, transfers: engine, submissions: NoLifecycleGroupCommand())
         let sender = DurableConversationSendService(store: f.store, engine: engine, resources: f.resources,
             messageOperations: .init(accountID: f.scope.accountID, store: f.store, client: NoLifecycleMessageTransport()),
             imports: NoMetadataImport(), groupAvatars: groups)
-        try await sender.freezeSend(text: "", mentions: [], replyTo: nil, roomID: room, attachments: [selected])
+        try await sender.freezeSend(text: "", mentions: [], replyTo: nil, roomID: room, attachments: [selected] + files)
         let job = try #require(try await f.store.resourceTransfer(id: selected.id))
         #expect(job.request.clientImageDimensions == dimensions)
+        #expect(job.request.clientPreviews == previews)
+        for file in files {
+            let fileJob = try #require(try await f.store.resourceTransfer(id: file.id))
+            #expect(fileJob.request.contentType == "application/octet-stream")
+            #expect(fileJob.request.clientPreviews == nil && fileJob.request.clientImageDimensions == nil)
+        }
         #expect(try await sender.pending(in: room).first?.images.first?.dimensions == dimensions)
         await sender.close(); try await f.close()
     }
@@ -509,4 +548,67 @@ private actor DurableCreationGate: ResourceUploadControlling {
     func target(_ session: ResourceUploadSession) throws -> ResourceTransferPlan? { throw CancellationError() }
     func finalize(_ session: ResourceUploadSession) throws -> ResourceUploadSession { throw CancellationError() }
     func cancel(_ session: ResourceUploadSession) throws -> ResourceUploadSession { throw CancellationError() }
+}
+
+extension DurableResourceLifecycleTests {
+    @Test func liveProgressOverlaysOnlyVisibleUploadsAndNeverConfirmsAnotherJob() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await OriginalResourceTestFixture(root: root), room = RoomID(uuid: UUID())
+        let engine = ResourceTransferEngine(store: f.store, control: NoLifecycleUpload(), executor: NoLifecycleUpload(), resources: f.resources)
+        let groups = GroupAvatarIntentEngine(actorUserID: f.scope.accountID, store: f.store, transfers: engine, submissions: NoLifecycleGroupCommand())
+        let sender = DurableConversationSendService(store: f.store, engine: engine, resources: f.resources,
+            messageOperations: .init(accountID: f.scope.accountID, store: f.store, client: NoLifecycleMessageTransport()),
+            imports: NoMetadataImport(), groupAvatars: groups)
+        let composer = ConversationComposerStore(roomID: room.rawValue, kind: .direct(accountKind: .regular), sender: nil,
+            attachmentStager: f.stager, resourceSender: sender, publicIdentityResolver: nil,
+            sendingCapabilityReader: nil, initialDraft: nil, initialMentionHandles: nil)
+        let reader = GRDBConversationDataSource(localStore: f.store, requestLatestVisible: { _ in })
+        func refresh() async throws {
+            let (_, snapshot) = try await reader.sendTimeline(in: room, for: f.scope.accountID, before: nil, limit: 50, pendingPage: 0)
+            composer.applyPendingPage(DurableConversationSendService.present(snapshot, recoveryError: nil))
+        }
+        var files: [StagedConversationAttachment] = []
+        for index in 1...2 {
+            let asset = try await f.resources.importLocal(data: Data(repeating: UInt8(index), count: 1000),
+                displayName: .init("file-\(index)"), contentType: .init("application/octet-stream"), purpose: .messageDraft(room))
+            files.append(.init(asset: asset))
+        }
+        try await sender.freezeSend(text: "", mentions: [], replyTo: nil, roomID: room, attachments: files)
+        let job = try #require(try await f.store.resourceTransfer(id: files[0].id))
+        let locator = ResourceUploadLocator(home: .room(room), sessionID: try .init(uuid: UUID()))
+        try await f.store.saveResourceSession(.init(locator: locator, mediaID: job.request.mediaID, generation: 1,
+            state: .uploading, resourceState: .pending, expiresAt: .now.addingTimeInterval(300)), for: job.id)
+        try await refresh()
+        #expect(composer.observesUploads)
+        #expect(composer.pendingResourceSends.first?.uploadProgress == 0)
+        let observer = Task { await composer.observeUploadProgress() }
+        defer { observer.cancel() }
+        let reporter = try await f.resources.beginUploadProgress(job: job.id, expectedBytes: 1000)
+        reporter.report(transferredBytes: 500)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while composer.pendingResourceSends.first?.uploadProgress != 0.25 {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await refresh()
+        #expect(composer.pendingResourceSends.first?.uploadProgress == 0.25)
+        #expect(composer.pendingResourceSends.first?.fileUploads.map(\.jobID) == files.map(\.id))
+        #expect(composer.pendingResourceSends.first?.jobProgress == [job.id: 0.5, files[1].id: 0])
+        reporter.end()
+        composer.applyUploadProgress([job.id: .init(attemptID: UUID(), transferredBytes: 100, expectedBytes: 1000)])
+        #expect(composer.pendingResourceSends.first?.uploadProgress == 0.05)
+        try await f.store.saveResourceSession(.init(locator: locator, mediaID: job.request.mediaID, generation: 1,
+            state: .completed, resourceState: .processing, expiresAt: .now.addingTimeInterval(300)), for: job.id)
+        try await refresh()
+        #expect(composer.pendingResourceSends.first?.uploadProgress == 0.5)
+        #expect(composer.pendingResourceSends.first?.status == "正在上传 50%")
+        composer.applyPendingPage(.init(items: [], hasNext: false))
+        composer.applyUploadProgress([job.id: .init(attemptID: UUID(), transferredBytes: 900, expectedBytes: 1000)])
+        #expect(composer.pendingResourceSends.isEmpty)
+        observer.cancel()
+        await observer.value
+        await sender.close()
+        try await f.close()
+    }
 }

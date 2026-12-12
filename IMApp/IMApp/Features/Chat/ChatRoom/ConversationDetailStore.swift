@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import IMClientKit
 import IMCore
@@ -345,8 +346,28 @@ final class ConversationDetailStore {
             } else { page = nil }
             try Task.checkCancellation()
             guard generation == refreshGeneration else { return }
-            let refreshedTimeline = page?.items ?? timeline
-            let refreshedMessages = refreshTimeline ? Self.messages(in: refreshedTimeline) : messages
+            var refreshedTimeline = page?.items ?? timeline
+            var refreshedMessages = refreshTimeline ? Self.messages(in: refreshedTimeline) : messages
+            var deferredCount = 0
+            if refreshTimeline, isSuppressingInitialTailFollow,
+               let baseline = preCatchUpLastSequence, let latest = refreshedMessages.last?.roomSequence,
+               latest > baseline, let tail = timeline.last {
+                deferredCount = Int(clamping: latest - baseline)
+                // 只延迟插入新消息。若尾页已经挤掉旧行，再按原窗口上界读一页本地投影，
+                // 让撤回、编辑、已读等变化仍能更新正在看的行。
+                if let first = timeline.first, page?.olderCursor != nil,
+                   !refreshedTimeline.contains(where: { $0.id == first.id }) {
+                    let upperBound = ConversationTimelineCursor(timelineSequence: tail.timelineSequence + 1, itemID: "")
+                    refreshedTimeline = try await dataSource.timelinePage(
+                        in: roomID, for: userID, before: upperBound, limit: timeline.count
+                    ).items
+                    try Task.checkCancellation()
+                    guard generation == refreshGeneration else { return }
+                }
+                let updates = Dictionary(uniqueKeysWithValues: refreshedTimeline.map { ($0.id, $0) })
+                refreshedTimeline = timeline.map { updates[$0.id] ?? $0 }
+                refreshedMessages = Self.messages(in: refreshedTimeline)
+            }
             // Publish the local timeline before unrelated profile/policy reads.
             // Redaction cleanup still precedes publication of image pixels.
             if refreshTimeline { await discardMediaRevokedByRedaction(previous: messages, refreshed: refreshedMessages) }
@@ -365,23 +386,18 @@ final class ConversationDetailStore {
             }
             let timelineChanged = refreshTimeline && refreshedTimeline != timeline
             if refreshTimeline {
-                if isSuppressingInitialTailFollow,
-                   !timeline.isEmpty,
-                   timelineChanged,
-                   let baseline = preCatchUpLastSequence {
-                    // 超时放行后用户正在看旧消息：保持当前窗口不动，改为通过悬浮胶囊提示新消息。
-                    let latestSeq = refreshedMessages.last?.roomSequence ?? 0
-                    if latestSeq > baseline {
-                        let visibleDelta = refreshedMessages.filter { $0.roomSequence > baseline }.count
-                        let sequenceDelta = Int(min(UInt64(Int.max), latestSeq - baseline))
-                        pendingNewMessagesBannerCount = max(pendingNewMessagesBannerCount, max(visibleDelta, sequenceDelta))
-                        hasDeferredCatchUpTimeline = true
-                    }
+                if timelineChanged {
+                    messages = refreshedMessages
+                    timeline = refreshedTimeline
+                    timelineRevision &+= 1
+                }
+                if deferredCount > 0 {
+                    pendingNewMessagesBannerCount = max(pendingNewMessagesBannerCount, deferredCount)
+                    hasDeferredCatchUpTimeline = true
                 } else {
-                    if timelineChanged {
-                        messages = refreshedMessages
-                        timeline = refreshedTimeline
-                        timelineRevision &+= 1
+                    if initialCatchUpState == .ready, !hasDeferredCatchUpTimeline {
+                        preCatchUpLastSequence = nil
+                        isSuppressingInitialTailFollow = false
                     }
                     canLoadOlderTimeline = page?.olderCursor != nil
                     if !canLoadOlderTimeline,
@@ -397,13 +413,14 @@ final class ConversationDetailStore {
                     }
                 }
             }
-            if refreshTimeline, !hasDeferredCatchUpTimeline {
+            if refreshTimeline {
                 let visibleMediaIDs = Set(refreshedMessages.lazy
                     .filter { !$0.isWithdrawn }
                     .flatMap(\.media)
                     .map(\.mediaID))
                 mediaDownloadStates = mediaDownloadStates.filter { visibleMediaIDs.contains($0.key) }
                 imagePreviewStates = imagePreviewStates.filter { visibleMediaIDs.contains($0.key) }
+                decodedPreviewSizes = decodedPreviewSizes.filter { visibleMediaIDs.contains($0.key) }
                 initialImagePreviews = initialImagePreviews.filter { visibleMediaIDs.contains($0.key) }
                 mediaNodes.resetUnavailable(retaining: visibleMediaIDs)
             }
@@ -778,8 +795,9 @@ final class ConversationDetailStore {
         for waiter in waiters {
             waiter.resume()
         }
-        // 本地为空且此前在后台追平中保持 loading：即使本轮无新事件（如全为不可见事件或失败），也要解除 loading。
-        if wasWaitingOrBackground, !didApplyEvents, state == .loading {
+        // 通知可能先于本函数被消费。再确认一次可见尾部，避免仅编辑、撤回或空轮询留下永久锁定。
+        if wasWaitingOrBackground, (isSuppressingInitialTailFollow && !hasDeferredCatchUpTimeline)
+            || (!didApplyEvents && state == .loading) {
             await refresh(scopes: .conversationTimeline)
         }
     }
@@ -1251,7 +1269,7 @@ final class ConversationDetailStore {
                 inspected += 1
                 do {
                     let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
-                    guard let file = try await mediaDownloader.cachedImagePreview(media, message: location),
+                    guard let file = try await mediaDownloader.cachedImagePreview(media, message: location, size: .large),
                           let image = await mediaThumbnails.cachedThumbnail(fileURL: file.fileURL, maximumPixelSize: 1280)
                     else { continue }
                     try Task.checkCancellation()
@@ -1288,7 +1306,20 @@ final class ConversationDetailStore {
         initialImagePreviews.values.reduce(0) { $0 + $1.image.estimatedMemoryBytes }
     }
 
+    // Keep the measured aspect ratio when decoded pixels leave the seed cache.
+    // The original's descriptor deliberately omits unverified client dimensions.
+    @ObservationIgnored private var decodedPreviewSizes: [MediaID: LocalResourceImageDimensions] = [:]
+
+    func previewDimensions(for mediaID: MediaID) -> LocalResourceImageDimensions? {
+        if let measured = decodedPreviewSizes[mediaID] { return measured }
+        guard let pixels = outgoingPreview(for: mediaID)?.cgImageCompat else { return nil }
+        return try? .init(width: pixels.width, height: pixels.height)
+    }
+
     private func retainImagePreview(_ image: SendableImage, for mediaID: MediaID) {
+        if let pixels = image.image.cgImageCompat {
+            decodedPreviewSizes[mediaID] = try? .init(width: pixels.width, height: pixels.height)
+        }
         let seedBudget = 16 * 1_024 * 1_024
         let cost = image.image.estimatedMemoryBytes
         setInitialImagePreview(nil, for: mediaID)
@@ -1309,7 +1340,7 @@ final class ConversationDetailStore {
         setImagePreviewState(.downloading, for: media.mediaID)
         do {
             let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
-            let file = try await mediaDownloader.imagePreview(media, message: location)
+            let file = try await mediaDownloader.imagePreview(media, message: location, size: .large)
             let lease = try await file.borrowFile()
             let image = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: 1280)
             await lease.release()
@@ -1332,7 +1363,7 @@ final class ConversationDetailStore {
     func loadSearchMediaThumbnail(
         mediaID: MediaID,
         messageID: MessageID,
-        maximumPixelSize: Int = 360
+        maximumPixelSize: Int = MediaImagePreviewSize.thumbnail.rawValue
     ) async -> PlatformImage? {
         if let cached = initialImagePreviews[mediaID] {
             return cached.image
@@ -1344,10 +1375,10 @@ final class ConversationDetailStore {
         let location = MediaMessageLocation(roomID: room, messageID: messageID)
         do {
             let file: DownloadedConversationMedia
-            if let cached = try await mediaDownloader.cachedImagePreview(media, message: location) {
+            if let cached = try await mediaDownloader.cachedImagePreview(media, message: location, size: .large) {
                 file = cached
             } else {
-                file = try await mediaDownloader.imagePreview(media, message: location)
+                file = try await mediaDownloader.imagePreview(media, message: location, size: .thumbnail)
             }
             let lease = try await file.borrowFile()
             let thumbnail = await mediaThumbnails.thumbnail(fileURL: lease.fileURL, maximumPixelSize: maximumPixelSize)
@@ -1486,6 +1517,10 @@ final class ConversationDetailStore {
     func editMessage(_ message: ConversationMessageItem, text: String) async -> Bool {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canEditMessage(message), !trimmedText.isEmpty else { return false }
+        if let feedback = MessageCommandLimits.standard.messageLengthFeedback(for: trimmedText) {
+            messageActionFeedback = feedback
+            return false
+        }
         guard beginMessageAction(for: message) else { return false }
         defer { finishMessageAction(for: message) }
         guard let messageEditor else {

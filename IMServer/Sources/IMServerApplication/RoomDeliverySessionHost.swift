@@ -17,6 +17,12 @@ public actor RoomDeliverySessionHost {
         var invalidated = false
         let control: RoomDeliveryControlProgress
     }
+    /// Only an accepted open transfers these requests into the retained room
+    /// set. A failed repair must leave earlier successful references intact.
+    private struct Opening {
+        let task: Task<Set<RoomActivationToken>, any Error>
+        var rooms: Set<RoomActivationToken>
+    }
     private struct Deadline {
         let session: RoomDeliverySession
         let at: ContinuousClock.Instant
@@ -28,7 +34,7 @@ public actor RoomDeliverySessionHost {
     private var deadlines: [Key: Deadline] = [:]
     private var timerTasks: [UUID: Task<Void, Never>] = [:]
     private var nextGeneration: UInt64 = 0
-    private var openings: [Key: Task<RoomDeliverySession, any Error>] = [:]
+    private var openings: [Key: Opening] = [:]
     private var send: SendPulse?
     private var hostReady: (@Sendable () async -> Bool)?
     private var controlWorker: Task<Void, Never>?
@@ -85,25 +91,27 @@ public actor RoomDeliverySessionHost {
         if let expected, let entry = entries[key], entry.session == expected, entry.ready {
             peerUnavailable(host: key.host, gateway: key.gateway)
         }
-        if let entry = entries[key] {
+        if let entry = entries[key], entry.ready {
             entry.control.retain(activation)
-            if entry.ready { return entry.session }
-            return try await open(key: key, descriptor: gateway, shard: activation.owner.shardID).value
+            return entry.session
         }
-        guard entries.count < 128 else { throw RoomCallFailure.notAccepted(.overloaded) }
-        return try await open(key: key, descriptor: gateway, shard: activation.owner.shardID, rooms: [activation]).value
+        if openings[key] == nil {
+            try open(key: key, descriptor: gateway, shard: activation.owner.shardID)
+        }
+        guard let entry = entries[key], let task = openings[key]?.task else {
+            throw RoomCallFailure.notAccepted(.retired)
+        }
+        openings[key]?.rooms.insert(activation)
+        guard try await task.value.contains(activation) else { throw RoomCallFailure.notAccepted(.retired) }
+        return entry.session
     }
-    private func open(key: Key, descriptor: GatewayRealtimeDescriptor, shard: String,
-                      rooms: Set<RoomActivationToken> = []) -> Task<RoomDeliverySession, any Error> {
-        if let pending = openings[key] { return pending }
-        guard !closed, let send, nextGeneration < UInt64.max else {
-            return Task { throw RoomCallFailure.notAccepted(.overloaded) }
+    private func open(key: Key, descriptor: GatewayRealtimeDescriptor, shard: String) throws {
+        guard let send, nextGeneration < UInt64.max, entries[key] != nil || entries.count < 128 else {
+            throw RoomCallFailure.notAccepted(.overloaded)
         }
         nextGeneration += 1
         let session = RoomDeliverySession(host: key.host, gateway: key.gateway, generation: nextGeneration)
         let control = entries[key]?.control ?? RoomDeliveryControlProgress(now: now)
-        for room in rooms { control.retain(room) }
-        controls.withLock { $0[key] = control }
         entries[key] = Entry(session: session, descriptor: descriptor, shard: shard, control: control)
         let task = Task {
             do {
@@ -111,17 +119,25 @@ public actor RoomDeliverySessionHost {
                     RoomSubscriptionOwnerFailureMetrics.shared.record(.deliverySessionOpenRefused)
                     throw RoomCallFailure.notAccepted(.unavailable)
                 }
-                guard !closed, entries[key]?.session == session, entries[key]?.invalidated == false else { throw RoomCallFailure.notAccepted(.retired) }
-                control.opened(); entries[key]?.ready = true; openings.removeValue(forKey: key)
-                return session
+                guard !closed, entries[key]?.session == session, entries[key]?.invalidated == false,
+                      let opening = openings.removeValue(forKey: key) else { throw RoomCallFailure.notAccepted(.retired) }
+                control.opened(retaining: opening.rooms)
+                controls.withLock { $0[key] = control }
+                entries[key]?.ready = true
+                return opening.rooms
             } catch {
                 RoomSubscriptionOwnerFailureMetrics.shared.record(.deliverySessionOpenFailed)
-                if entries[key]?.session == session { entries[key]?.ready = false; openings.removeValue(forKey: key) }
+                if entries[key]?.session == session {
+                    openings.removeValue(forKey: key)
+                    if !control.hasRooms {
+                        entries.removeValue(forKey: key)
+                        controls.withLock { $0[key] = nil }
+                    }
+                }
                 throw error
             }
         }
-        openings[key] = task
-        return task
+        openings[key] = Opening(task: task, rooms: [])
     }
     package func hasLiveSubscription(for activation: RoomActivationToken) -> Bool {
         entries.contains { key, entry in
@@ -132,16 +148,22 @@ public actor RoomDeliverySessionHost {
     public func release(activation: RoomActivationToken, gateway: GatewayRealtimeIdentity) async {
         let key = Key(host: activation.host, gateway: gateway)
         guard let entry = entries[key] else { return }
+        openings[key]?.rooms.remove(activation)
         let exposed = entry.control.release(activation)
+        wakes.continuation.yield(())
         // Removing a room does not revoke the baseline already installed at
         // the Gateway. Fail the old generation before forgetting that authority,
         // even when other rooms keep this Host/Gateway session referenced.
-        if exposed { await controlFailed(host: key.host, gateway: key.gateway) }
-        wakes.continuation.yield(())
-        guard !entry.control.hasRooms else { return }
-        if let opening = openings[key] { _ = await opening.result }
-        guard let current = entries[key], !current.control.hasRooms else { return }
-        entries.removeValue(forKey: key); controls.withLock { $0.removeValue(forKey: key) }
+        if entry.control.hasRooms {
+            if exposed { await controlFailed(host: key.host, gateway: key.gateway) }
+            return
+        }
+        if let opening = openings[key] {
+            guard opening.rooms.isEmpty else { return }
+            _ = await opening.task.result
+        }
+        guard let current = entries[key], current.session == entry.session, !current.control.hasRooms else { return }
+        entries.removeValue(forKey: key); controls.withLock { $0[key] = nil }
         let deadline = deadlines.removeValue(forKey: key); deadline?.task.cancel(); await deadline?.task.value
         if let send { _ = try? await send(.init(session: current.session, kind: .retire, sequence: 2), current.shard, current.descriptor) }
     }
@@ -268,7 +290,7 @@ public actor RoomDeliverySessionHost {
         wakes.continuation.finish(); controlWorker?.cancel(); lifecycleWorker?.cancel()
         let timers = Array(timerTasks.values); deadlines.removeAll()
         for timer in timers { timer.cancel() }
-        let pending = Array(openings.values); for task in pending { task.cancel() }
+        let pending = openings.values.map(\.task); for task in pending { task.cancel() }
         for task in pending { _ = await task.result }
         await controlWorker?.value; await lifecycleWorker?.value
         for timer in timers { await timer.value }
@@ -305,7 +327,7 @@ private final class RoomDeliveryControlProgress: Sendable {
     private let now: @Sendable () -> ContinuousClock.Instant
     init(now: @escaping @Sendable () -> ContinuousClock.Instant) { self.now = now }
     var hasRooms: Bool { state.withLock { !$0.rooms.isEmpty } }
-    func retain(_ token: RoomActivationToken) { state.withLock { $0.rooms.insert(token) } }
+    func retain(_ token: RoomActivationToken) { state.withLock { _ = $0.rooms.insert(token) } }
     func hasLiveGrant(_ token: RoomActivationToken) -> Bool {
         state.withLock { value in
             guard !value.invalidated, let current = value.latest[token] else { return false }
@@ -325,8 +347,9 @@ private final class RoomDeliveryControlProgress: Sendable {
             return exposed
         }
     }
-    func opened() {
+    func opened(retaining rooms: Set<RoomActivationToken>) {
         state.withLock { value in
+            value.rooms.formUnion(rooms)
             value.ignoredFences = Set(value.latest.values.map(\.fence))
             value.pending.removeAll(); value.queue.removeAll(); value.index = 0; value.invalidated = false
         }

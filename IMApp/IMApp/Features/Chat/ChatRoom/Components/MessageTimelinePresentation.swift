@@ -157,16 +157,17 @@ struct PendingMessageRow: View {
                         ForEach(pending.images, id: \.jobID) { image in
                             PendingImagePreview(
                                 image: image,
-                                targetProgress: pending.imageProgress[image.jobID] ?? 0.0,
+                                targetProgress: pending.jobProgress[image.jobID] ?? 0.0,
                                 remember: rememberImage,
                                 borrow: borrowImage
                             )
                         }
                     }
-                    ForEach(0..<max(0, pending.total - pending.images.count), id: \.self) { _ in
-                        PendingFileUploadCard(
-                            targetProgress: pending.uploadProgress ?? 0.0
-                        )
+                    ForEach(pending.fileUploads, id: \.jobID) { upload in
+                        PendingFileUploadCard(targetProgress: pending.jobProgress[upload.jobID] ?? 0)
+                    }
+                    ForEach(0..<max(0, pending.total - pending.uploads.count), id: \.self) { _ in
+                        Label("正在准备附件", systemImage: "paperclip")
                     }
                 }
                 .foregroundStyle(.white)
@@ -205,7 +206,7 @@ enum UploadRevealProgressTracker {
                 progressByMediaID.removeValue(forKey: oldest)
             }
         }
-        progressByMediaID[mediaID] = max(progressByMediaID[mediaID] ?? 0.0, clamped)
+        progressByMediaID[mediaID] = clamped
     }
 
     static func clear(for mediaID: MediaID) {
@@ -262,12 +263,12 @@ private struct PendingFileUploadCard: View {
                 Image(systemName: "paperclip")
                     .font(.body.weight(.medium))
                     .foregroundStyle(.white.opacity(0.9))
-                Text("正在上传附件")
+                Text(displayedProgress >= 1 ? "附件已上传" : "正在上传附件")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                Text("\(Int((displayedProgress * 100).rounded()))%")
+                Text("\(Int(displayedProgress * 100))%")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white.opacity(0.9))
             }
@@ -286,9 +287,9 @@ private struct PendingFileUploadCard: View {
         .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("待发送附件")
-        .accessibilityValue("\(Int((displayedProgress * 100).rounded()))%")
+        .accessibilityValue("\(Int(displayedProgress * 100))%")
         .onChange(of: clampedTarget) { _, next in
-            guard next > displayedProgress else { return }
+            guard next != displayedProgress else { return }
             withAnimation(.easeOut(duration: 0.22)) {
                 displayedProgress = next
             }
@@ -317,8 +318,7 @@ private struct PendingImagePreview: View {
         self.remember = remember
         self.borrow = borrow
         let clamped = min(1.0, max(0.0, targetProgress))
-        let initial = max(UploadRevealProgressTracker.peek(for: image.mediaID) ?? 0.0, clamped)
-        _displayedProgress = State(initialValue: initial)
+        _displayedProgress = State(initialValue: clamped)
     }
 
     var body: some View {
@@ -381,7 +381,7 @@ private struct PendingImagePreview: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if displayedProgress < 0.999 {
+                if displayedProgress < 1 {
                     UploadProgressOverlayBar(progress: displayedProgress)
                         .transition(.opacity)
                 }
@@ -390,10 +390,10 @@ private struct PendingImagePreview: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .accessibilityLabel(image.isVideo ? "待发送视频" : "待发送图片")
-        .accessibilityValue("已上传 \(Int((displayedProgress * 100).rounded()))%")
+        .accessibilityValue("已上传 \(Int(displayedProgress * 100))%")
         .onAppear {
             UploadRevealProgressTracker.record(displayedProgress, for: image.mediaID)
-            if clampedTarget > displayedProgress {
+            if clampedTarget != displayedProgress {
                 withAnimation(.easeOut(duration: 0.22)) {
                     displayedProgress = clampedTarget
                 }
@@ -401,7 +401,7 @@ private struct PendingImagePreview: View {
             }
         }
         .onChange(of: clampedTarget) { _, next in
-            guard next > displayedProgress else { return }
+            guard next != displayedProgress else { return }
             withAnimation(.easeOut(duration: 0.22)) {
                 displayedProgress = next
             }

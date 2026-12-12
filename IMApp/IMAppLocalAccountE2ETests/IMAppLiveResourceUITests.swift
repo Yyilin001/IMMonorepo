@@ -49,7 +49,7 @@ final class IMAppLiveResourceUITests: XCTestCase {
         attach(app, "Live account page after avatar save")
         requirePhoto(app)
         app.terminate(); app.launchArguments = author.scopeArguments + ["ui-testing-restore-local-account"]; app.launch()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 45))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 45))
         app.tabBars.buttons["我的"].tap()
         XCTAssertTrue(app.buttons["im.identity.open"].waitForExistence(timeout: 10))
         requirePhoto(app)
@@ -96,6 +96,16 @@ final class IMAppLiveResourceUITests: XCTestCase {
         attach(app, "Cropped avatar displayed on the account home")
     }
 
+    @MainActor
+    private func openNewDirectConversation(in app: XCUIApplication) {
+        app.buttons["im.conversation.tools"].tap()
+        let action = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "im.conversation.new-direct", "新建私聊"
+        )).firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 10) && action.isHittable)
+        action.tap()
+    }
+
     @MainActor func testSystemFileSendsToIndependentAccountAndPreviewsAfterRelaunch() {
         continueAfterFailure = false
         let app = XCUIApplication(), receiver = Identity(role: "file receiver"), author = Identity(role: "file author")
@@ -109,7 +119,7 @@ final class IMAppLiveResourceUITests: XCTestCase {
         }
         register(receiver, app: app); app.terminate()
         register(author, app: app, extra: ["ui-testing-direct-target", receiver.publicHandle])
-        app.buttons["im.conversation.new-direct"].tap()
+        openNewDirectConversation(in: app)
         let start = app.buttons["im.conversation.direct-submit"]
         XCTAssertTrue(start.waitForExistence(timeout: 10)); start.tap()
         let draft = app.textFields["im.message.draft"]
@@ -207,7 +217,7 @@ final class IMAppLiveResourceUITests: XCTestCase {
         register(receiver, app: app)
         app.terminate()
         register(author, app: app, extra: ["ui-testing-direct-target", receiver.publicHandle])
-        app.buttons["im.conversation.new-direct"].tap()
+        openNewDirectConversation(in: app)
         let start = app.buttons["im.conversation.direct-submit"]
         XCTAssertTrue(start.waitForExistence(timeout: 10)); XCTAssertTrue(start.isEnabled); start.tap()
         let draft = app.textFields["im.message.draft"]
@@ -260,7 +270,7 @@ final class IMAppLiveResourceUITests: XCTestCase {
         app.launch()
         let submit = app.buttons["im.password.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15)); XCTAssertTrue(submit.isEnabled); submit.tap()
-        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 45))
+        XCTAssertTrue(app.buttons["im.conversation.tools"].waitForExistence(timeout: 45))
     }
 
     @MainActor private func requirePhoto(_ app: XCUIApplication) {

@@ -15,7 +15,7 @@ extension GRDBLocalSyncStore {
     CREATE TABLE local_direct_messages (
       intent_id TEXT PRIMARY KEY,
       work_id TEXT NOT NULL REFERENCES operation_work(work_id) ON DELETE RESTRICT,
-      text TEXT NOT NULL CHECK(length(text)>0 AND length(CAST(text AS BLOB))<=65536),
+      text TEXT NOT NULL CHECK(length(CAST(text AS BLOB)) BETWEEN 1 AND \(MessageCommandLimits.standard.maxUTF8Bytes)),
       created_at REAL NOT NULL
     );
     CREATE INDEX local_direct_messages_work ON local_direct_messages(work_id,created_at,intent_id);
@@ -23,7 +23,7 @@ extension GRDBLocalSyncStore {
 
     func saveLocalDirectMessage(workID: UUID, accountID: UserID, text: String, now: Date) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf8.count <= 65_536 else { throw OperationWorkError.invalidRecord }
+        guard !text.isEmpty, text.utf8.count <= MessageCommandLimits.standard.maxUTF8Bytes else { throw OperationWorkError.invalidRecord }
         try databasePool.write { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT w.* FROM operation_work w JOIN direct_room_operations s USING(work_id) WHERE w.work_id=?", arguments: [workID.uuidString]),
                   try Self.decodeOperationWork(row).identity.accountID == accountID,
@@ -89,6 +89,7 @@ extension DirectRoomOperationService {
         return nil
     }
     public func enqueueLocalMessage(text: String, workID: UUID) async throws {
+        try Task.checkCancellation()
         try await store.saveLocalDirectMessage(workID: workID, accountID: accountID, text: text, now: Date())
     }
     public func localMessages(workID: UUID) async throws -> [LocalDirectMessage] {

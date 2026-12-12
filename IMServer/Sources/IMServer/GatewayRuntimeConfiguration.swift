@@ -109,7 +109,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
     /// 密钥轮换过渡期保留的旧验证密钥列表，仅用于验签历史会话票据。
     public let accessTokenVerificationKeys: [AccessTokenHMACKey]
     public let capacityProfile: CapacityProfile
-    public let messageLimits: MessageCommandLimits
+    public let messageLimits = MessageCommandLimits.standard
     public let frameLimits: FrameLimits
     public let messageSendMaximumInFlightPerConnection: Int
     public let messageSendMaximumInFlightProcess: Int
@@ -406,7 +406,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
             throw GatewayRuntimeConfigurationError.invalid("IM_ACCESS_TOKEN_HMAC_VERIFICATION_KEYS_BASE64")
         }
         capabilityProfile = try requiredEnvironmentValue("IM_CAPABILITY_PROFILE", environment: environment)
-        messageLimits = try .init(maxUTF8Bytes: try requiredEnvironmentInteger("IM_MAX_MESSAGE_UTF8_BYTES", environment: environment))
         frameLimits = try .init(maximumPayloadBytes: try requiredEnvironmentInteger("IM_MAX_FRAME_BYTES", environment: environment), acceptedVersions: [0, UInt8(IMProtocolVersion.current)])
         messageSendMaximumInFlightPerConnection = try Self.positiveWithDefault(
             "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION", defaultValue: 100, maximum: 100, environment: environment)

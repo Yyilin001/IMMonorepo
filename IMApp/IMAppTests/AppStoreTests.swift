@@ -116,7 +116,35 @@ struct AppStoreTests {
         #expect(store.pendingNotificationRoute == nil)
     }
 
-    @Test("已送达通知对账在退出登录、推进已读水位、未读清零与消息撤回时精确移除锁屏提醒")
+    @Test("前台对账保留晚于本机已读水位的通知和缺少序号的通知")
+    func deliveredNotificationsRequireReadEvidence() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let user = UserID(uuid: UUID())
+        let room = RoomID(uuid: UUID())
+        let local = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "account.sqlite"),
+                                           installationBinding: .init(value: UUID()), userID: user)
+        let center = InMemoryDeliveredNotificationCenter(initial: [
+            .init(identifier: "read", roomID: room, messageID: nil, roomSequence: 5),
+            .init(identifier: "new", roomID: room, messageID: nil, roomSequence: 6),
+            .init(identifier: "unknown", roomID: room, messageID: nil, roomSequence: nil),
+        ])
+        let reconciler = DeliveredNotificationReconciler(center: center)
+        await reconciler.reconcile(with: local)
+        #expect(center.remainingIdentifiers == ["read", "new", "unknown"])
+        let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()),
+                                          projectionKind: "own_read_watermark",
+                                          payload: testPersonalSyncPayloadData(projectionKind: "own_read_watermark", [
+                                              "room_id": room.rawValue, "read_through_room_sequence": 5, "recorded_at_ms": 1_000,
+                                          ]))
+        _ = try await local.apply(ClientSyncBatch(generation: 1, records: [record], nextSyncToken: .init("read-token"),
+                                                 receipt: .init("read-receipt"), hasMore: false, capabilityProfile: "base"))
+        await reconciler.reconcile(with: local)
+        #expect(center.remainingIdentifiers == ["new", "unknown"])
+        try await local.close()
+    }
+
+    @Test("已送达通知对账在退出登录、推进已读水位与消息撤回时精确移除锁屏提醒")
     func deliveredNotificationLifecycleReconciliation() async throws {
         let roomA = RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000801")!)
         let roomB = RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000802")!)
@@ -173,14 +201,11 @@ struct AppStoreTests {
         await reconciler.reconcileWithdrawnMessage(msgA2)
         #expect(center.remainingIdentifiers == ["notif-b1"])
 
-        // 3. 会话未读清零（roomB）：清理 notif-b1
-        await reconciler.reconcileZeroUnreadRooms([roomB])
-        #expect(center.remainingIdentifiers.isEmpty)
+        // 3. 缺少消息序号的通知不能按房间推断为已读。
+        await reconciler.reconcileRead(roomID: roomB, readThroughSequence: 10)
+        #expect(center.remainingIdentifiers == ["notif-b1"])
 
         // 4. 退出登录清空全部已送达通知
-        center.reset([
-            .init(identifier: "notif-signout", roomID: roomA, messageID: msgA1, roomSequence: 1),
-        ])
         let store = AppStore(startupMode: .uiTestingSignedOut, deliveredNotifications: reconciler)
         await store.signOut()
         #expect(center.removeAllCallCount == 1)
@@ -201,10 +226,6 @@ private final class InMemoryDeliveredNotificationCenter: DeliveredNotificationCe
 
     var removeAllCallCount: Int {
         state.withLock { $0.removeAllCalls }
-    }
-
-    func reset(_ items: [DeliveredNotificationDescriptor]) {
-        state.withLock { $0.items = items }
     }
 
     func deliveredDescriptors() async -> [DeliveredNotificationDescriptor] {

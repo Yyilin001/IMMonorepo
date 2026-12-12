@@ -288,8 +288,8 @@ final class IMAppLocalAccountUITests: XCTestCase {
 
         submit.tap()
 
-        let directConversationButton = app.buttons["im.conversation.new-direct"]
-        let reachedAuthenticatedSession = directConversationButton.waitForExistence(timeout: 30)
+        let conversationTools = app.buttons["im.conversation.tools"]
+        let reachedAuthenticatedSession = conversationTools.waitForExistence(timeout: 30)
         let authenticationMessage = app.staticTexts["im.authentication.message"]
         let safeFailureMessage = authenticationMessage.exists
             ? authenticationMessage.label

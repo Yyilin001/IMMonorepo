@@ -690,7 +690,7 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
         let command = try MessageSendOperationCommand(command: .init(roomID: roomID,
             senderUserID: actor, clientMessageID: configuration.clientMessageID ?? .init(UUID().uuidString),
             text: Configuration.messageText, media: configuration.mediaIDs.map { .init(mediaID: $0) },
-            limits: .init(maxUTF8Bytes: 65_536)),
+            limits: .standard),
             firstSubmissionDeadlineMilliseconds: configuration.sendDeadlineMilliseconds)
         let requestID = takeRequestID()
         var request = IMEnvelope()

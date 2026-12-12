@@ -8,6 +8,7 @@ protocol DurableConversationSending: Sendable {
     func copyAttachments(sources: [ResourceImportSource], to room: RoomID) async throws
     func pending(in roomID: RoomID) async throws -> [DurableConversationSendService.Pending]
     func pendingPageUpdates(in roomID:RoomID,page:Int) -> AsyncThrowingStream<DurableConversationSendService.PendingPage,any Error>
+    func uploadProgressUpdates() async throws -> AsyncStream<[UUID: ResourceTransferAttemptProgress]>
     func retry(intentID: UUID) async throws
     func cancel(intentID: UUID) async throws
     func runRecovery() async throws
@@ -17,6 +18,9 @@ protocol DurableConversationSending: Sendable {
 
 extension DurableConversationSending {
     var recoveryError: String? { get async { nil } }
+    func uploadProgressUpdates() async throws -> AsyncStream<[UUID: ResourceTransferAttemptProgress]> {
+        AsyncStream { $0.finish() }
+    }
 }
 
 /// Account lifetime owner; recovery survives page closure and reads only frozen
@@ -74,7 +78,7 @@ actor DurableConversationSendService: DurableConversationSending {
             displayName: asset.displayName,
             clientImageDimensions: asset.imageDimensions,
             clientDurationMilliseconds: asset.durationMilliseconds,
-            clientPosterJPEG: isMessageAttachment ? asset.posterJPEG : nil
+            clientPreviews: isMessageAttachment ? asset.previews : nil
         )
         _ = try await engine.prepare(id: attachment.id, request: request, localAssetID: attachment.localAssetID)
         return attachment.id
@@ -102,7 +106,7 @@ actor DurableConversationSendService: DurableConversationSending {
 
     func freezeSend(text: String, mentions: [MentionTarget], replyTo: MessageReplyReference?, roomID: RoomID, attachments: [StagedConversationAttachment]) async throws {
         try requireOpen()
-        return try await operations.run { try await self.performFreezeSend(text: text, mentions: mentions, replyTo: replyTo, roomID: roomID, attachments: attachments) }
+        return try await operations.runDurableWrite { try await self.performFreezeSend(text: text, mentions: mentions, replyTo: replyTo, roomID: roomID, attachments: attachments) }
     }
 
     private func performFreezeSend(text: String, mentions: [MentionTarget], replyTo: MessageReplyReference?, roomID: RoomID, attachments: [StagedConversationAttachment]) async throws {
@@ -117,7 +121,9 @@ actor DurableConversationSendService: DurableConversationSending {
         for attachment in attachments {
             try Task.checkCancellation()
             guard let asset = try await self.resources.localAsset(attachment.localAssetID), asset.availability == .local else { throw ResourceStorageError.unavailable }
-            let request = try ResourceUploadRequest(operationID: .init(attachment.id.uuidString), mediaID: .init(attachment.id.uuidString), usage: .messageAttachment(roomID), contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum, clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName, clientImageDimensions: asset.imageDimensions)
+            let request = try ResourceUploadRequest(operationID: .init(attachment.id.uuidString), mediaID: .init(attachment.id.uuidString), usage: .messageAttachment(roomID), contentType: asset.contentType.value, byteCount: asset.byteCount, checksum: asset.checksum, clientModes: [.httpPartPut, .httpPut], displayName: asset.displayName,
+                clientImageDimensions: asset.imageDimensions, clientDurationMilliseconds: asset.durationMilliseconds,
+                clientPreviews: asset.previews)
             resources.append(try .init(id: attachment.id, request: request, localAssetID: attachment.localAssetID))
         }
         let intent = try SendIntent(id: UUID(), roomID: roomID, clientMessageID: .init(UUID().uuidString), text: text, mentions: mentions, replyTo: replyTo, attachmentJobIDs: resources.map(\.id))
@@ -130,7 +136,7 @@ actor DurableConversationSendService: DurableConversationSending {
 
     func copyAttachments(sources: [ResourceImportSource], to room: RoomID) async throws {
         try requireOpen()
-        return try await operations.run { try await self.performCopyAttachments(sources: sources, to: room) }
+        return try await operations.runDurableWrite { try await self.performCopyAttachments(sources: sources, to: room) }
     }
 
     private func performCopyAttachments(sources: [ResourceImportSource], to room: RoomID) async throws {
@@ -203,13 +209,35 @@ actor DurableConversationSendService: DurableConversationSending {
         let text: String
         let completed: Int
         let total: Int
-        let status: String
+        var status: String
         let canRetry: Bool
         let retryTitle: String
         let canCancel: Bool
         var images: [PendingResourceSendSnapshot.LocalImage] = []
         var uploadProgress: Double? = nil
-        var imageProgress: [UUID: Double] = [:]
+        var jobProgress: [UUID: Double] = [:]
+        var uploads: [PreparingResourceSendPresentation.Upload] = []
+        var reportsUpload = false
+
+        var fileUploads: [PreparingResourceSendPresentation.Upload] {
+            uploads.filter { upload in !images.contains { $0.jobID == upload.jobID } }
+        }
+
+        mutating func applyProgress(_ attempts: [UUID: ResourceTransferAttemptProgress]) {
+            guard !uploads.isEmpty else { return }
+            var sent = 0.0, total = 0.0
+            for upload in uploads {
+                let bytes = upload.transferredBytes(attempt: attempts[upload.jobID])
+                sent += Double(bytes)
+                total += Double(upload.totalBytes)
+                jobProgress[upload.jobID] = Double(bytes) / Double(upload.totalBytes)
+            }
+            guard total > 0 else { return }
+            uploadProgress = sent / total
+            if reportsUpload {
+                status = sent >= total ? "正在确认上传" : "正在上传 \(Int(sent * 100 / total))%"
+            }
+        }
     }
     struct PendingPage: Sendable {
         let items:[Pending]
@@ -228,155 +256,33 @@ actor DurableConversationSendService: DurableConversationSending {
         let (snapshot, error) = try await pendingSnapshot(in: roomID, page: page)
         return Self.present(snapshot, recoveryError: error)
     }
-    private actor PendingMergeState {
-        var snapshot: PendingResourceSendSnapshot?
-        var activeTransfers: [UUID: ManagedResourceTransfer] = [:]
-        var recoveryError: String?
-        var lastEmitted: [Pending]?
-        var lastHasNext = false
-
-        func updateSnapshot(_ next: PendingResourceSendSnapshot, recoveryError: String?) -> PendingPage {
-            snapshot = next
-            self.recoveryError = recoveryError
-            let page = DurableConversationSendService.present(next, activeTransfers: activeTransfers, recoveryError: recoveryError)
-            lastEmitted = page.items
-            lastHasNext = page.hasNext
-            return page
-        }
-
-        func updateTransfers(_ next: [UUID: ManagedResourceTransfer]) -> PendingPage? {
-            activeTransfers = next
-            guard let snapshot, !snapshot.preparing.isEmpty else { return nil }
-            let page = DurableConversationSendService.present(snapshot, activeTransfers: activeTransfers, recoveryError: recoveryError)
-            guard page.items != lastEmitted || page.hasNext != lastHasNext else { return nil }
-            lastEmitted = page.items
-            lastHasNext = page.hasNext
-            return page
-        }
+    func uploadProgressUpdates() async throws -> AsyncStream<[UUID: ResourceTransferAttemptProgress]> {
+        try requireOpen()
+        return try await resources.uploadProgressUpdates()
     }
-    nonisolated func pendingPageUpdates(in roomID:RoomID,page:Int) -> AsyncThrowingStream<PendingPage,any Error> {
-        AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let merger = PendingMergeState()
-            let transferObserver = Task {
-                guard page == 0, let query = try? ResourceTransferQuery(group: .active, limit: 100) else { return }
-                guard let stream = try? await self.resources.transferSnapshots(for: query) else { return }
-                for await snapshot in stream {
-                    guard !Task.isCancelled else { return }
-                    guard case .available(let transferPage) = snapshot else { continue }
-                    var uploads: [UUID: ManagedResourceTransfer] = [:]
-                    for entry in transferPage.entries {
-                        if case .upload(let jobID) = entry.id {
-                            uploads[jobID] = entry
-                        }
-                    }
-                    if let updated = await merger.updateTransfers(uploads) {
-                        continuation.yield(updated)
-                    }
-                }
-            }
-            let journalObserver = Task {
+
+    nonisolated func pendingPageUpdates(in roomID: RoomID, page: Int) -> AsyncThrowingStream<PendingPage, any Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let observation = Task {
                 do {
-                    for try await _ in self.store.resourceSendChanges(in:roomID,page:page) {
-                        let (snapshot, error) = try await self.pendingSnapshot(in: roomID, page: page)
-                        let updated = await merger.updateSnapshot(snapshot, recoveryError: error)
-                        continuation.yield(updated)
+                    for try await _ in self.store.resourceSendChanges(in: roomID, page: page) {
+                        continuation.yield(try await self.pendingPage(in: roomID, page: page))
                     }
-                    transferObserver.cancel()
                     continuation.finish()
-                } catch {
-                    transferObserver.cancel()
-                    continuation.finish(throwing:error)
-                }
+                } catch { continuation.finish(throwing: error) }
             }
-            continuation.onTermination = { _ in
-                journalObserver.cancel()
-                transferObserver.cancel()
-            }
+            continuation.onTermination = { _ in observation.cancel() }
         }
-    }
-
-    nonisolated static func uploadFraction(for transfer: ManagedResourceTransfer) -> Double {
-        let raw: Double
-        switch transfer.phase {
-        case .completed, .processing, .verifying, .confirming:
-            raw = 1.0
-        case .transferring:
-            if let total = transfer.totalBytes, total > 0 {
-                let confirmed = max(0, transfer.confirmedBytes ?? 0)
-                let inFlight = max(0, transfer.attemptProgress?.transferredBytes ?? 0)
-                let transferred = min(total, confirmed + inFlight)
-                raw = min(1.0, max(0.0, Double(transferred) / Double(total)))
-            } else if let attempt = transfer.attemptProgress, attempt.expectedBytes > 0 {
-                let transferred = min(attempt.transferredBytes, attempt.expectedBytes)
-                raw = min(1.0, max(0.0, Double(transferred) / Double(attempt.expectedBytes)))
-            } else {
-                raw = 0.0
-            }
-        case .queued, .resolvingMetadata, .preparing:
-            raw = 0.0
-        case .pausing, .paused, .cancelling, .waitingRetry, .requiresAttention, .failed, .cancelled:
-            if let total = transfer.totalBytes, total > 0, let confirmed = transfer.confirmedBytes, confirmed > 0 {
-                raw = min(1.0, max(0.0, Double(confirmed) / Double(total)))
-            } else {
-                raw = 0.0
-            }
-        }
-        return (min(1.0, max(0.0, raw)) * 200).rounded() / 200
     }
 
     nonisolated static func present(
         _ snapshot: PendingResourceSendSnapshot,
-        activeTransfers: [UUID: ManagedResourceTransfer] = [:],
         recoveryError: String?
     ) -> PendingPage {
         var result: [Pending] = []
         for intent in snapshot.preparing {
             let localImages = snapshot.localImages[intent.id] ?? []
-            var jobProgress: [UUID: Double] = [:]
-            var uploadProgress: Double?
-            if intent.total > 0 {
-                let fallback: Double
-                if intent.completed >= intent.total || intent.isProcessing {
-                    fallback = 1.0
-                } else {
-                    fallback = Double(intent.completed) / Double(max(1, intent.total))
-                }
-                let trackedIDs = intent.uploadJobIDs.isEmpty ? localImages.map(\.jobID) : intent.uploadJobIDs
-                if !trackedIDs.isEmpty {
-                    var weightedDone = 0.0
-                    var weightedTotal = 0.0
-                    var sum = 0.0
-                    var allHaveBytes = true
-                    for jobID in trackedIDs {
-                        let fraction: Double
-                        if let transfer = activeTransfers[jobID] {
-                            fraction = uploadFraction(for: transfer)
-                            if let bytes = transfer.totalBytes, bytes > 0 {
-                                weightedDone += fraction * Double(bytes)
-                                weightedTotal += Double(bytes)
-                            } else {
-                                allHaveBytes = false
-                            }
-                        } else {
-                            fraction = fallback
-                            allHaveBytes = false
-                        }
-                        jobProgress[jobID] = fraction
-                        sum += fraction
-                    }
-                    let overall = (allHaveBytes && weightedTotal > 0)
-                        ? (weightedDone / weightedTotal)
-                        : (sum / Double(trackedIDs.count))
-                    uploadProgress = (min(1.0, max(0.0, overall)) * 200).rounded() / 200
-                } else {
-                    uploadProgress = (min(1.0, max(0.0, fallback)) * 200).rounded() / 200
-                }
-            }
-            var imageProgress: [UUID: Double] = [:]
-            for image in localImages {
-                imageProgress[image.jobID] = jobProgress[image.jobID] ?? uploadProgress ?? 0.0
-            }
-
+            var reportsUpload = false
             let status: String
             if let recoveryError {
                 status = recoveryError
@@ -390,15 +296,14 @@ actor DurableConversationSendService: DurableConversationSending {
                 status = "上传已暂停，可重试"
             } else if intent.isProcessing {
                 status = "正在安全处理"
-            } else if intent.total == 0 {
+            } else if intent.completed == intent.total {
                 status = "等待发送"
-            } else if let progress = uploadProgress {
-                status = "正在上传 \(Int((progress * 100).rounded()))%"
             } else {
+                reportsUpload = intent.uploads.contains { $0.confirmedBytes < $0.totalBytes || $0.acceptsProgress }
                 status = "正在准备附件"
             }
 
-            result.append(.init(
+            var item = Pending(
                 id: intent.id,
                 createdAt: intent.createdAt,
                 text: intent.text,
@@ -409,9 +314,11 @@ actor DurableConversationSendService: DurableConversationSending {
                 retryTitle: intent.isExpired ? "重新准备" : "重试准备",
                 canCancel: true,
                 images: localImages,
-                uploadProgress: uploadProgress,
-                imageProgress: imageProgress
-            ))
+                uploads: intent.uploads,
+                reportsUpload: reportsUpload
+            )
+            item.applyProgress([:])
+            result.append(item)
         }
         for submitted in snapshot.submitted {
             let status = switch submitted.status {
@@ -426,9 +333,9 @@ actor DurableConversationSendService: DurableConversationSending {
             case .rejected: "这条消息未能发送"
             }
             let localImages = snapshot.localImages[submitted.id] ?? []
-            var imageProgress: [UUID: Double] = [:]
+            var jobProgress: [UUID: Double] = [:]
             for image in localImages {
-                imageProgress[image.jobID] = 1.0
+                jobProgress[image.jobID] = 1.0
             }
             let uploadProgress: Double? = localImages.isEmpty ? nil : 1.0
             result.append(.init(
@@ -443,7 +350,7 @@ actor DurableConversationSendService: DurableConversationSending {
                 canCancel: submitted.status == .closed || submitted.status == .rejected || submitted.status == .expiredUnsubmitted,
                 images: localImages,
                 uploadProgress: uploadProgress,
-                imageProgress: imageProgress
+                jobProgress: jobProgress
             ))
         }
         return .init(items:result,hasNext:snapshot.hasNext)

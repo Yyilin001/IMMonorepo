@@ -52,6 +52,9 @@ extension GRDBLocalSyncStore {
 
     @discardableResult public func enqueueMessageMutation(_ payload: MessageMutationPayload,
         now: Date = Date(), limits: OperationWorkLimits = .init()) throws -> UUID {
+        if case .edit(let command) = payload {
+            _ = try command.domainCommand(maximumUTF8Bytes: MessageCommandLimits.standard.maxUTF8Bytes)
+        }
         let identity = try payload.identity, fingerprint = try payload.fingerprint
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let bytes = try encoder.encode(payload)
@@ -145,7 +148,7 @@ public actor MessageMutationOperationService {
         try Task.checkCancellation()
         let deadline=try submissionDeadline(kind:.editMessage,now:now)
         let command=try EditMessageCommand(roomID:roomID,actorUserID:accountID,operationID:.init(UUID().uuidString),
-            messageID:messageID,expectedMessageRevision:expectedRevision,text:text,maximumUTF8Bytes:65_536)
+            messageID:messageID,expectedMessageRevision:expectedRevision,text:text,maximumUTF8Bytes:MessageCommandLimits.standard.maxUTF8Bytes)
         return try await enqueue(.edit(.init(command:command,firstSubmissionDeadlineMilliseconds:deadline)))
     }
     @discardableResult public func enqueueWithdrawal(roomID:RoomID,messageID:MessageID,expectedRevision:UInt64,now:Date=Date()) async throws -> UUID {

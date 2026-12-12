@@ -5,6 +5,57 @@ import IMCore
 @testable import IMClientKit
 
 @Suite(.timeLimit(.minutes(1))) struct MessageFacadeTests {
+    @Test("a missing or stale server clock keeps the original frozen send", arguments: [false, true])
+    func unavailableClockPreservesSendIdentity(stale: Bool) async throws {
+        let f = try Fixture()
+        try await f.seed()
+        let clock = ServerTimeAnchor()
+        let milliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
+        if stale {
+            try clock.observe(milliseconds: milliseconds, receivedAt: .now - .seconds(3_601))
+        }
+        await f.store.useCommandTimeAnchor(clock)
+
+        let id = try await f.service.send(in: f.room, text: "offline")
+        let due = try await f.store.duePreparedSendIntents()
+        #expect(due.map(\.id) == [id])
+        let frozen = try #require(due.first)
+        let before = try await f.store.pendingResourceSendSnapshot(in: f.room, page: 0)
+        #expect(before.preparing.map(\.id) == [id])
+        #expect(before.submitted.isEmpty)
+
+        try clock.observe(milliseconds: milliseconds)
+        #expect(try await f.store.handOffSendIntent(id) == frozen.clientMessageID)
+        #expect(try await f.store.handOffSendIntent(id) == frozen.clientMessageID)
+        let after = try await f.store.pendingResourceSendSnapshot(in: f.room, page: 0)
+        #expect(after.preparing.isEmpty)
+        #expect(after.submitted.map(\.id) == [id])
+        try await f.close()
+    }
+
+    @Test func messageTextLimitIsCheckedInBytesBeforeFreezingSendsAndEdits() async throws {
+        let f = try Fixture()
+        try await f.seed()
+        let boundary = String(repeating: "中", count: 1_365) + "a"
+        let oversized = boundary + "b"
+        await #expect(throws: ClientCommandError.invalidText) {
+            try await f.service.send(in: f.room, text: oversized)
+        }
+        #expect(throws: ClientCommandError.invalidText) {
+            _ = try SendIntent(id: UUID(), roomID: f.room, clientMessageID: .init(uuid: UUID()),
+                text: oversized, attachmentJobIDs: [UUID()])
+        }
+        await #expect(throws: MessageEditValidationError.invalidText) {
+            try await f.service.edit(in: f.room, messageID: f.message, expectedRevision: 1, text: oversized)
+        }
+        let id = try await f.service.send(in: f.room, text: boundary)
+        let snapshot = try await f.store.pendingResourceSendSnapshot(in: f.room, page: 0)
+        #expect(snapshot.preparing.isEmpty)
+        #expect(snapshot.submitted.map(\.id) == [id])
+        try await f.service.edit(in: f.room, messageID: f.message, expectedRevision: 1, text: boundary)
+        try await f.close()
+    }
+
     @Test func sendsAndRepliesFreezeBeforeDeliveryAndSurviveFacadeClose() async throws {
         let f = try Fixture(); try await f.seed()
         let id = try await f.service.send(in: f.room, text: "offline reply", replyTo: .init(messageID: f.message))

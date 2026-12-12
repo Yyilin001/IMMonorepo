@@ -385,6 +385,7 @@ struct ConversationDetailView: View {
         .authorPresentationPage(context: store.authorPresentationContext)
         .task(id: store.composer.trackedSendIntentID) { await store.composer.observeSendConfirmation() }
         .task(id: store.composer.pendingResourceSendPage) { await store.observeResourceSends() }
+        .task(id: store.composer.observesUploads) { await store.composer.observeUploadProgress() }
         .task { await store.observeReadSync() }
         .task { await store.observeMessageMutations() }
         .task { await store.groupManagement.observeMessageRemoval() }

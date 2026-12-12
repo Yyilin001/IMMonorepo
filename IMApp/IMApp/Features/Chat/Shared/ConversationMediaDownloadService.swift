@@ -49,8 +49,8 @@ nonisolated final class ConversationMediaFileLease: Sendable, Identifiable {
 
 protocol ConversationMediaDownloading: Sendable {
     func cachedFile(_ media: MediaReference, message: MediaMessageLocation?) async throws -> DownloadedConversationMedia?
-    func imagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia
-    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia?
+    func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia
+    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia?
     func borrowCached(_ media: MediaReference, message: MediaMessageLocation?) async throws -> ConversationMediaFileLease?
     /// 在返回可借用的本地文件之前，先重新授权并校验缓存或下载字节。
     ///
@@ -65,8 +65,8 @@ protocol ConversationMediaDownloading: Sendable {
 }
 
 extension ConversationMediaDownloading {
-    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia? { nil }
-    func imagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia {
+    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? { nil }
+    func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia {
         throw MediaFileAccessError.unavailable
     }
 }
@@ -185,16 +185,16 @@ actor ForegroundConversationMediaDownloader: ConversationMediaDownloading, Conve
         return .init(file)
     }
 
-    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia? {
+    func cachedImagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia? {
         try requireOpen()
-        guard let file = try await cache.cachedImagePreview(media, message: message, size: .large) else { return nil }
+        guard let file = try await cache.cachedImagePreview(media, message: message, size: size) else { return nil }
         try requireOpen(); try Task.checkCancellation()
         return .init(file)
     }
 
-    func imagePreview(_ media: MediaReference, message: MediaMessageLocation) async throws -> DownloadedConversationMedia {
+    func imagePreview(_ media: MediaReference, message: MediaMessageLocation, size: MediaImagePreviewSize) async throws -> DownloadedConversationMedia {
         try requireOpen()
-        let file = try await cache.imagePreview(media, message: message, size: .large)
+        let file = try await cache.imagePreview(media, message: message, size: size)
         try requireOpen()
         return .init(file)
     }

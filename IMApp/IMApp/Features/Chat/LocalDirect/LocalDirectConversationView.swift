@@ -79,7 +79,13 @@ final class LocalDirectConversationStore {
         draft = ""
     }
     func send() async {
-        guard !isSaving, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !isSaving else { return }
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let reason = MessageCommandLimits.standard.messageLengthFeedback(for: trimmed) {
+            feedback = reason
+            return
+        }
         isSaving = true
         defer {
             isSaving = false

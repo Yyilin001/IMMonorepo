@@ -98,7 +98,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
     package init(
         readReceiptHandler: any GatewayReadReceiptHandling,
         messageSendOperations: any GatewayMessageSendOperationHandling,
-        messageLimits: MessageCommandLimits = try! .init(maxUTF8Bytes: 65_536),
+        messageLimits: MessageCommandLimits = .standard,
         liveActivityHandler: any GatewayLiveActivityHandling,
         groupEventLogHandler: any GatewayGroupEventLogHandling,
         membershipDirectoryHandler: any GatewayRoomMembershipDirectoryHandling,

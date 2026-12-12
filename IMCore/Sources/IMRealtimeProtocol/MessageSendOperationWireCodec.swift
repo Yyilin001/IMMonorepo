@@ -8,8 +8,6 @@ public enum MessageSendOperationWireCodecError: Error, Equatable, Sendable {
 
 /// Converts the complete send contract using 16-byte binary UUIDs and typed entity enums.
 public enum MessageSendOperationWireCodec {
-    public static let defaultMessageLimits = try! MessageCommandLimits(maxUTF8Bytes: 65_536)
-
     public static func encode(command value: MessageSendOperationCommand) throws -> IMMessageSendOperation {
         let command = value.command
         var wire = IMMessageSendOperation()
@@ -44,7 +42,7 @@ public enum MessageSendOperationWireCodec {
         return wire
     }
 
-    public static func decode(command wire: IMMessageSendOperation, limits: MessageCommandLimits = defaultMessageLimits) throws -> MessageSendOperationCommand {
+    public static func decode(command wire: IMMessageSendOperation, limits: MessageCommandLimits = .standard) throws -> MessageSendOperationCommand {
         let media = try wire.mediaIds.map { MediaReference(mediaID: try decodeUUID($0)) }
         let mentions = try wire.mentions.map { item -> MentionTarget in
             switch item.target {

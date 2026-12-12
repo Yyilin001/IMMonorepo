@@ -51,7 +51,7 @@ extension GRDBLocalSyncStore {
               asset.contentType.value == request.contentType, asset.displayName == request.displayName,
               request.clientImageDimensions == nil || request.clientImageDimensions == asset.imageDimensions,
               request.clientDurationMilliseconds == nil || request.clientDurationMilliseconds == asset.durationMilliseconds,
-              request.clientPosterJPEG == nil || request.clientPosterJPEG == asset.posterJPEG else { throw ResourceJournalError.conflict }
+              request.clientPreviews == nil || request.clientPreviews == asset.previews else { throw ResourceJournalError.conflict }
         let expectedPurpose: LocalResourceAssetPurpose
         switch request.usage {
         case .messageAttachment(let room): expectedPurpose = .messageDraft(room)

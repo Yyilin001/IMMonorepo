@@ -97,7 +97,7 @@ public actor ResourceTransferEngine {
 
     public func prepareSend(_ intent: SendIntent, resources: [ResourcePreparedUpload]) async throws {
         guard !closed else { throw CancellationError() }
-        try await operations.run {
+        try await operations.runDurableWrite {
             for resource in resources {
                 try Task.checkCancellation()
                 if try await self.store.resourceTransfer(id: resource.id) == nil {
@@ -400,7 +400,7 @@ public actor ResourceTransferEngine {
         }
     }
     private func uploadAttempt(id: UUID, file: URL, plan: ResourceTransferPlan) async throws {
-        let reporter = try await resources.beginUploadProgress(job: id, expectedBytes: plan.expectedByteCount)
+        let reporter = try await resources.beginUploadProgress(job: id, expectedBytes: plan.expectedByteCount, partNumber: plan.partNumber)
         // The executor returns only after the actual URLSession task drains.
         // The attempt is ephemeral and never becomes recovery authority.
         defer { reporter.end() }

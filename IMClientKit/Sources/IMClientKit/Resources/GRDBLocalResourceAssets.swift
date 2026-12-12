@@ -13,6 +13,12 @@ extension GRDBLocalSyncStore {
             state TEXT NOT NULL CHECK(state IN ('importing','published','unavailable')),
             selection_active INTEGER NOT NULL CHECK(selection_active IN (0,1)),created_at REAL NOT NULL CHECK(created_at>=0),
             pixel_width INTEGER,pixel_height INTEGER,
+            duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms BETWEEN 1 AND 2678400000),
+            thumbnail_jpeg BLOB,poster_jpeg BLOB,
+            CHECK ((thumbnail_jpeg IS NULL AND poster_jpeg IS NULL) OR
+                   (purpose='messageDraft' AND pixel_width IS NOT NULL AND
+                    typeof(thumbnail_jpeg)='blob' AND length(thumbnail_jpeg) BETWEEN 4 AND 65536 AND
+                    typeof(poster_jpeg)='blob' AND length(poster_jpeg) BETWEEN 4 AND 262144)),
             CHECK ((pixel_width IS NULL AND pixel_height IS NULL) OR
                    (pixel_width BETWEEN 1 AND 16384 AND pixel_height BETWEEN 1 AND 16384
                     AND pixel_width IS NOT NULL AND pixel_height IS NOT NULL
@@ -98,14 +104,14 @@ extension ResourceFileJournal {
     func beginAssetImport(id: LocalResourceAssetID, plannedFile: LocalResourceFileID, name: ResourceDisplayName,
                           contentType: ResourceContentType, bytes: Int64, checksum: ResourceChecksum,
                           purpose: LocalResourceAssetPurpose, imageDimensions: LocalResourceImageDimensions? = nil,
-                          durationMilliseconds: Int64? = nil, posterJPEG: Data? = nil, maximumSelections: Int, now: Date) throws {
+                          durationMilliseconds: Int64? = nil, previews: ResourceClientPreviews? = nil, maximumSelections: Int, now: Date) throws {
         guard bytes > 0, (1...256).contains(maximumSelections), now.timeIntervalSince1970.isFinite, now.timeIntervalSince1970 >= 0 else { throw ResourceStorageError.invalidRecord }
         if let durationMilliseconds {
             guard (1...ResourceUploadRequest.maximumClientDurationMilliseconds).contains(durationMilliseconds) else { throw ResourceStorageError.invalidRecord }
         }
-        if let posterJPEG {
-            guard posterJPEG.count >= 4, posterJPEG.count <= ResourceUploadRequest.maximumClientPosterBytes,
-                  posterJPEG[posterJPEG.startIndex] == 0xFF, posterJPEG[posterJPEG.index(after: posterJPEG.startIndex)] == 0xD8 else {
+        if previews != nil {
+            guard case .messageDraft = purpose, imageDimensions != nil,
+                  contentType.value.hasPrefix("image/") || contentType.value.hasPrefix("video/") else {
                 throw ResourceStorageError.invalidRecord
             }
         }
@@ -114,16 +120,16 @@ extension ResourceFileJournal {
             if let existing = try Self.readAsset(id, db: db) {
                 guard existing.displayName == name, existing.contentType == contentType, existing.byteCount == bytes,
                       existing.checksum == checksum, existing.purpose == purpose, existing.imageDimensions == imageDimensions,
-                      existing.durationMilliseconds == durationMilliseconds, existing.posterJPEG == posterJPEG, existing.selectionActive,
+                      existing.durationMilliseconds == durationMilliseconds, existing.previews == previews, existing.selectionActive,
                       existing.availability != .unavailable else { throw ResourceStorageError.conflict }
                 return
             }
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM resource_local_assets WHERE selection_active=1") ?? 0
             guard count < maximumSelections else { throw ResourceStorageError.capacityExceeded }
             try db.execute(sql: """
-                INSERT INTO resource_local_assets(asset_id,planned_file_id,display_name,content_type,byte_count,checksum,purpose,room_id,state,selection_active,created_at,pixel_width,pixel_height,duration_ms,poster_jpeg)
-                VALUES(?,?,?,?,?,?,?,?,'importing',1,?,?,?,?,?)
-                """, arguments: [id.value.uuidString,plannedFile.value.uuidString,name.value,contentType.value,bytes,checksum.value,context.kind,context.room,now.timeIntervalSince1970,imageDimensions?.width,imageDimensions?.height,durationMilliseconds,posterJPEG])
+                INSERT INTO resource_local_assets(asset_id,planned_file_id,display_name,content_type,byte_count,checksum,purpose,room_id,state,selection_active,created_at,pixel_width,pixel_height,duration_ms,poster_jpeg,thumbnail_jpeg)
+                VALUES(?,?,?,?,?,?,?,?,'importing',1,?,?,?,?,?,?)
+                """, arguments: [id.value.uuidString,plannedFile.value.uuidString,name.value,contentType.value,bytes,checksum.value,context.kind,context.room,now.timeIntervalSince1970,imageDimensions?.width,imageDimensions?.height,durationMilliseconds,previews?.posterJPEG,previews?.thumbnailJPEG])
         }
     }
 
@@ -195,7 +201,10 @@ extension ResourceFileJournal {
             byteCount: row["byte_count"], checksum: try .init(value: row["checksum"]), purpose: purpose,
             availability: availability, selectionActive: row["selection_active"], createdAt: Date(timeIntervalSince1970: row["created_at"]),
             imageDimensions: try (row["pixel_width"] as Int?).map { try .init(width: $0, height: row["pixel_height"]) },
-            durationMilliseconds: row["duration_ms"], posterJPEG: row["poster_jpeg"],
+            durationMilliseconds: row["duration_ms"], previews: try (row["poster_jpeg"] as Data?).map { poster in
+                guard let thumbnail: Data = row["thumbnail_jpeg"] else { throw ResourceStorageError.invalidRecord }
+                return try ResourceClientPreviews(thumbnailJPEG: thumbnail, posterJPEG: poster)
+            },
             fileID: file, plannedFileID: .init(planned))
     }
 

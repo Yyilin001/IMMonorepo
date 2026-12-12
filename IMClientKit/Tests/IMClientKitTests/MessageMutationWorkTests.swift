@@ -9,6 +9,17 @@ import Testing
 
 @Suite("Message mutation public work", .serialized)
 struct MessageMutationWorkTests {
+    @Test func prebuiltEditCannotBypassTheSharedTextLimit() async throws {
+        let f = try MutationWorkFixture()
+        defer { f.remove() }
+        let oversized = try f.edit(message: f.message, text: String(repeating: "中", count: 1_366))
+        await #expect(throws: MessageEditValidationError.invalidText) {
+            try await f.store.enqueueMessageMutation(oversized)
+        }
+        #expect(try await f.store.dueOperationWork(now: .now, kinds: [.editMessage]).isEmpty)
+        try await f.store.close()
+    }
+
     @Test("lost response retains frozen identity across database reopening")
     func lostResponse() async throws {
         let f=try MutationWorkFixture(); defer { f.remove() }

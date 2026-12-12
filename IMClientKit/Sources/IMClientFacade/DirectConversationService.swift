@@ -27,7 +27,7 @@ public struct DirectConversationService: Sendable {
         try await lifetime.run { [service] in try await service.existingLocalRoom(with: userID) }
     }
     public func enqueueLocalMessage(text: String, workID: UUID) async throws {
-        try await lifetime.run { [service] in try await service.enqueueLocalMessage(text: text, workID: workID) }
+        try await lifetime.runDurableWrite { [service] in try await service.enqueueLocalMessage(text: text, workID: workID) }
     }
     public func localMessages(workID: UUID) async throws -> [LocalDirectMessage] {
         try await lifetime.run { [service] in try await service.localMessages(workID: workID) }

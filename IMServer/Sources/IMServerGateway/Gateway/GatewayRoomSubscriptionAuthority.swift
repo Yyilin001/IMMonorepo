@@ -48,7 +48,6 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
         var retired: Set<RoomID> = []
         var requiresReset = false
         var sessions: [ActorHostIdentity: RoomDeliverySessionGate] = [:]
-        var hostsByRoom: [RoomID: ActorHostIdentity] = [:]
         var closed = false
     }
     private let catalog = Mutex(Catalog())
@@ -162,7 +161,8 @@ public final class GatewayRoomSubscriptionAuthority: Sendable {
             reserve: { self.catalog.withLock { value in
                 guard !value.closed, value.rooms[fence.roomID] === selected,
                       value.active.contains(fence.roomID) || value.active.count < self.maximumRooms else { return false }
-                value.active.insert(fence.roomID); value.retired.remove(fence.roomID); value.hostsByRoom[fence.roomID] = fence.activation.host; return true
+                value.active.insert(fence.roomID); value.retired.remove(fence.roomID)
+                return true
             } })
         if !result {
             catalog.withLock { value in

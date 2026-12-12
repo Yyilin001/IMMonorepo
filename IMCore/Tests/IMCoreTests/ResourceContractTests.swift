@@ -24,8 +24,13 @@ struct ResourceContractTests {
     }
 
     @Test func clientVideoMetadataAndPosterAreValidatedAndRoundTrip() throws {
-        let size = try ResourcePixelDimensions(width: 1080, height: 1920)
-        let jpegPoster = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9])
+        let size = try ResourcePixelDimensions(width: 18, height: 32)
+        // Small grayscale JPEGs encoded from 9x16 and 18x32 source rasters.
+        let small = try #require(Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAQAAkBAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKAD/9k="))
+        let large = try #require(Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAgABIBAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKAAAAP/2Q=="))
+        let previews = try ResourceClientPreviews(thumbnailJPEG: small, posterJPEG: large)
+        #expect(previews.posterDimensions == size)
+        #expect(previews.thumbnailDimensions.width == 9)
         let request = try ResourceUploadRequest(
             operationID: .init("op-video"),
             mediaID: .init("media-video"),
@@ -35,7 +40,7 @@ struct ResourceContractTests {
             checksum: checksum,
             clientImageDimensions: size,
             clientDurationMilliseconds: 15_400,
-            clientPosterJPEG: jpegPoster
+            clientPreviews: previews
         )
         let encoded = try JSONEncoder().encode(request)
         #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: encoded) == request)
@@ -49,40 +54,44 @@ struct ResourceContractTests {
             byteCount: 2048,
             checksum: checksum,
             clientImageDimensions: size,
-            clientPosterJPEG: jpegPoster
+            clientPreviews: previews
         )
         #expect(try JSONDecoder().decode(ResourceUploadRequest.self, from: JSONEncoder().encode(imageRequest)) == imageRequest)
 
-        // Poster only allowed on image/* or video/* message attachments, must start with JPEG SOI and fit within 256 KiB.
+        // Both variants belong to the same image or video message attachment.
         #expect(throws: ResourceValidationError.invalidUploadRequest) {
             try ResourceUploadRequest(
                 operationID: .init("op"), mediaID: .init("media"),
                 usage: .userAvatar, contentType: "image/jpeg",
-                byteCount: 128, checksum: checksum, clientPosterJPEG: jpegPoster
+                byteCount: 128, checksum: checksum, clientPreviews: previews
             )
         }
         #expect(throws: ResourceValidationError.invalidUploadRequest) {
             try ResourceUploadRequest(
                 operationID: .init("op"), mediaID: .init("media"),
                 usage: .messageAttachment(.init("room")), contentType: "text/plain",
-                byteCount: 128, checksum: checksum, clientPosterJPEG: jpegPoster
+                byteCount: 128, checksum: checksum, clientPreviews: previews
             )
         }
-        #expect(throws: ResourceValidationError.invalidUploadRequest) {
-            try ResourceUploadRequest(
-                operationID: .init("op"), mediaID: .init("media"),
-                usage: .messageAttachment(.init("room")), contentType: "video/mp4",
-                byteCount: 128, checksum: checksum, clientPosterJPEG: Data([0x89, 0x50, 0x4E, 0x47])
-            )
+        for invalid in [Data([0xff, 0xd8, 0xff, 0xd9]), large.dropLast(2), Data(repeating: 0, count: ResourceClientPreviews.maximumPosterBytes + 1)] {
+            #expect(throws: ResourceValidationError.invalidUploadRequest) {
+                try ResourceClientPreviews(thumbnailJPEG: small, posterJPEG: invalid)
+            }
         }
         #expect(throws: ResourceValidationError.invalidUploadRequest) {
-            var oversized = Data([0xFF, 0xD8])
-            oversized.append(Data(repeating: 0, count: ResourceUploadRequest.maximumClientPosterBytes))
-            _ = try ResourceUploadRequest(
-                operationID: .init("op"), mediaID: .init("media"),
-                usage: .messageAttachment(.init("room")), contentType: "video/mp4",
-                byteCount: 128, checksum: checksum, clientPosterJPEG: oversized
-            )
+            try ResourceClientPreviews(thumbnailJPEG: large, posterJPEG: small)
+        }
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try ResourceUploadRequest(operationID: .init("op"), mediaID: .init("media"),
+                usage: .messageAttachment(.init("room")), contentType: "image/jpeg",
+                byteCount: 128, checksum: checksum, clientImageDimensions: .init(width: 32, height: 18),
+                clientPreviews: previews)
+        }
+        var fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields["clientPreviews"] = ["posterJPEG": large.base64EncodedString(), "thumbnailJPEG": "////"]
+        let corrupted = try JSONSerialization.data(withJSONObject: fields)
+        #expect(throws: ResourceValidationError.invalidUploadRequest) {
+            try JSONDecoder().decode(ResourceUploadRequest.self, from: corrupted)
         }
         // Duration must be in bounds and only on video/* or audio/*.
         #expect(throws: ResourceValidationError.invalidUploadRequest) {

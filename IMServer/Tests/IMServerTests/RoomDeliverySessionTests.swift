@@ -8,6 +8,91 @@ import IMServerContracts
 @testable import IMServerApplication
 
 struct RoomDeliverySessionTests {
+    @Test("failed opens at 128 distinct Gateway incarnations leave capacity for a healthy peer")
+    func failedOpensReleaseCapacity() async throws {
+        let (token, healthy, _) = try fixture()
+        let host = RoomDeliverySessionHost()
+        await host.configure(send: { pulse, _, gateway in
+            guard gateway.identity != healthy.identity else { return .accepted }
+            if pulse.session.generation.isMultiple(of: 2) { return .resetRequired }
+            throw RoomCallFailure.notAccepted(.unavailable)
+        }, hostReady: { true })
+        for _ in 0..<128 {
+            let (_, unavailable, _) = try fixture()
+            await #expect(throws: RoomCallFailure.notAccepted(.unavailable)) {
+                try await host.retain(activation: token, gateway: unavailable)
+            }
+        }
+        let session = try await host.retain(activation: token, gateway: healthy)
+        #expect(session.gateway == healthy.identity)
+        await host.release(activation: token, gateway: healthy.identity)
+        await host.close()
+    }
+
+    @Test("failed shared repairs preserve earlier references and discard only unsuccessful acquisitions")
+    func failedRepairsPreserveRetainedRooms() async throws {
+        let (original, gateway, _) = try fixture()
+        func room() -> RoomActivationToken {
+            .init(roomID: .init(uuid: UUID()), owner: original.owner,
+                activationEpoch: original.activationEpoch, host: original.host)
+        }
+        let sibling = room(), recovery = room()
+        let host = RoomDeliverySessionHost()
+        let refuse = Mutex(false), pulses = Mutex<[RoomDeliverySessionPulse]>([])
+        await host.configure(send: { pulse, _, _ in
+            pulses.withLock { $0.append(pulse) }
+            return pulse.kind == .open && refuse.withLock { $0 } ? .stale : .accepted
+        }, hostReady: { true })
+        let old = try await host.retain(activation: original, gateway: gateway)
+        refuse.withLock { $0 = true }
+        await withTaskGroup(of: Void.self) { group in
+            for token in [original, original, sibling, sibling, room()] {
+                group.addTask {
+                    await #expect(throws: RoomCallFailure.notAccepted(.unavailable)) {
+                        try await host.retain(activation: token, gateway: gateway, replacing: old)
+                    }
+                }
+            }
+        }
+        refuse.withLock { $0 = false }
+        let fresh = try await host.retain(activation: recovery, gateway: gateway)
+        #expect(fresh.generation > old.generation)
+        await host.release(activation: recovery, gateway: gateway.identity)
+        #expect(pulses.withLock { !$0.contains { $0.kind == .retire && $0.session == fresh } })
+        await host.release(activation: original, gateway: gateway.identity)
+        #expect(pulses.withLock { $0.filter { $0.kind == .retire && $0.session == fresh }.count } == 1)
+        await host.close()
+    }
+
+    @Test("releasing a pending room cannot restore it when the shared repair succeeds")
+    func releaseDuringRepair() async throws {
+        let (original, gateway, _) = try fixture()
+        let sibling = RoomActivationToken(roomID: .init(uuid: UUID()), owner: original.owner,
+            activationEpoch: original.activationEpoch, host: original.host)
+        let host = RoomDeliverySessionHost(), gate = RoomSessionRetirementGate()
+        let pulses = Mutex<[RoomDeliverySessionPulse]>([])
+        await host.configure(send: { pulse, _, _ in
+            pulses.withLock { $0.append(pulse) }
+            if pulse.kind == .open && pulse.session.generation > 1 { await gate.hold() }
+            return .accepted
+        }, hostReady: { true })
+        let old = try await host.retain(activation: original, gateway: gateway)
+        let repair = Task { try await host.retain(activation: sibling, gateway: gateway, replacing: old) }
+        await gate.waitUntilEntered()
+        await host.release(activation: sibling, gateway: gateway.identity)
+        await gate.release()
+        await #expect(throws: RoomCallFailure.notAccepted(.retired)) { try await repair.value }
+        let fresh = try await host.retain(activation: original, gateway: gateway, replacing: old)
+        #expect(fresh.generation > old.generation)
+        #expect(pulses.withLock { $0.filter { $0.kind == .open }.count } == 2)
+        let fence = RoomSubscriptionFence(activation: original, subscriptionID: UUID(), generation: 1, baselineSequence: 0)
+        host.observeAuthorization(.init(fence: fence, issued: 1, applied: 1, invalidated: false,
+            transmissionStarted: true), gateway: gateway.identity)
+        await host.release(activation: original, gateway: gateway.identity)
+        #expect(pulses.withLock { $0.filter { $0.kind == .retire && $0.session == fresh }.count } == 1)
+        await host.close()
+    }
+
     @Test("idle retirement respects only live grants on the current Gateway session")
     func idleRetentionTracksLiveGrants() async throws {
         let (token, gateway, _) = try fixture()
