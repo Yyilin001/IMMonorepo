@@ -158,6 +158,13 @@ struct AccountHomeView: View {
     let openResources: () -> Void
     let openSettings: () -> Void
 
+    // 分栏侧栏的默认行底色与单栏不同，选中态只在统一的分组底色上叠加高亮。
+    private func rowBackground(for route: AccountRoute) -> some View {
+        VisualStyle.surface.overlay {
+            if selectedRoute == route { VisualStyle.accent.opacity(0.14) }
+        }
+    }
+
     private var profileHeader: some View {
         HStack(spacing: 16) {
             if let avatarKey {
@@ -193,18 +200,19 @@ struct AccountHomeView: View {
                         profileHeader
                     }
                 }
+                .listRowBackground(VisualStyle.surface)
                 Section("内容与管理") {
                     Button(action: openFavorites) {
                         SettingsLabel(title: "收藏", symbol: "star", tint: VisualStyle.AccountIcon.favorites)
                     }
                     .buttonStyle(PlatformListRowButtonStyle())
-                    .listRowBackground(selectedRoute == .favorites ? VisualStyle.accent.opacity(0.14) : nil)
+                    .listRowBackground(rowBackground(for: .favorites))
                     .accessibilityIdentifier("im.message.favorites")
                     Button(action: openResources) {
                         SettingsLabel(title: "文件与存储", symbol: "folder", tint: .blue)
                     }
                     .buttonStyle(PlatformListRowButtonStyle())
-                    .listRowBackground(selectedRoute == .resources ? VisualStyle.accent.opacity(0.14) : nil)
+                    .listRowBackground(rowBackground(for: .resources))
                     .accessibilityIdentifier("im.resources.open")
                 }
                 Section("账号与隐私") {
@@ -212,14 +220,14 @@ struct AccountHomeView: View {
                         SettingsLabel(title: "消息与隐私", symbol: "hand.raised", tint: VisualStyle.AccountIcon.privacy)
                     }
                     .buttonStyle(PlatformListRowButtonStyle())
-                    .listRowBackground(selectedRoute == .privacy ? VisualStyle.accent.opacity(0.14) : nil)
+                    .listRowBackground(rowBackground(for: .privacy))
                     .accessibilityIdentifier("im.privacy.open")
                     if canOpenDevices {
                         Button(action: openDevices) {
                             SettingsLabel(title: "登录设备", symbol: "iphone", tint: VisualStyle.AccountIcon.devices)
                         }
                         .buttonStyle(PlatformListRowButtonStyle())
-                        .listRowBackground(selectedRoute == .deviceSessions ? VisualStyle.accent.opacity(0.14) : nil)
+                        .listRowBackground(rowBackground(for: .deviceSessions))
                         .accessibilityIdentifier("im.device-sessions.open")
                     }
                     if canOpenSecurity {
@@ -227,7 +235,7 @@ struct AccountHomeView: View {
                             SettingsLabel(title: "账号安全", symbol: "lock", tint: VisualStyle.AccountIcon.security)
                         }
                         .buttonStyle(PlatformListRowButtonStyle())
-                        .listRowBackground(selectedRoute == .accountSecurity ? VisualStyle.accent.opacity(0.14) : nil)
+                        .listRowBackground(rowBackground(for: .accountSecurity))
                         .accessibilityIdentifier("im.security.open")
                     }
                 }
@@ -236,7 +244,7 @@ struct AccountHomeView: View {
                         SettingsLabel(title: "设置", symbol: "gearshape", tint: VisualStyle.AccountIcon.settings)
                     }
                     .buttonStyle(PlatformListRowButtonStyle())
-                    .listRowBackground(selectedRoute == .settings ? VisualStyle.accent.opacity(0.14) : nil)
+                    .listRowBackground(rowBackground(for: .settings))
                     .accessibilityIdentifier("im.settings.open")
                 }
             }
