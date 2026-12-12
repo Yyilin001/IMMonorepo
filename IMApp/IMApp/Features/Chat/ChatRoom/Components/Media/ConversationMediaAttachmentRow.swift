@@ -71,8 +71,9 @@ private struct ConversationMediaAttachmentRowContent: View {
         self.presentation = presentation
         self.index = index
         let pendingProgress = message.isOutgoing ? UploadRevealProgressTracker.peek(for: media.mediaID) : nil
-        _completionRevealProgress = State(initialValue: pendingProgress ?? 1.0)
-        _showsCompletionBar = State(initialValue: pendingProgress != nil)
+        let needsCompletionReveal = (pendingProgress ?? 1.0) < 0.999
+        _completionRevealProgress = State(initialValue: needsCompletionReveal ? (pendingProgress ?? 1.0) : 1.0)
+        _showsCompletionBar = State(initialValue: needsCompletionReveal)
     }
 
     var body: some View {
@@ -238,14 +239,14 @@ private struct ConversationMediaAttachmentRowContent: View {
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .task(id: media.mediaID) {
-                guard completionRevealProgress < 0.999 else { return }
                 UploadRevealProgressTracker.clear(for: media.mediaID)
-                withAnimation(.easeOut(duration: 0.55)) {
+                guard completionRevealProgress < 0.999 else { return }
+                withAnimation(.easeOut(duration: 0.30)) {
                     completionRevealProgress = 1.0
                 }
-                try? await Task.sleep(for: .milliseconds(560))
+                try? await Task.sleep(for: .milliseconds(310))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.25)) {
+                withAnimation(.easeOut(duration: 0.20)) {
                     showsCompletionBar = false
                 }
             }
@@ -286,14 +287,14 @@ private struct ConversationMediaAttachmentRowContent: View {
             onPosterUnavailable: { file in store.imagePreviewUnavailable(file) }
         )
         .task(id: media.mediaID) {
-            guard completionRevealProgress < 0.999 else { return }
             UploadRevealProgressTracker.clear(for: media.mediaID)
-            withAnimation(.easeOut(duration: 0.55)) {
+            guard completionRevealProgress < 0.999 else { return }
+            withAnimation(.easeOut(duration: 0.30)) {
                 completionRevealProgress = 1.0
             }
-            try? await Task.sleep(for: .milliseconds(560))
+            try? await Task.sleep(for: .milliseconds(310))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
+            withAnimation(.easeOut(duration: 0.20)) {
                 showsCompletionBar = false
             }
         }

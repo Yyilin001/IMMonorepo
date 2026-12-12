@@ -299,32 +299,29 @@ actor DurableConversationSendService: DurableConversationSending {
         let raw: Double
         switch transfer.phase {
         case .completed, .processing, .verifying, .confirming:
-            raw = 0.90
+            raw = 1.0
         case .transferring:
-            let byteFraction: Double
             if let total = transfer.totalBytes, total > 0 {
                 let confirmed = max(0, transfer.confirmedBytes ?? 0)
                 let inFlight = max(0, transfer.attemptProgress?.transferredBytes ?? 0)
                 let transferred = min(total, confirmed + inFlight)
-                byteFraction = min(1.0, max(0.0, Double(transferred) / Double(total)))
+                raw = min(1.0, max(0.0, Double(transferred) / Double(total)))
             } else if let attempt = transfer.attemptProgress, attempt.expectedBytes > 0 {
                 let transferred = min(attempt.transferredBytes, attempt.expectedBytes)
-                byteFraction = min(1.0, max(0.0, Double(transferred) / Double(attempt.expectedBytes)))
+                raw = min(1.0, max(0.0, Double(transferred) / Double(attempt.expectedBytes)))
             } else {
-                byteFraction = 0.0
+                raw = 0.0
             }
-            raw = 0.30 + byteFraction * 0.60
         case .queued, .resolvingMetadata, .preparing:
-            raw = 0.30
+            raw = 0.0
         case .pausing, .paused, .cancelling, .waitingRetry, .requiresAttention, .failed, .cancelled:
             if let total = transfer.totalBytes, total > 0, let confirmed = transfer.confirmedBytes, confirmed > 0 {
-                let byteFraction = min(1.0, max(0.0, Double(confirmed) / Double(total)))
-                raw = 0.30 + byteFraction * 0.60
+                raw = min(1.0, max(0.0, Double(confirmed) / Double(total)))
             } else {
-                raw = 0.30
+                raw = 0.0
             }
         }
-        return (min(0.90, max(0.30, raw)) * 200).rounded() / 200
+        return (min(1.0, max(0.0, raw)) * 200).rounded() / 200
     }
 
     nonisolated static func present(
@@ -340,10 +337,9 @@ actor DurableConversationSendService: DurableConversationSending {
             if intent.total > 0 {
                 let fallback: Double
                 if intent.completed >= intent.total || intent.isProcessing {
-                    fallback = 0.90
+                    fallback = 1.0
                 } else {
-                    let ratio = Double(intent.completed) / Double(max(1, intent.total))
-                    fallback = 0.30 + ratio * 0.60
+                    fallback = Double(intent.completed) / Double(max(1, intent.total))
                 }
                 let trackedIDs = intent.uploadJobIDs.isEmpty ? localImages.map(\.jobID) : intent.uploadJobIDs
                 if !trackedIDs.isEmpty {
@@ -371,14 +367,14 @@ actor DurableConversationSendService: DurableConversationSending {
                     let overall = (allHaveBytes && weightedTotal > 0)
                         ? (weightedDone / weightedTotal)
                         : (sum / Double(trackedIDs.count))
-                    uploadProgress = (min(0.90, max(0.30, overall)) * 200).rounded() / 200
+                    uploadProgress = (min(1.0, max(0.0, overall)) * 200).rounded() / 200
                 } else {
-                    uploadProgress = (min(0.90, max(0.30, fallback)) * 200).rounded() / 200
+                    uploadProgress = (min(1.0, max(0.0, fallback)) * 200).rounded() / 200
                 }
             }
             var imageProgress: [UUID: Double] = [:]
             for image in localImages {
-                imageProgress[image.jobID] = jobProgress[image.jobID] ?? uploadProgress ?? 0.30
+                imageProgress[image.jobID] = jobProgress[image.jobID] ?? uploadProgress ?? 0.0
             }
 
             let status: String
@@ -432,9 +428,9 @@ actor DurableConversationSendService: DurableConversationSending {
             let localImages = snapshot.localImages[submitted.id] ?? []
             var imageProgress: [UUID: Double] = [:]
             for image in localImages {
-                imageProgress[image.jobID] = 0.90
+                imageProgress[image.jobID] = 1.0
             }
-            let uploadProgress: Double? = localImages.isEmpty ? nil : 0.90
+            let uploadProgress: Double? = localImages.isEmpty ? nil : 1.0
             result.append(.init(
                 id: submitted.id,
                 createdAt: submitted.createdAt,

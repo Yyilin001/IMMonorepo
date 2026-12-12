@@ -157,8 +157,7 @@ struct PendingMessageRow: View {
                         ForEach(pending.images, id: \.jobID) { image in
                             PendingImagePreview(
                                 image: image,
-                                targetProgress: pending.imageProgress[image.jobID] ?? 0.30,
-                                isActivelyUploading: !pending.canRetry,
+                                targetProgress: pending.imageProgress[image.jobID] ?? 0.0,
                                 remember: rememberImage,
                                 borrow: borrowImage
                             )
@@ -166,8 +165,7 @@ struct PendingMessageRow: View {
                     }
                     ForEach(0..<max(0, pending.total - pending.images.count), id: \.self) { _ in
                         PendingFileUploadCard(
-                            targetProgress: pending.uploadProgress ?? 0.30,
-                            isActivelyUploading: !pending.canRetry
+                            targetProgress: pending.uploadProgress ?? 0.0
                         )
                     }
                 }
@@ -188,7 +186,7 @@ struct PendingMessageRow: View {
     }
 }
 
-/// 在待发送气泡与已提交消息之间无缝衔接 30% → 90% → 100% 的像素渐进进度。
+/// 在待发送气泡与已提交消息之间平滑衔接真实资源上传的像素渐进进度（0% → 100%）。
 @MainActor
 enum UploadRevealProgressTracker {
     private static var progressByMediaID: [MediaID: Double] = [:]
@@ -199,7 +197,7 @@ enum UploadRevealProgressTracker {
     }
 
     static func record(_ progress: Double, for mediaID: MediaID) {
-        let clamped = min(0.90, max(0.30, progress))
+        let clamped = min(1.0, max(0.0, progress))
         if progressByMediaID[mediaID] == nil {
             insertionOrder.append(mediaID)
             if insertionOrder.count > 64 {
@@ -207,7 +205,7 @@ enum UploadRevealProgressTracker {
                 progressByMediaID.removeValue(forKey: oldest)
             }
         }
-        progressByMediaID[mediaID] = max(progressByMediaID[mediaID] ?? 0.30, clamped)
+        progressByMediaID[mediaID] = max(progressByMediaID[mediaID] ?? 0.0, clamped)
     }
 
     static func clear(for mediaID: MediaID) {
@@ -250,17 +248,15 @@ struct UploadProgressOverlayBar: View, @preconcurrency Animatable {
 
 private struct PendingFileUploadCard: View {
     let targetProgress: Double
-    let isActivelyUploading: Bool
     @State private var displayedProgress: Double
 
-    init(targetProgress: Double, isActivelyUploading: Bool) {
+    init(targetProgress: Double) {
         self.targetProgress = targetProgress
-        self.isActivelyUploading = isActivelyUploading
-        _displayedProgress = State(initialValue: min(0.90, max(0.30, targetProgress)))
+        _displayedProgress = State(initialValue: min(1.0, max(0.0, targetProgress)))
     }
 
     var body: some View {
-        let clampedTarget = min(0.90, max(0.30, targetProgress))
+        let clampedTarget = min(1.0, max(0.0, targetProgress))
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "paperclip")
@@ -293,22 +289,8 @@ private struct PendingFileUploadCard: View {
         .accessibilityValue("\(Int((displayedProgress * 100).rounded()))%")
         .onChange(of: clampedTarget) { _, next in
             guard next > displayedProgress else { return }
-            withAnimation(.smooth(duration: 0.45)) {
+            withAnimation(.easeOut(duration: 0.22)) {
                 displayedProgress = next
-            }
-        }
-        .task(id: isActivelyUploading) {
-            guard isActivelyUploading else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(160))
-                guard !Task.isCancelled else { return }
-                let softCeiling = min(0.88, max(clampedTarget + 0.14, 0.72))
-                guard displayedProgress < softCeiling else { continue }
-                let step = min(0.015, (softCeiling - displayedProgress) * 0.25)
-                guard step >= 0.002 else { continue }
-                withAnimation(.linear(duration: 0.16)) {
-                    displayedProgress = min(softCeiling, displayedProgress + step)
-                }
             }
         }
     }
@@ -317,7 +299,6 @@ private struct PendingFileUploadCard: View {
 private struct PendingImagePreview: View {
     let image: PendingResourceSendSnapshot.LocalImage
     let targetProgress: Double
-    let isActivelyUploading: Bool
     let remember: (@MainActor (PlatformImage, MediaID) -> Void)?
     let borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
     @Environment(\.imWindowSize) private var imWindowSize
@@ -328,24 +309,20 @@ private struct PendingImagePreview: View {
     init(
         image: PendingResourceSendSnapshot.LocalImage,
         targetProgress: Double,
-        isActivelyUploading: Bool,
         remember: (@MainActor (PlatformImage, MediaID) -> Void)?,
         borrow: (@MainActor (UUID) async throws -> ResourceFileLease)?
     ) {
         self.image = image
         self.targetProgress = targetProgress
-        self.isActivelyUploading = isActivelyUploading
         self.remember = remember
         self.borrow = borrow
-        let initial = max(
-            UploadRevealProgressTracker.peek(for: image.mediaID) ?? 0.30,
-            min(0.90, max(0.30, targetProgress))
-        )
+        let clamped = min(1.0, max(0.0, targetProgress))
+        let initial = max(UploadRevealProgressTracker.peek(for: image.mediaID) ?? 0.0, clamped)
         _displayedProgress = State(initialValue: initial)
     }
 
     var body: some View {
-        let clampedTarget = min(0.90, max(0.30, targetProgress))
+        let clampedTarget = min(1.0, max(0.0, targetProgress))
         VStack(spacing: 6) {
             ConversationImageLayout(
                 dimensions: image.dimensions,
@@ -404,7 +381,10 @@ private struct PendingImagePreview: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                UploadProgressOverlayBar(progress: displayedProgress)
+                if displayedProgress < 0.999 {
+                    UploadProgressOverlayBar(progress: displayedProgress)
+                        .transition(.opacity)
+                }
             }
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -414,7 +394,7 @@ private struct PendingImagePreview: View {
         .onAppear {
             UploadRevealProgressTracker.record(displayedProgress, for: image.mediaID)
             if clampedTarget > displayedProgress {
-                withAnimation(.smooth(duration: 0.45)) {
+                withAnimation(.easeOut(duration: 0.22)) {
                     displayedProgress = clampedTarget
                 }
                 UploadRevealProgressTracker.record(clampedTarget, for: image.mediaID)
@@ -422,26 +402,10 @@ private struct PendingImagePreview: View {
         }
         .onChange(of: clampedTarget) { _, next in
             guard next > displayedProgress else { return }
-            withAnimation(.smooth(duration: 0.45)) {
+            withAnimation(.easeOut(duration: 0.22)) {
                 displayedProgress = next
             }
             UploadRevealProgressTracker.record(next, for: image.mediaID)
-        }
-        .task(id: isActivelyUploading) {
-            guard isActivelyUploading else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(160))
-                guard !Task.isCancelled else { return }
-                let softCeiling = min(0.88, max(clampedTarget + 0.14, 0.72))
-                guard displayedProgress < softCeiling else { continue }
-                let step = min(0.015, (softCeiling - displayedProgress) * 0.25)
-                guard step >= 0.002 else { continue }
-                let next = min(softCeiling, displayedProgress + step)
-                withAnimation(.linear(duration: 0.16)) {
-                    displayedProgress = next
-                }
-                UploadRevealProgressTracker.record(next, for: image.mediaID)
-            }
         }
         .task(id: image.jobID) {
             await model.load(image: image, borrow: borrow, cache: cache, remember: remember)
